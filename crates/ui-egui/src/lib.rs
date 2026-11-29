@@ -279,6 +279,19 @@ pub struct Toast {
     announce: bool,
 }
 
+/// Document requests owned by the account window hosting this editor.
+#[derive(Debug, PartialEq)]
+pub enum AccountProjectRequest {
+    New(Box<state::NewProject>),
+    Sample,
+    Open,
+    Save,
+    SaveAs,
+    Close,
+}
+
+type AccountProjectHost = Box<dyn Fn(AccountProjectRequest) -> Result<(), String>>;
+
 pub struct TextureCraftApp {
     pub session: Session,
     #[cfg(not(target_arch = "wasm32"))]
@@ -422,6 +435,7 @@ pub struct TextureCraftApp {
     pub(crate) prompt_saved: bool,
     /// The resolved keymap and its key dispatcher.
     pub(crate) bindings: keymap::Bindings,
+    account_project_host: Option<AccountProjectHost>,
     /// The shortcuts Settings > Shortcuts edits, resolved to show shared shortcuts.
     pub(crate) settings_bindings: keymap::Bindings,
 }
@@ -444,7 +458,21 @@ fn uses_wayland(ctx: &egui::Context) -> bool {
 
 impl TextureCraftApp {
     /// The app around `session`, with the saved UI state (or defaults in the OS language) and the GPU viewport.
-    pub fn new(cc: &eframe::CreationContext<'_>, mut session: Session) -> TextureCraftApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, session: Session) -> TextureCraftApp {
+        Self::new_with_project_host(cc, session, None)
+    }
+
+    /// An account window owns its files and its UI state. The standalone browser storage is shared
+    /// by every person using that browser profile.
+    pub fn new_for_account(
+        cc: &eframe::CreationContext<'_>,
+        session: Session,
+        host: impl Fn(AccountProjectRequest) -> Result<(), String> + 'static,
+    ) -> TextureCraftApp {
+        Self::new_with_project_host(cc, session, Some(Box::new(host)))
+    }
+
+    fn new_with_project_host(cc: &eframe::CreationContext<'_>, mut session: Session, account_project_host: Option<AccountProjectHost>) -> TextureCraftApp {
         #[cfg(all(unix, not(target_os = "macos")))]
         {
             let uses_wayland = raw_window_handle::HasWindowHandle::window_handle(cc)
@@ -461,8 +489,11 @@ impl TextureCraftApp {
         let gpu = cc.wgpu_render_state.as_ref().map(|render_state| gpu::init(render_state, &cc.egui_ctx));
 
         // The first run speaks the OS (or browser) language
-        let mut ui_store = ui_state_store::UiStateStore::new(ui_state_store::FILE.get().cloned());
-        let mut ui = start_ui(ui_store.load(cc.storage), &mut session);
+        let hosted = account_project_host.is_some();
+        let file = if hosted { None } else { ui_state_store::FILE.get().cloned() };
+        let mut ui_store = ui_state_store::UiStateStore::new(file);
+        let storage = if hosted { None } else { cc.storage };
+        let mut ui = start_ui(ui_store.load(storage), &mut session);
         ui.trim_recent();
 
         // No window opens by itself with no project (a saved layout may have left Export open)
@@ -563,6 +594,7 @@ impl TextureCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             prompt_saved: false,
             bindings: keymap::Bindings::default(),
+            account_project_host,
             settings_bindings: keymap::Bindings::default(),
         };
 
@@ -575,7 +607,7 @@ impl TextureCraftApp {
         app.ui.windows.new_project = false;
         i18n::set_language(&app.ui.prefs.language);
         app.report_ui_storage_warning();
-        export_templates::load_library(&mut app, cc.storage);
+        export_templates::load_library(&mut app, storage);
 
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -612,8 +644,26 @@ impl TextureCraftApp {
         app
     }
 
+    pub(crate) fn account_project(&self) -> bool {
+        self.account_project_host.is_some()
+    }
+
+    pub(crate) fn ask_account_project(&mut self, request: AccountProjectRequest) -> bool {
+        let Some(host) = &self.account_project_host else { return false };
+        if let Err(error) = host(request) {
+            self.toast(error, true);
+        }
+        true
+    }
+
     /// Run an engine command, reporting errors as toasts. Returns the result on success.
     pub fn run(&mut self, id: &str, params: Value) -> Option<Value> {
+        if self.account_project()
+            && matches!(id, "file.new" | "file.open" | "file.save" | "file.saveAs" | "file.saveCopy" | "file.close" | "project.new" | "project.sample")
+        {
+            self.toast("Use the TextureCraft File menu for account projects.", true);
+            return None;
+        }
         self.ui.prefs.apply_resource_limits();
         #[cfg(not(target_arch = "wasm32"))]
         if id == "material.load"
@@ -1286,10 +1336,17 @@ impl eframe::App for TextureCraftApp {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if self.account_project() {
+            return;
+        }
         self.ui.tool_settings = texturecraft_engine::ToolSettings::of(&self.session.tool);
         self.ui_store.save(&self.ui, storage);
         self.report_ui_storage_warning();
         export_templates::save_library(self, storage);
+    }
+
+    fn persist_egui_memory(&self) -> bool {
+        !self.account_project()
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {

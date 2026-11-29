@@ -49,7 +49,8 @@ const BUTTON_WIDTH_POINTS: f32 = 90.0;
 pub(crate) fn open(app: &mut TextureCraftApp) {
     let baked_maps = if app.ui.windows.new_project { Vec::new() } else { std::mem::take(&mut app.ui.new_project.baked_maps) };
 
-    app.ui.new_project = NewProject { baked_maps, opening_id: next_request_id(), ..NewProject::default() };
+    let resolution = if app.account_project() { 2048 } else { NewProject::default().resolution };
+    app.ui.new_project = NewProject { resolution, baked_maps, opening_id: next_request_id(), ..NewProject::default() };
 
     // The list opens on the template the last project was created from
     if let Some(template) = app.session.template(&app.ui.last_template)
@@ -88,7 +89,7 @@ pub(crate) fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
         |ui| {
             // Lay out the actual footer first so it cannot make the window grow each frame
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                let can_create = app.ui.new_project.file.is_some();
+                let can_create = app.account_project() || app.ui.new_project.file.is_some();
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         create = ui
@@ -122,6 +123,12 @@ pub(crate) fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
         app.ui.new_project.baked_maps = Vec::new();
         close(app);
     } else if create && app.ui.windows.unsaved.is_none() {
+        if app.account_project() {
+            let options = app.ui.new_project.clone();
+            app.ask_account_project(crate::AccountProjectRequest::New(Box::new(options)));
+            close(app);
+            return;
+        }
         let opening_id = app.ui.new_project.opening_id;
         if !crate::windows::ask_to_save(app, crate::state::Unsaved::CreateProject(opening_id)) {
             finish_create(app, opening_id);
@@ -200,22 +207,23 @@ fn create_project(app: &mut TextureCraftApp) -> bool {
 }
 
 fn basic_settings(app: &mut TextureCraftApp, ui: &mut Ui) {
-    let tokens = Tokens::get(ui.ctx());
     ui.label(caption(&tr("Basic settings").to_uppercase()));
-    let mut select = false;
-    row(ui, tr("3D mesh"), Some(tr("The mesh file to paint. Create is available once one is selected.")), |ui| {
-        select = ui.add(egui::Button::new(tr("Select...")).min_size(vec2(FILE_BUTTON_WIDTH_POINTS, 0.0))).clicked();
-        match &app.ui.new_project.file {
-            Some(path) => {
-                ui.add(egui::Label::new(file_name(path)).truncate()).on_hover_text(path.as_str());
-            }
-            None => {
-                ui.label(RichText::new(tr("No file selected")).italics().color(tokens.text_dim));
-            }
-        }
-    });
-    if select {
-        ask_mesh_file(app, ui.ctx());
+    if app.account_project() {
+        use texturecraft_engine::geom::primitives::BUILTINS;
+        let options = &mut app.ui.new_project;
+        row(ui, tr("3D mesh"), None, |ui| {
+            let name = BUILTINS.iter().find(|(id, _)| *id == options.mesh).map_or("", |(_, label)| tr(label));
+            egui::ComboBox::from_id_salt("np_account_mesh").selected_text(name).show_ui(ui, |ui| {
+                for (id, label) in BUILTINS {
+                    ui.selectable_value(&mut options.mesh, id.to_owned(), tr(label));
+                }
+            });
+        });
+        row(ui, tr("Name"), None, |ui| {
+            ui.text_edit_singleline(&mut options.name);
+        });
+    } else {
+        mesh_picker(app, ui);
     }
 
     row(ui, tr("Project template"), Some(tr("Templates set the starting channels, resolution, normal map format and shader settings.")), |ui| {
@@ -238,14 +246,34 @@ fn basic_settings(app: &mut TextureCraftApp, ui: &mut Ui) {
         });
     });
 
+    let resolutions: &[u32] = if app.account_project() { &[512, 1024, 2048, 4096] } else { &RESOLUTIONS };
     row(ui, tr("Document resolution (px)"), Some(tr("The texture size of every texture set. It can be changed later.")), |ui| {
         let resolution = &mut app.ui.new_project.resolution;
         egui::ComboBox::from_id_salt("np_res").width(FIELD_WIDTH_POINTS).selected_text(format!("{0} x {0}", *resolution)).show_ui(ui, |ui| {
-            for size in RESOLUTIONS {
+            for &size in resolutions {
                 ui.selectable_value(resolution, size, format!("{size} x {size}"));
             }
         });
     });
+}
+
+fn mesh_picker(app: &mut TextureCraftApp, ui: &mut Ui) {
+    let tokens = Tokens::get(ui.ctx());
+    let mut select = false;
+    row(ui, tr("3D mesh"), Some(tr("The mesh file to paint. Create is available once one is selected.")), |ui| {
+        select = ui.add(egui::Button::new(tr("Select...")).min_size(vec2(FILE_BUTTON_WIDTH_POINTS, 0.0))).clicked();
+        match &app.ui.new_project.file {
+            Some(path) => {
+                ui.add(egui::Label::new(file_name(path)).truncate()).on_hover_text(path.as_str());
+            }
+            None => {
+                ui.label(RichText::new(tr("No file selected")).italics().color(tokens.text_dim));
+            }
+        }
+    });
+    if select {
+        ask_mesh_file(app, ui.ctx());
+    }
 }
 
 /// The collapsible ADVANCED SETTINGS section (open at first)
@@ -262,7 +290,21 @@ fn advanced_settings(app: &mut TextureCraftApp, ui: &mut Ui) {
         ui.add_space(4.0);
         sub_title(ui, tr("UV Tile settings (UDIMs)"), Some(tr("Paint meshes whose UVs span several UV tiles (UDIMs)")));
         note(ui, tr("You can enable or disable UV tiles later in Texture Set Settings."));
+        let hosted = app.account_project();
         let new_project = &mut app.ui.new_project;
+        if hosted {
+            let label = |choice| match choice {
+                None => tr("Automatic (from the mesh UVs)"),
+                Some(true) => tr("On"),
+                Some(false) => tr("Off"),
+            };
+            egui::ComboBox::from_id_salt("np_account_uv_tiles").selected_text(label(new_project.uv_tiles)).show_ui(ui, |ui| {
+                for choice in [None, Some(true), Some(false)] {
+                    ui.selectable_value(&mut new_project.uv_tiles, choice, label(choice));
+                }
+            });
+            return;
+        }
         let mut uv_tiles = new_project.uv_tiles == Some(true);
         if check_row(ui, None, |ui| ui.checkbox(&mut uv_tiles, tr("Use UV Tile workflow")), |_| {}).changed() {
             new_project.uv_tiles = Some(uv_tiles);

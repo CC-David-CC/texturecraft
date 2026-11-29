@@ -17,6 +17,7 @@ impl SaveOutput {
 
         if self.adopt {
             session.path = Some(self.path.clone());
+            session.account_save_generation = session.account_save_generation.wrapping_add(1);
 
             // A stroke started after capture changes the revision only when committed
             if self.saved_revision == Some(session.save_revision) {
