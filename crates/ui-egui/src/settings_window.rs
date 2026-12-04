@@ -115,7 +115,7 @@ pub(crate) fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
                                 );
                             }
                             SettingsPage::Shortcuts => {
-                                crate::keymap::actions_page(ui, &mut draft.keymap, &app.bindings, &mut app.settings_bindings);
+                                crate::keymap::actions_page(ui, app.account_project(), &mut draft.keymap, &app.bindings, &mut app.settings_bindings);
                             }
                             SettingsPage::Libraries => {
                                 libraries(
