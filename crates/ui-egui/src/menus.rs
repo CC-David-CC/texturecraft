@@ -174,8 +174,12 @@ fn tooltip_of(id: &str) -> Option<&'static str> {
 }
 
 /// Whether an item can run now
+pub(crate) fn visible_in_workspace(hosted: bool, id: &str) -> bool {
+    !hosted || !matches!(id, "ui.help.discord" | "ui.help.website" | "ui.help.bug" | "ui.help.releaseNotes" | "ui.help.checkForUpdates")
+}
+
 pub fn enabled(app: &TextureCraftApp, id: &str) -> bool {
-    if UNAVAILABLE.contains(&id) {
+    if UNAVAILABLE.contains(&id) || !visible_in_workspace(app.account_project(), id) {
         return false;
     }
 
@@ -215,6 +219,9 @@ pub fn implemented(id: &str) -> bool {
 
 /// Invoke a menu item (menus, shortcuts, palette, control channel `ui.menu.invoke`)
 pub fn invoke(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str) {
+    if !visible_in_workspace(app.account_project(), id) {
+        return;
+    }
     if !enabled(app, id) {
         return;
     }
@@ -296,6 +303,7 @@ pub fn invoke(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str) {
         "ui.help.checkForUpdates" => crate::updates_ui::request_check(app, ctx),
         "ui.help.discord" => ctx.open_url(egui::OpenUrl::new_tab("https://discord.gg/artcraft")),
         "ui.help.website" => ctx.open_url(egui::OpenUrl::new_tab("https://getartcraft.com/apps/texturecraft")),
+        "ui.help.docs" if app.account_project() => app.ui.windows.guide = true,
         "ui.help.docs" => ctx.open_url(egui::OpenUrl::new_tab("https://github.com/storytold/texturecraft#readme")),
         "ui.help.releaseNotes" => ctx.open_url(egui::OpenUrl::new_tab("https://github.com/storytold/texturecraft/releases")),
         "ui.help.exportLog" => crate::windows::export_log(app),
@@ -319,7 +327,7 @@ pub fn menu_bar(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
             ui.menu_button(tr(top), |ui| {
                 ui.set_min_width(220.0);
                 let mut current_sub: Option<&str> = None;
-                let items: Vec<Item> = CATALOG.iter().filter(|i| i.menu == top).copied().collect();
+                let items: Vec<Item> = CATALOG.iter().filter(|i| i.menu == top && visible_in_workspace(app.account_project(), i.id)).copied().collect();
                 for item in &items {
                     if let Some(s) = item.sub {
                         if current_sub == Some(s) {
@@ -584,4 +592,15 @@ fn clipboard_key(event: &egui::Event, held: Modifiers) -> Option<egui::Event> {
 /// Shift alone is held: a clipboard event that came from Shift+Delete or Shift+Insert.
 fn shift_only(held: Modifiers) -> bool {
     held.shift && !(held.command || held.ctrl || held.mac_cmd || held.alt)
+}
+
+#[cfg(test)]
+mod workspace_help_tests {
+    use super::{CATALOG, visible_in_workspace};
+
+    #[test]
+    fn hosted_help_contains_local_tools_and_reading_material() {
+        let visible: Vec<_> = CATALOG.iter().filter(|item| item.menu == "Help" && visible_in_workspace(true, item.id)).map(|item| item.id).collect();
+        assert_eq!(visible, ["ui.help.docs", "ui.help.shortcuts", "", "ui.view.log", "ui.help.exportLog", "", "ui.about"]);
+    }
 }

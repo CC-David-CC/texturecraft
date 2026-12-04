@@ -223,7 +223,7 @@ pub fn handle(app: &mut TextureCraftApp, ctx: &egui::Context, method: &str, para
         "ui.menu.list" => ok(json!(
             crate::menus::CATALOG
                 .iter()
-                .filter(|item| item.label != "-")
+                .filter(|item| item.label != "-" && crate::menus::visible_in_workspace(app.account_project(), item.id))
                 .map(|item| json!({
                     "menu": item.menu, "submenu": item.sub, "label": item.label, "id": item.id, "shortcut": crate::keymap::shortcut_of(&app.ui.keymap, item.id),
                     "implemented": crate::menus::implemented(item.id), "enabled": crate::menus::enabled(app, item.id),

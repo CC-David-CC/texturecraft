@@ -425,6 +425,9 @@ pub(crate) fn actions_page(ui: &mut egui::Ui, keymap: &mut Keymap, recorder: &Bi
     ui.label(caption(tr("Actions")));
     ui.add_space(4.0);
     for (i, b) in bindings().iter().enumerate() {
+        if !crate::menus::visible_in_workspace(app.account_project(), b.id) {
+            continue;
+        }
         for (_, row) in NOT_AVAILABLE_ACTIONS.iter().filter(|(before, _)| *before == b.id) {
             locked_row(ui, row.label, row.default.unwrap_or(""));
         }

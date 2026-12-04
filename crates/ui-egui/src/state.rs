@@ -94,6 +94,8 @@ pub struct Windows {
     pub export: bool,
     pub new_project: bool,
     pub about: bool,
+    #[serde(default)]
+    pub guide: bool,
     pub shortcuts: bool,
     #[serde(default)]
     pub settings: bool,
