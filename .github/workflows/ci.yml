@@ -24,6 +24,16 @@ jobs:
       # Same craft-fonts commit as release.yml.
       craft-fonts-ref: aced4137c022f1f587624d48e81ec77e1914a9cc
       os: '["ubuntu-24.04","windows-latest"]'
+      # A pull request runs the Windows leg only when it can change platform behaviour: a crate with
+      # platform cfg code or one that depends on it, the build setup, or a non-documentation file
+      # outside the crates (actions/select-platforms). Pushes to main and the full-ci label run both
+      # legs. A workflow that runs in no pull request (release, nightly, notify) and the nightly
+      # signing policy and key are not build setup, so changing them alone runs Linux only.
+      select-os: '["windows-latest"]'
+      select-inert-workflows: true
+      select-inert-paths: |
+        .github/nightly-signing-policy.json
+        .github/nightly-linux-signing-key.asc
       # xtask ci runs cargo test (including doctests), not cargo nextest.
       tools: ""
       packages: >-
