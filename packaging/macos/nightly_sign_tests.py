@@ -45,13 +45,14 @@ class VersionFromAsset(unittest.TestCase):
     def test_accepts_only_the_prepared_nightly_archive_name(self):
         version = "0.24.0-nightly.20261124.7.2.g" + "0123456789ab"
         self.assertTrue(self.check(f"texturecraft-{version}-macos-aarch64-nightly.zip"))
+        self.assertTrue(self.check(f"texturecraft-{version}-macos-x86_64-nightly.zip"))
         for name in [
             f"texturecraft-{version}-macos-aarch64.zip",
             f"texturecraft-{version}-linux-x86_64-nightly.tar.gz",
             f"texturecraft-0.24.0-macos-aarch64-nightly.zip",
             f"texturecraft-{version.upper()}-macos-aarch64-nightly.zip",
             f"photocraft-{version}-macos-aarch64-nightly.zip",
-            f"texturecraft-{version}-macos-x86_64-nightly.zip",
+            f"texturecraft-{version}-macos-universal-nightly.zip",
             f"texturecraft-{version}-macos-aarch64-nightly.zip.sig",
         ]:
             self.assertFalse(self.check(name), name)
