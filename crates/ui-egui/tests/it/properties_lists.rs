@@ -29,7 +29,7 @@ const SCROLL_FRAMES: usize = 30;
 const ESCAPES_TO_CLEAR: usize = 2;
 
 /// The Properties screen a `setup` leaves selected in the sample session
-fn screen(setup: impl FnOnce(&mut Session)) -> Harness<'static, TextureCraftApp> {
+fn screen(setup: impl FnOnce(&mut Session)) -> Box<Harness<'static, TextureCraftApp>> {
     let mut session = texturecraft_engine::sample_session(TEXTURE_RESOLUTION, BAKE_RESOLUTION).unwrap();
     setup(&mut session);
     let mut harness = Harness::builder()
@@ -41,7 +41,7 @@ fn screen(setup: impl FnOnce(&mut Session)) -> Harness<'static, TextureCraftApp>
     // The labels below are English; a first run would speak the system's language
     harness.state_mut().ui.prefs.language = "en".into();
     harness.run_steps(STARTUP_FRAMES);
-    harness
+    Box::new(harness)
 }
 
 /// A new fill layer with a white mask, `command` adding an effect with `params` to its `target` stack, and that effect selected
@@ -56,8 +56,10 @@ fn with_effect(session: &mut Session, target: &str, command: &str, params: Value
     session.target = StackTarget::Effect(LayerId(effect));
 }
 
-/// The screens with lists in Properties, each named for the failure messages
-fn screens() -> Vec<(&'static str, Harness<'static, TextureCraftApp>)> {
+/// Store each large harness separately to keep the test stack bounded.
+type Screen = (&'static str, Box<Harness<'static, TextureCraftApp>>);
+
+fn screens() -> Vec<Screen> {
     vec![
         ("paint tool", screen(|_| {})),
         (
