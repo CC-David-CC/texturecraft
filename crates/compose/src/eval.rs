@@ -746,7 +746,7 @@ fn gather(
                 weight += k;
             }
         }
-        (weight > MIN_READ_WEIGHT).then(|| sum / weight)
+        if weight > MIN_READ_WEIGHT { Some(sum / weight) } else { None }
     };
 
     // Bilinear sample at absolute texel position (fx, fy) into `acc` (components, then weight)
@@ -2162,7 +2162,7 @@ fn resampled_by_cells(values: &[f32], cover: &[f32], (region_x, region_y, width,
                     }
                 }
             }
-            sums.into_iter().map(|(sum, weight)| (weight > MIN_READ_WEIGHT).then(|| sum / weight))
+            sums.into_iter().map(|(sum, weight)| if weight > MIN_READ_WEIGHT { Some(sum / weight) } else { None })
         })
         .collect();
     let average = |column: isize, row: isize| -> Option<f32> {
