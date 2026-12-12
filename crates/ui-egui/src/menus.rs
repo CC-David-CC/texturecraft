@@ -215,6 +215,22 @@ pub fn invoke(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str) {
         return;
     }
 
+    if app.account_project() {
+        use crate::AccountProjectRequest as Request;
+        let request = match id {
+            "file.open" => Some(Request::Open),
+            "file.save" => Some(Request::Save),
+            "file.saveAs" => Some(Request::SaveAs),
+            "file.close" | "ui.quit" => Some(Request::Close),
+            "project.sample" => Some(Request::Sample),
+            _ => None,
+        };
+        if let Some(request) = request {
+            app.ask_account_project(request);
+            return;
+        }
+    }
+
     if matches!(id, "file.open" | "file.close") && crate::windows::ask_to_save(app, crate::state::Unsaved::Command(id.into())) {
         return;
     }
@@ -316,6 +332,9 @@ pub fn menu_bar(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
                         }
 
                         current_sub = Some(s);
+                        if s == "Recent Projects" && app.account_project() {
+                            continue;
+                        }
                         let submenu_enabled = s != "More Save Options" || app.session.project_open;
                         ui.add_enabled_ui(submenu_enabled, |ui| {
                             ui.menu_button((menu_mark(ui, None), tr(s)), |ui| {

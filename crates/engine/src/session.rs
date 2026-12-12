@@ -673,6 +673,7 @@ pub struct Session {
     pub modified: bool,
     /// Edits to saved data, independent of viewport and tool changes.
     pub(crate) save_revision: u64,
+    pub(crate) account_save_generation: u64,
     /// Bumps on every document change.
     pub revision: u64,
     /// Messages for the UI (status bar / toasts).
@@ -771,6 +772,7 @@ impl Session {
             project_open: true,
             modified: false,
             save_revision: 0,
+            account_save_generation: 0,
             revision: 1,
             log: crate::log::SessionLog::new(),
             log_id: next_mesh_id(),

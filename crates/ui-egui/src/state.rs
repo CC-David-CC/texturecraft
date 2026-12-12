@@ -315,6 +315,12 @@ impl Prefs {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NewProject {
+    /// Built-in mesh selected for a new WebOS account project.
+    #[serde(default = "default_account_mesh")]
+    pub mesh: String,
+    /// The name the account form sends to the new project window.
+    #[serde(default = "default_account_name")]
+    pub name: String,
     pub resolution: u32,
     /// The mesh file chosen with Select... (its path on the desktop, its name in the browser).
     pub file: Option<String>,
@@ -353,6 +359,14 @@ fn default_template() -> String {
     texturecraft_engine::template_cmds::DEFAULT_TEMPLATE.into()
 }
 
+fn default_account_mesh() -> String {
+    "material_ball".into()
+}
+
+fn default_account_name() -> String {
+    "Untitled".into()
+}
+
 fn import_cameras_default() -> bool {
     true
 }
@@ -369,6 +383,8 @@ impl NewProject {
 impl Default for NewProject {
     fn default() -> Self {
         NewProject {
+            mesh: default_account_mesh(),
+            name: default_account_name(),
             resolution: 1024,
             file: None,
             file_bytes: None,
