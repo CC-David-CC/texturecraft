@@ -488,7 +488,7 @@ fn scale_row(sheet: &mut PropertySheet<'_>, scale: [f32; 3], salt: FillKey) -> O
     let mut values: Vec<f32> = fields.iter().map(|field| field.value).collect();
     if linked && let (Some(&value), Some(&before)) = (values.get(axis), scale.get(axis)) {
         // From a scale of about zero no factor reaches the new value: all three take it instead
-        let factor = (before.abs() > MIN_LINKED_SCALE_BASE).then(|| value / before);
+        let factor = if before.abs() > MIN_LINKED_SCALE_BASE { Some(value / before) } else { None };
         values = scale.iter().map(|old| factor.map_or(value, |factor| old * factor)).collect();
     }
     Some((values, merge))

@@ -2700,12 +2700,27 @@ fn paint_2d_input(
     // Capture the brush at contact so a slow redraw or a deliberate pause still paints.
     let touch_id = response.id.with("uv_brush_touch");
     let tracking = app.session.stroke_active() && ui.data(|data| data.get_temp::<bool>(touch_id)).unwrap_or(false);
-    let (contact, released, interrupted) = ui.input(|input| {
+    // A primary press and its touch-start can arrive in separate input passes. Keep
+    // ownership from the press, before a long press takes the pointer out of the widget.
+    let press_id = response.id.with("uv_brush_press");
+    let (pressed, contact, released, interrupted) = ui.input(|input| {
+        let starts = input.raw.events.iter().any(|event| matches!(event, egui::Event::Touch { phase: egui::TouchPhase::Start, .. }));
         (
-            input.any_touches() && input.pointer.primary_pressed(),
+            input.pointer.primary_pressed(),
+            (input.any_touches() && input.pointer.primary_pressed()) || (starts && input.pointer.primary_down()),
             input.pointer.primary_released(),
             input.multi_touch().is_some() || input.raw.events.iter().any(|event| matches!(event, egui::Event::Touch { phase: egui::TouchPhase::Cancel, .. })),
         )
+    });
+    let owns_press = ui.data_mut(|data| {
+        if pressed {
+            data.insert_temp(press_id, response.is_pointer_button_down_on());
+        }
+        let owns = data.get_temp::<bool>(press_id).unwrap_or(false);
+        if interrupted || released || contact {
+            data.remove::<bool>(press_id);
+        }
+        owns
     });
     if interrupted {
         if tracking {
@@ -2714,7 +2729,7 @@ fn paint_2d_input(
         }
         return;
     }
-    let starts_touch = contact && response.is_pointer_button_down_on();
+    let starts_touch = contact && owns_press;
     if !tracking && (starts_touch || response.drag_started_by(PointerButton::Primary) || response.clicked_by(PointerButton::Primary)) {
         let line_start = app.last_paint_uv.filter(|_| shift).and_then(|point| point.uv_for(&app.session));
         if let Some(pointer) = response.interact_pointer_pos() {
