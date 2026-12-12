@@ -489,7 +489,7 @@ pub(crate) fn follow(edited: &mut Bindings, keymap: &Keymap, ctx: &egui::Context
 /// waits for the new key combination (Esc cancels, Delete clears the shortcut) and a warning
 /// naming the other action on the same shortcut. `recorder` reads the pressed keys as the app's
 /// shortcuts do; `edited` follows `keymap` to show shared shortcuts.
-pub(crate) fn actions_page(ui: &mut egui::Ui, keymap: &mut Keymap, recorder: &Bindings, edited: &mut Bindings) {
+pub(crate) fn actions_page(ui: &mut egui::Ui, account_project: bool, keymap: &mut Keymap, recorder: &Bindings, edited: &mut Bindings) {
     let ctx = ui.ctx().clone();
     let tk = Tokens::get(&ctx);
     let capture_id = Id::unique(SETTINGS_CAPTURE);
@@ -535,6 +535,9 @@ pub(crate) fn actions_page(ui: &mut egui::Ui, keymap: &mut Keymap, recorder: &Bi
     ui.label(caption(tr("Actions")));
     ui.add_space(4.0);
     for (i, b) in bindings().iter().enumerate() {
+        if !crate::menus::visible_in_workspace(account_project, b.id) {
+            continue;
+        }
         for row in unavailable_before(b.id) {
             locked_row(ui, row.label, row.default.unwrap_or(""));
         }
@@ -660,6 +663,9 @@ pub fn window(app: &mut TextureCraftApp, ctx: &egui::Context) {
         egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
             egui::Grid::new("keymap_grid").num_columns(3).striped(true).spacing(vec2(10.0, 4.0)).show(ui, |ui| {
                 for (i, b) in bindings().iter().enumerate() {
+                    if !crate::menus::visible_in_workspace(app.account_project(), b.id) {
+                        continue;
+                    }
                     for row in unavailable_before(b.id) {
                         let key = row.default.unwrap_or("");
                         if !needle.is_empty() && ![row.label, row.group, tr(row.label), tr(row.group), key].iter().any(|t| t.to_lowercase().contains(&needle)) {

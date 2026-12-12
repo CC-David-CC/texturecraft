@@ -15,6 +15,15 @@ use crate::widgets::primary_button;
 pub fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
     crate::new_project_advanced::show(app, ctx);
     about(app, ctx);
+    if app.ui.windows.guide {
+        dialog("workspace_guide", tr("Documentation..."), &mut app.ui.windows.guide).show(ctx, |ui| {
+            ui.heading("TextureCraft");
+            ui.label(tr("Create a project with a built-in mesh or import a model with UV coordinates."));
+            ui.label(tr("In Painting mode, select a paint layer, choose a brush and paint directly on the model. Use the 2D view to inspect its texture."));
+            ui.label(tr("Save the project to keep the mesh, layers and paint. Open the saved project from Files to continue editing."));
+            ui.label(tr("Use Export textures to write the finished maps. The Shortcuts list in Help shows the current keyboard bindings."));
+        });
+    }
     crate::settings_window::show(app, ctx);
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -398,9 +407,11 @@ fn about(app: &mut TextureCraftApp, ctx: &egui::Context) {
             ui.add_space(6.0);
             ui.label(tr("3D texture painting: layers, masks, smart materials, mesh map baking and export."));
             ui.label(tr("Free and open source (MIT OR Apache-2.0), written in Rust."));
-            ui.add_space(6.0);
-            ui.hyperlink_to(tr("Join the ArtCraft community on Discord"), "https://discord.gg/artcraft");
-            ui.hyperlink_to("getartcraft.com/apps/texturecraft", "https://getartcraft.com/apps/texturecraft");
+            if !app.account_project() {
+                ui.add_space(6.0);
+                ui.hyperlink_to(tr("Join the ArtCraft community on Discord"), "https://discord.gg/artcraft");
+                ui.hyperlink_to("getartcraft.com/apps/texturecraft", "https://getartcraft.com/apps/texturecraft");
+            }
             ui.add_space(6.0);
             ui.label(RichText::new(tr("Made by the ArtCraft team and community.")).color(tk.text_dim));
         });
