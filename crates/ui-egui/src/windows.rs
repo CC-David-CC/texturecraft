@@ -16,7 +16,7 @@ pub fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
     crate::new_project_advanced::show(app, ctx);
     about(app, ctx);
     if app.ui.windows.guide {
-        dialog("workspace_guide", tr("Documentation..."), &mut app.ui.windows.guide).show(ctx, |ui| {
+        dialog(ctx, "workspace_guide", tr("Documentation..."), &mut app.ui.windows.guide).show(ctx, |ui| {
             ui.heading("TextureCraft");
             ui.label(tr("Create a project with a built-in mesh or import a model with UV coordinates."));
             ui.label(tr("In Painting mode, select a paint layer, choose a brush and paint directly on the model. Use the 2D view to inspect its texture."));

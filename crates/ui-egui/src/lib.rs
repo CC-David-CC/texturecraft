@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 //! # texturecraft-ui-egui
 //!
 //! The TextureCraft desktop and web shell: a dense dark professional layout (menu bar,

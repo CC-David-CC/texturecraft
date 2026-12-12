@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 //! # texturecraft-automation
 //!
 //! Agent-facing automation, L4 (no UI toolkit):

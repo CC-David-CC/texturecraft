@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 //! # texturecraft-render
 //!
 //! The wgpu viewport renderer: metal/roughness or specular/glossiness PBR with image-based
