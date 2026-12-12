@@ -3058,7 +3058,10 @@ mod tests {
     fn a_held_touch_paints_before_the_finger_moves() {
         let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let session = Session::new_project("Held touch", texturecraft_engine::geom::primitives::plane(2.0, 4), "test", None, 128).unwrap();
-        let mut harness = egui_kittest::Harness::builder().with_size(vec2(820.0, 1180.0)).build_eframe(|context| TextureCraftApp::new(context, session));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(820.0, 1180.0))
+            .with_context_setup(crate::framework::install_headless)
+            .build_eframe(|context| TextureCraftApp::new(context, session));
         harness.state_mut().ui.layout = ViewLayout::Only3D;
         harness.run_steps(2);
         let start = harness.state().viewport_rect.center();

@@ -556,7 +556,7 @@ fn op_matrix(kind: &str, v: &[f64]) -> Option<DMat4> {
         }
         _ => {
             // rotateABC: the value holds (x, y, z) degrees; A is applied first.
-            let axes = kind.strip_prefix("rotate").filter(|a| a.len() == 3 && a.bytes().all(|b| matches!(b, b'X' | b'Y' | b'Z')))?;
+            let axes = kind.strip_prefix("rotate").filter(|a| a.len() == 3 && a.bytes().all(|b| matches!(b, b'X'..=b'Z')))?;
             let angle = |axis: u8| v.get(usize::from(axis - b'X')).copied();
             let mut m = DMat4::IDENTITY;
             for axis in axes.bytes() {
