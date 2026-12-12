@@ -289,6 +289,13 @@ fn a_paint_stroke_can_cross_and_end_on_a_symmetry_handle() {
     hold_drag(&mut harness, from, center);
     release(&mut harness, center);
 
+    // Native GPU readback completes on a worker. Pump only while the release
+    // is in flight, so a missed pointer-up still fails the stroke assertion.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while harness.state().session.releasing_stroke().is_some() {
+        assert!(std::time::Instant::now() < deadline, "symmetry stroke readback timed out");
+        harness.run_steps(1);
+    }
     assert!(!harness.state().session.stroke_active(), "releasing over the handle must finish painting");
     assert_eq!(harness.state().session.history_labels().len(), history + 1);
     assert_eq!(harness.state().session.tool.brush.symmetry.offset, [0.0; 3]);
