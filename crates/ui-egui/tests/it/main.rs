@@ -8,6 +8,7 @@ mod anchor_point;
 mod app_smoke;
 mod auto_rebake;
 mod bake_job_mesh;
+mod bake_labels;
 mod bake_live_preview;
 mod bake_mode;
 mod bake_presets;

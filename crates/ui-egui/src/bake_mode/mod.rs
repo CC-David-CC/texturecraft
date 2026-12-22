@@ -41,8 +41,8 @@ use craft::behavior::{EditEvent, EditEvents, IconId, Mixed, Value as EditValue};
 use craft::ui::bars::BreadcrumbBar;
 use craft::ui::buttons::IconButton;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, BodyCx, Entry, Props, Show as _, ShowContainer as _, TooltipSpec};
-use craft::ui::form::{FieldDecimals, SliderField};
+use craft::ui::contract::{Bind, BodyCx, Entry, Props, Show as _, ShowContainer as _, Sizing, TooltipSpec};
+use craft::ui::form::{Field, FieldDecimals, SliderField};
 use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
 use craft::ui::sections::{GroupBox, Panel};
@@ -229,11 +229,15 @@ impl Edits {
         true
     }
 
-    /// A drop-down over `options` showing `shown`; whether a pick set `value`
+    /// A drop-down over `options` showing `shown`, under its visible `label`; whether a pick set `value`
     pub(super) fn pick<T: EditValue>(&mut self, ui: &mut Ui, label: &'static str, shown: Mixed<T>, value: &mut T, options: &[(T, &'static str)]) -> bool {
         let entries: Vec<Entry<T>> = options.iter().map(|(option, name)| Entry::new(option.clone(), *name)).collect();
-        let events = self.dress(Select::new(label, Bind::given(shown), &entries)).show(ui).events;
-        self.take(&events, value)
+        let mut events = None;
+        // The select names itself only to assistive tech: the field prints the label beside it
+        let _ = Field::new(label).sizing(Sizing::FillWidth).enabled(self.grey.is_none()).show(ui, |ui, _| {
+            events = Some(self.dress(Select::new(label, Bind::given(shown.clone()), &entries)).show(ui).events);
+        });
+        events.is_some_and(|events| self.take(&events, value))
     }
 
     /// The setting at `field` as a check box; whether the click set `value`. A mixed box turns on

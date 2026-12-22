@@ -5,11 +5,13 @@ use craft::color_ui::ui::{ColorPopover, ColorPopoverKind, PickedColor, ScreenPic
 use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, ToggleButton};
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, BodyCx, Entry, FieldLayout, LeastWidth, Props as _, Show, ShowContainer, Sizing};
-use craft::ui::form::{Field, FieldDecimals, Help, SliderField};
+use craft::ui::contract::{Bind, BodyCx, Entry, FieldLayout, LeastWidth, Props as _, Show, ShowContainer, Sizing, TooltipSpec};
+use craft::ui::display::Icon;
+use craft::ui::form::{Field, FieldDecimals, SliderField};
 use craft::ui::layout::Placed;
 use craft::ui::layout_components::Stack;
 use craft::ui::pickers::Select;
+use craft::ui::primitives::IconSpec;
 use craft::ui::sections::{Panel, Section};
 use egui::Ui;
 use texturecraft_engine::core::{BakeResolution, BakedMap};
@@ -168,7 +170,7 @@ fn card_body(ui: &mut Ui, toggles: &mut BakeVisualizationToggles, sections: &mut
     Section::new(tr("Baking Visualization"))
         .open(Bind::bound(card))
         .controls(|ui, _| {
-            ToggleButton::new(tr("Hide Baking Meshes"), Bind::bound(&mut hide)).icon(IconId::new("eye_slash")).icon_only().show(ui);
+            ToggleButton::new(tr("Hide Baking Meshes"), Bind::bound(&mut hide)).icon(IconId::new("eye_off")).icon_only().show(ui);
         })
         .show(ui, |ui, _| {
             sections_body(ui, toggles, &mut opens, inputs, &mut arm);
@@ -192,9 +194,16 @@ struct Opens<'a> {
 
 /// The card's sections below its header; the Matching Error row greys unless `matching_error_applies`
 fn sections_body(ui: &mut Ui, toggles: &mut BakeVisualizationToggles, opens: &mut Opens<'_>, inputs: Inputs, arm: &mut Option<Overlay>) {
+    // The help sits behind an info icon at the row's end, so the card stays as short as the reference's
+    let about = trf("About {option}", &[("option", &tr("Show for Selected Texture Set Only"))]);
     Field::new(tr("Show for Selected Texture Set Only"))
         .layout(FieldLayout::After)
-        .help(Help::Text(tr("Only the cage and the high poly meshes of the selected texture set show.").into()))
+        .trailing(move |ui, _| {
+            Icon::new(IconSpec::svg(IconId::new("info")))
+                .label(about.clone())
+                .tooltip(TooltipSpec::new(tr("Only the cage and the high poly meshes of the selected texture set show.")))
+                .show(ui);
+        })
         .show(ui, |ui, _| {
             Checkbox::new(Bind::bound(&mut toggles.selected_set_only)).show(ui);
         });
@@ -251,7 +260,11 @@ fn sections_body(ui: &mut Ui, toggles: &mut BakeVisualizationToggles, opens: &mu
     section(ui, tr("Map Preview"), opens.map_preview, Some(&mut reset), true, |ui, _| {
         Checkbox::new(Bind::bound(&mut toggles.map_preview)).label(tr("Preview the Selected Map")).show(ui);
         let entries: Vec<_> = PREVIEW_SIZES.iter().map(|(size, name)| Entry::new(*size, *name)).collect();
-        Select::new(tr("Resolution"), Bind::bound(&mut toggles.map_preview_size), &entries).enabled(toggles.map_preview).show(ui);
+        let size = &mut toggles.map_preview_size;
+        let on = toggles.map_preview;
+        Field::new(tr("Resolution")).sizing(Sizing::FillWidth).enabled(on).show(ui, |ui, _| {
+            Select::new(tr("Resolution"), Bind::bound(size), &entries).enabled(on).show(ui);
+        });
     });
     if *opens.map_preview != open_before {
         opens.fold.toggled(*opens.map_preview);
@@ -284,7 +297,7 @@ fn section(ui: &mut Ui, title: &'static str, open: &mut bool, reset: Option<&mut
     if let Some(reset) = reset {
         let name = trf("Reset {section}", &[("section", &title)]);
         section = section.controls(move |ui, _| {
-            let button = IconButton::new(IconId::new("clock_counter_clockwise")).label(name.clone()).enabled(was_open && editable).show(ui);
+            let button = IconButton::new(IconId::new("reset")).label(name.clone()).enabled(was_open && editable).show(ui);
             if button.clicked() {
                 *reset = true;
             }
