@@ -61,8 +61,7 @@ pub(crate) fn color_selection_properties(app: &mut TextureCraftApp, ui: &mut Ui,
         let mut output_edits = Vec::new();
         Field::new(tr("Output value"))
             .trailing(|ui, _| {
-                // PLAN: assumed catalog icon id "invert"
-                if IconButton::new(IconId::new("invert")).label(tr("Invert")).show(ui).clicks > 0 {
+                if IconButton::new(IconId::new("adjustment_invert")).label(tr("Invert")).show(ui).clicks > 0 {
                     inverted = true;
                 }
             })

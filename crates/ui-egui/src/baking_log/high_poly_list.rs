@@ -100,8 +100,8 @@ pub(super) fn high_poly_list(ui: &mut Ui, highs: &[BakeLogHigh], issues_only: bo
 fn file_row(row: &BakeLogHigh) -> ListRow<'static> {
     let look = |icon, tone, word, reason: Option<String>, ink| StateLook { icon, tone, word, reason, ink, strong: false };
     let state = match &row.state {
-        BakeHighState::Waiting => look("circle_dashed", Tone::Neutral, tr("Waiting"), None, RowInk::Dimmed),
-        BakeHighState::Loading => look("dots_three", Tone::Accent, tr("Loading"), None, RowInk::Normal),
+        BakeHighState::Waiting => look("ellipse_dashed", Tone::Neutral, tr("Waiting"), None, RowInk::Dimmed),
+        BakeHighState::Loading => look("more", Tone::Accent, tr("Loading"), None, RowInk::Normal),
         BakeHighState::Loaded => look("check", Tone::Neutral, tr("Loaded"), None, RowInk::Normal),
         BakeHighState::Failed(reason) => look("x_circle", Tone::Bad, tr("Not loaded"), Some(reason.clone()), RowInk::Normal),
         BakeHighState::Canceled => {

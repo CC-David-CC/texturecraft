@@ -82,7 +82,7 @@ fn glyph(name: &'static str) -> IconSpec<'static> {
 fn header(app: &mut TextureCraftApp, ui: &mut Ui, settings: &BakeSettings, several_sets: bool, range: Option<&RangeInclusive<usize>>) {
     let shares = settings.sync.shares(BakeSyncGroup::Common);
     Row::new().show(ui, |ui, _| {
-        if Button::new(tr("Common Settings")).icon(IconId::new("gear")).show(ui).clicks > 0 {
+        if Button::new(tr("Common Settings")).icon(IconId::new("settings")).show(ui).clicks > 0 {
             app.ui.dock.focus(Panel::CommonSettings);
         }
         if several_sets {
@@ -95,7 +95,7 @@ fn header(app: &mut TextureCraftApp, ui: &mut Ui, settings: &BakeSettings, sever
                 set_picker::open(app, &ui.ctx().clone(), SetPickerPurpose::Sync(BakeSyncGroup::Common));
             }
         }
-        let opener = IconButton::new(IconId::new("sliders_horizontal")).label(tr("Presets")).show(ui);
+        let opener = IconButton::new(IconId::new("adjustments")).label(tr("Presets")).show(ui);
         if opener.clicks > 0 {
             app.ui.bake_presets_open = !app.ui.bake_presets_open;
         }

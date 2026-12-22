@@ -129,8 +129,7 @@ pub(crate) fn input_card(app: &mut TextureCraftApp, ui: &mut Ui, (layer, id): (L
         let current = value[0];
         let mut value = f64::from(current);
         let edit = SliderField::new(tr("Value"), Bind::bound(&mut value), 0.0..=1.0).show(ui);
-        // PLAN: assumed catalog icon id "invert"
-        if IconButton::new(IconId::new("invert")).label(tr("Invert")).show(ui).clicks > 0 {
+        if IconButton::new(IconId::new("adjustment_invert")).label(tr("Invert")).show(ui).clicks > 0 {
             app.run("effect.set", json!({"effect": id, "input": input, "inputValue": 1.0 - current}));
         }
         let events: Vec<_> = edit.edit.events.iter().cloned().collect();

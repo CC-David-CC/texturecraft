@@ -84,8 +84,7 @@ pub(crate) fn folder_properties(app: &mut TextureCraftApp, ui: &mut egui::Ui, fo
                 app.run("folder.contents.set", json!({"layer": folder.0, "rotation": rotation, "merge": merge}));
             }
 
-            // PLAN: assumed catalog icon id "dice_five" (ct.C16 `Icon::random`)
-            if Button::new(tr("Randomize seeds")).icon(IconSpec::svg(IconId::new("dice_five"))).show(ui).clicks > 0 {
+            if Button::new(tr("Randomize seeds")).icon(IconSpec::svg(IconId::new("random"))).show(ui).clicks > 0 {
                 app.run("folder.randomizeSeeds", json!({"layer": folder.0}));
             }
         });

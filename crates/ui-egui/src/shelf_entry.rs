@@ -222,12 +222,8 @@ impl ShelfEntry {
             row = row.badge(TileBadge::new(BadgeSlot::EndTop, BadgeKind::Glyph(IconId::new("star")), Tone::Warn, Some(tr("Favorite").into())));
         }
         if self.includes_randomness() {
-            row = row.badge(TileBadge::new(
-                BadgeSlot::EndBottom,
-                BadgeKind::Glyph(IconId::new("shuffle")),
-                Tone::Neutral,
-                Some(tr("Includes randomness").into()),
-            ));
+            row =
+                row.badge(TileBadge::new(BadgeSlot::EndBottom, BadgeKind::Glyph(IconId::new("random")), Tone::Neutral, Some(tr("Includes randomness").into())));
         }
         row
     }

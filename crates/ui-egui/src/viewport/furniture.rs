@@ -436,7 +436,7 @@ fn tile_info_toggle<'c>(app: &'c TextureCraftApp, out: &'c mut Option<ToggleButt
     if !crate::viewport::uv_tile_project(app) {
         return None;
     }
-    let toggle = ToggleButton::new(tr("UV tile info").to_owned(), Bind::given(app.ui.uv_tile_info)).icon(IconId::new("dots-nine")).icon_only();
+    let toggle = ToggleButton::new(tr("UV tile info").to_owned(), Bind::given(app.ui.uv_tile_info)).icon(IconId::new("grid")).icon_only();
     Some(Placed::with_output("uv tile info", toggle, out))
 }
 

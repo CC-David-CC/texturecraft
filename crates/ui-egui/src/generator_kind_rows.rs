@@ -133,9 +133,8 @@ fn point_row(app: &mut TextureCraftApp, ui: &mut Ui, label: &str, point: &mut [f
                     edit = edit.or(Some(merge));
                 }
             }
-            // PLAN: assumed icon id `crosshair` (the catalog's CROSSHAIR_SIMPLE)
             let button = ToggleButton::new(trf("Pick {name} on the mesh", &[("name", &label)]), Bind::given(armed))
-                .icon(craft::ui::primitives::IconSpec::svg(craft::behavior::IconId::new("crosshair")))
+                .icon(craft::ui::primitives::IconSpec::svg(craft::behavior::IconId::new("sampler")))
                 .icon_only()
                 .tooltip(tr("Pick on the mesh"))
                 .show(ui);

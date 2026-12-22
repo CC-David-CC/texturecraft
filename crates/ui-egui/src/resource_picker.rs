@@ -151,11 +151,10 @@ fn tab_rows<K: Clone + Eq + Hash>(tab: &PickerTab<K>) -> TabRows<K> {
             match &item.picture {
                 TilePicture::Glyph(icon) => row = row.icon(icon.clone()),
                 TilePicture::Import => row = row.icon(IconId::new("plus")),
-                // PLAN: assumed catalog id "dice" for the die (tools-w2)
                 TilePicture::Generator(kind) if kind.includes_randomness() => {
                     row = row.badge(TileBadge::new(
                         BadgeSlot::EndBottom,
-                        BadgeKind::Glyph(IconId::new("dice")),
+                        BadgeKind::Glyph(IconId::new("random")),
                         Tone::Neutral,
                         Some(Label::from(tr("Includes randomness"))),
                     ));
