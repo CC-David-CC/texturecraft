@@ -2,7 +2,7 @@
 
 use egui::{Rect, Role, Shape};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use texturecraft_engine::Session;
 use texturecraft_engine::geom::primitives;
 use texturecraft_ui_egui::TextureCraftApp;
@@ -63,6 +63,9 @@ fn the_baking_visualization_eye_and_resets_draw_their_icons_and_its_help_waits_b
     }
     let help = "Only the cage and the high poly meshes of the selected texture set show.";
     assert!(harness.query_by_label(help).is_none(), "the help is not printed in the card");
+    let check = harness.query_all_by_label("Show for Selected Texture Set Only").find(|node| node.accesskit_node().role() == Role::CheckBox);
+    let described = check.as_ref().and_then(|node| node.accesskit_node().description().map(|text| text.to_string()));
+    assert_eq!(described.as_deref(), Some(help), "the checkbox gives its help on focus, without a hover");
     let info = harness.get_by_label("About Show for Selected Texture Set Only").rect();
     assert!(draws_a_glyph_in(&harness, info), "the info icon draws in {info:?}");
 }
