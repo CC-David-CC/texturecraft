@@ -194,8 +194,9 @@ struct Opens<'a> {
 
 /// The card's sections below its header; the Matching Error row greys unless `matching_error_applies`
 fn sections_body(ui: &mut Ui, toggles: &mut BakeVisualizationToggles, opens: &mut Opens<'_>, inputs: Inputs, arm: &mut Option<Overlay>) {
-    // The help sits behind an info icon at the row's end, so the card stays as short as the reference's; the
-    // checkbox also carries it as its description, so it reaches a screen reader on focus without a hover
+    // The help sits behind an info icon at the row's end, so the card stays as short as the reference's. The
+    // checkbox also carries it, as its tooltip and description: the icon is no Tab stop, so keyboard focus on the
+    // checkbox shows it after the tooltip delay, and a screen reader reads it there
     let about = trf("About {option}", &[("option", &tr("Show for Selected Texture Set Only"))]);
     let help = tr("Only the cage and the high poly meshes of the selected texture set show.");
     Field::new(tr("Show for Selected Texture Set Only"))
@@ -204,7 +205,7 @@ fn sections_body(ui: &mut Ui, toggles: &mut BakeVisualizationToggles, opens: &mu
             Icon::new(IconSpec::svg(IconId::new("info"))).label(about.clone()).tooltip(TooltipSpec::new(help)).show(ui);
         })
         .show(ui, |ui, _| {
-            Checkbox::new(Bind::bound(&mut toggles.selected_set_only)).description(help).show(ui);
+            Checkbox::new(Bind::bound(&mut toggles.selected_set_only)).tooltip(TooltipSpec::new(help)).description(help).show(ui);
         });
 
     // The eye greys what it hides, and holds the project mesh shown

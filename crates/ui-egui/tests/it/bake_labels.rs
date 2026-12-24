@@ -1,5 +1,6 @@
 //! Baking mode's drop-downs carry their visible labels, and the Baking Visualization card its icons (#1402)
 
+use craft::ui::contract::tooltip::DELAY;
 use egui::{Rect, Role, Shape};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -27,10 +28,14 @@ fn ambient_occlusion_settings() -> Harness<'static, TextureCraftApp> {
     harness
 }
 
-/// Whether the last frame painted the text `text` outside `except`
+/// Whether the last frame painted the text `text` clear of `except`, and shown in full
 fn paints_text_outside(harness: &Harness<'_, TextureCraftApp>, text: &str, except: Rect) -> bool {
     harness.output().shapes.iter().any(|clipped| match &clipped.shape {
-        Shape::Text(shape) => shape.galley.text() == text && !except.contains_rect(shape.visual_bounding_rect()),
+        Shape::Text(shape) => {
+            let bounds = shape.visual_bounding_rect();
+            // Beside the drop-down, not over any of it, and inside the clip it paints in, not cut away by it
+            shape.galley.text() == text && !except.intersects(bounds) && clipped.clip_rect.contains_rect(bounds)
+        }
         _ => false,
     })
 }
@@ -68,4 +73,27 @@ fn the_baking_visualization_eye_and_resets_draw_their_icons_and_its_help_waits_b
     assert_eq!(described.as_deref(), Some(help), "the checkbox gives its help on focus, without a hover");
     let info = harness.get_by_label("About Show for Selected Texture Set Only").rect();
     assert!(draws_a_glyph_in(&harness, info), "the info icon draws in {info:?}");
+}
+
+#[test]
+fn keyboard_focus_on_show_for_selected_texture_set_only_shows_its_help() {
+    let mut harness = ambient_occlusion_settings();
+    let help = "Only the cage and the high poly meshes of the selected texture set show.";
+    let painted = |harness: &Harness<'_, TextureCraftApp>| {
+        harness.output().shapes.iter().any(|clipped| matches!(&clipped.shape, Shape::Text(shape) if shape.galley.text() == help))
+    };
+    assert!(!painted(&harness), "the help waits until asked for");
+    harness
+        .query_all_by_label("Show for Selected Texture Set Only")
+        .find(|node| node.accesskit_node().role() == Role::CheckBox)
+        .expect("the check box")
+        .focus();
+    // Tab off and back with Shift+Tab: focus arrives by the keyboard, as a Tab user's does
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Tab);
+    harness.run_steps(2);
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    // The pointer stays away; focus rests past the tooltip delay
+    harness.run_steps((DELAY * 60.0).ceil() as usize + 4);
+    assert!(painted(&harness), "focus on the check box shows its help, as a rest of the pointer on the info icon does");
 }
