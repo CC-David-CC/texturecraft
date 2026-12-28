@@ -389,7 +389,7 @@ pub struct TextureCraftApp {
     paint_release: paint_release::PaintRelease,
     /// When the user last gave input, and the flag preview work checks before it starts (`user_activity`)
     activity_clock: user_activity::ActivityClock,
-    activity: Arc<user_activity::UserActivity>,
+    activity: user_activity::AppActivity,
     pub session: Session,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) session_log_file: Option<session_log_file::SessionLogFile>,
@@ -669,11 +669,11 @@ impl TextureCraftApp {
         let link_jobs = jobs.queue("texturecraft-link");
         let live_preview = bake_mode::LivePreview::new(&jobs);
 
-        let activity = Arc::<user_activity::UserActivity>::default();
+        let activity = user_activity::AppActivity::default();
         let device_lost = Arc::<std::sync::atomic::AtomicBool>::default();
         // PLAN: assumed `gpu::init(rs, ctx, &jobs, activity) -> Result<GpuLink, String>` (bk.A4 with main's activity argument)
         let (gpu, gpu_error) =
-            match cc.wgpu_render_state.as_ref().map(|rs| gpu::init(rs, &cc.egui_ctx, &jobs, activity.clone(), device_lost.clone())).transpose() {
+            match cc.wgpu_render_state.as_ref().map(|rs| gpu::init(rs, &cc.egui_ctx, &jobs, activity.share(), device_lost.clone())).transpose() {
                 Ok(gpu) => (gpu, None),
                 Err(error) => {
                     session.log.error("GPU", error.clone());
@@ -698,7 +698,8 @@ impl TextureCraftApp {
         let mut app = TextureCraftApp {
             paint_release: Default::default(),
             activity_clock: Default::default(),
-            activity: activity.clone(),
+            thumbs: thumbs::Thumbs::new(&cc.egui_ctx, activity.share()),
+            activity,
             camera_glide: None,
             session,
             #[cfg(not(target_arch = "wasm32"))]
@@ -742,7 +743,6 @@ impl TextureCraftApp {
             link_cooks: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             link_imports: Vec::new(),
-            thumbs: thumbs::Thumbs::new(&cc.egui_ctx, activity),
             last_project: None,
             histograms: Default::default(),
             levels_tabs: Default::default(),
