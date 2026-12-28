@@ -452,33 +452,38 @@ fn a_uv_edge_on_texel_centers_covers_the_same_row_in_every_strip_height() {
     const SIDE: usize = 64;
     const EDGE_ROW: usize = 32;
 
-    // The island's upper edge runs through the centers of row 32
-    let mut mesh = quad();
-    let edge = (EDGE_ROW as f32 + 0.5) / SIDE as f32;
-    for uv in &mut mesh.uvs {
-        uv.y = uv.y.max(edge);
-    }
+    // Three tiles make 192 rows, which end in a shorter strip
+    for tile_rows in [1, 3] {
+        // The island's upper edge runs through the centers of row 32
+        let mut mesh = quad();
+        let edge = (EDGE_ROW as f32 + 0.5) / (SIDE * tile_rows) as f32;
+        for uv in &mut mesh.uvs {
+            uv.y = uv.y.max(edge);
+        }
 
-    let bvh = Bvh::new(&mesh);
-    let settings = settings(SIDE as u32, &[BakedMap::Position]);
-    let request = BakeRequest {
-        low_base_color: &[],
-        mesh: &mesh,
-        bvh: &bvh,
-        material: 0,
-        settings: &settings,
-        high: None,
-        cage: None,
-        skew: None,
-        cage_paint: None,
-        tiles: (1, 1),
-    };
+        let bvh = Bvh::new(&mesh);
+        let settings = settings(SIDE as u32, &[BakedMap::Position]);
+        let request = BakeRequest {
+            low_base_color: &[],
+            mesh: &mesh,
+            bvh: &bvh,
+            material: 0,
+            settings: &settings,
+            high: None,
+            cage: None,
+            skew: None,
+            cage_paint: None,
+            tiles: (1, tile_rows as u32),
+        };
 
-    let whole = bake(&request, &Progress::new()).unwrap();
-    assert!(whole.maps[&BakedMap::Position][EDGE_ROW * SIDE * 3..][..3].iter().any(|value| *value != 0.0), "the edge row is covered");
-    for strip_rows in [42, 33, 5] {
-        let strips = bake_in_strips(&request, &Progress::new(), SIDE * strip_rows, &CpuTracer, &[], None).unwrap();
-        assert_eq!(strips.maps, whole.maps, "strips of up to {strip_rows} rows");
+        let whole = bake(&request, &Progress::new()).unwrap();
+        for row in [EDGE_ROW, SIDE * tile_rows - 1] {
+            assert!(whole.maps[&BakedMap::Position][row * SIDE * 3..][..3].iter().any(|value| *value != 0.0), "row {row} is covered");
+        }
+        for strip_rows in [42, 33, 5] {
+            let strips = bake_in_strips(&request, &Progress::new(), SIDE * strip_rows, &CpuTracer, &[], None).unwrap();
+            assert_eq!(strips.maps, whole.maps, "strips of up to {strip_rows} rows, {tile_rows} tiles");
+        }
     }
 }
 

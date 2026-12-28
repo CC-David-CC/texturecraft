@@ -272,6 +272,10 @@ fn fixed_view(s: &mut Session, name: &str) -> Result<Value> {
 /// Constrained or free rotation; the direction of view stays.
 fn rotation(s: &mut Session, free: bool) -> Result<Value> {
     s.camera.set_free(free);
+    if s.camera.free != free {
+        return Err(bad("camera.rotation", "the view is not finite in the other rotation mode"));
+    }
+
     s.revision = s.revision.wrapping_add(1);
     Ok(crate::view_cmds::camera_json(s))
 }

@@ -565,6 +565,49 @@ mod tests {
     }
 
     #[test]
+    fn camera_set_rejects_each_value_of_the_wrong_type_without_changing_the_camera() {
+        let mut session = sphere_session();
+        let (before, revision) = (session.camera, session.revision);
+
+        for (key, value) in [
+            ("yaw", json!("left")),
+            ("pitch", json!([1])),
+            ("distance", json!(1e300)),
+            ("fov", json!(true)),
+            ("ortho", json!(1)),
+            ("rotation", json!("loose")),
+            ("rotation", json!(2)),
+        ] {
+            let mut params = json!({"target": [1.0, 2.0, 3.0]});
+            params[key] = value;
+            assert!(execute(&mut session, "camera.set", &params).is_err(), "{params}");
+            assert_eq!((session.camera, session.revision), (before, revision), "{params}");
+        }
+    }
+
+    #[test]
+    fn views_that_cannot_be_framed_or_restored_keep_the_camera() {
+        let mut session = sphere_session();
+        execute(&mut session, "camera.add", &json!({"name": "Far"})).unwrap();
+        session.doc.project.cameras[0].target = [1e10; 3];
+
+        // Two units of mesh at a coordinate whose float steps are larger than the mesh
+        let mut far = (*session.mesh).clone();
+        far.positions.iter_mut().for_each(|position| *position += Vec3::splat(1e10));
+        session.mesh = std::sync::Arc::new(far);
+
+        session.selected_camera_name = None;
+        let (before, revision) = (session.camera, session.revision);
+        for (command, params) in
+            [("viewport.frame", json!({})), ("camera.view.front", json!({})), ("camera.select", json!({})), ("camera.select", json!({"index": 0}))]
+        {
+            assert!(execute(&mut session, command, &params).is_err(), "{command} {params}");
+            assert_eq!((session.camera, session.revision), (before, revision), "{command} {params}");
+            assert_eq!(session.selected_camera_name, None, "{command} {params}");
+        }
+    }
+
+    #[test]
     fn camera_set_rejects_a_collapsed_view_and_can_replace_its_target_and_yaw() {
         let mut session = sphere_session();
         let before = session.camera;

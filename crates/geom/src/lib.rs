@@ -8,6 +8,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod bvh;
+pub mod primitives;
 pub mod triangle_partition;
 pub mod unwrap;
 mod uv_seam;
@@ -16,7 +17,7 @@ mod uv_seam_side;
 pub use bvh::{Bvh, Hit};
 pub use craft::mesh_ops::{
     BaseColor, GBufferLimits, GeomError, MAX_NUMBERED_TRIANGLES, Mesh, NO_TRI, OrbitCamera, Ray, Result, SubMesh, Surface, UvGBuffer, UvMapOptions, camera,
-    gbuffer, mesh, primitives, surface_at,
+    gbuffer, mesh, surface_at,
 };
 pub use glam;
 pub use triangle_partition::TrianglePartition;

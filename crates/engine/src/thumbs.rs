@@ -382,7 +382,7 @@ impl ThumbSnapshots {
         }
     }
 
-    /// The current snapshot and its generation; `None` with no project or texture set.
+    /// The current snapshot and its generation; `None` with no project or texture set, and until a rebuild that ran out of memory succeeds.
     pub fn current(&self) -> Option<(&Arc<ThumbSnapshot>, u64)> {
         self.snapshot.as_ref().map(|snapshot| (snapshot, self.generation))
     }
