@@ -114,6 +114,55 @@ fn leaving_a_failed_first_render_clears_its_error() {
     assert!(app.render.cpu_error.is_none(), "a new render of the same scene must be able to retry");
 }
 
+/// Lets the held CPU render of `view` publish one result and returns once the UI can take it.
+#[cfg(not(target_arch = "wasm32"))]
+fn publish_cpu_frame(view: &super::RenderView) {
+    let job = view.job.as_ref().expect("the CPU render runs");
+    let publish_steps = job.publish_steps.as_ref().expect("the CPU render is held");
+    publish_steps.recv().expect("the worker has a result to publish");
+    publish_steps.recv().expect("the worker published it");
+}
+
+/// The 3D view says the render is starting for as long as it has no image, and the first image replaces the text.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_render_view_says_it_is_starting_until_its_first_image() {
+    const SETTLE_FRAMES: usize = 4;
+
+    let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut harness = egui_kittest::Harness::builder()
+        .with_context_setup(crate::framework::install_headless)
+        .build_eframe(|context| crate::TextureCraftApp::new(context, session()));
+    let says_starting = |harness: &egui_kittest::Harness<'_, crate::TextureCraftApp>| {
+        harness.output().shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "Starting render..."))
+    };
+    harness.state_mut().ui.prefs.language = "en".into();
+    harness.run_steps(SETTLE_FRAMES);
+    assert!(!says_starting(&harness), "painting mode shows the scene");
+
+    // The headless app renders on the CPU; the render waits to publish its first image
+    harness.state_mut().render.hold_cpu_frames = true;
+    harness.state_mut().ui.mode = crate::state::Mode::Rendering;
+    for _ in 0..SETTLE_FRAMES {
+        harness.run_steps(1);
+        assert!(says_starting(&harness), "the render has no image yet");
+    }
+
+    publish_cpu_frame(&harness.state().render);
+    harness.run_steps(1);
+    assert!(harness.state().render.cpu_error.is_none(), "{:?}", harness.state().render.cpu_error);
+    assert!(!says_starting(&harness), "the first image replaces the text");
+
+    let texture_id = harness.state().render.texture.as_ref().expect("the first image has a texture").id();
+    assert!(
+        harness.output().shapes.iter().any(|clipped| match &clipped.shape {
+            egui::Shape::Vec(shapes) => shapes.iter().any(|shape| shape.texture_id() == texture_id),
+            shape => shape.texture_id() == texture_id,
+        }),
+        "the viewport draws the render texture"
+    );
+}
+
 #[test]
 fn saving_a_cpu_frame_twice_preserves_its_pixels() {
     let pixels = vec![10, 20, 30, 255, 40, 50, 60, 255];
@@ -132,7 +181,6 @@ fn saving_a_cpu_frame_twice_preserves_its_pixels() {
 #[test]
 fn post_effect_edits_update_the_finished_cpu_render_and_saved_pixels() {
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
 
     let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let harness = egui_kittest::Harness::builder()
@@ -142,26 +190,31 @@ fn post_effect_edits_update_the_finished_cpu_render_and_saved_pixels() {
     let mut app = harness.into_state();
     app.ui.render.max_samples = 2;
     app.ui.render.denoise = true;
+    app.render.hold_cpu_frames = true;
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(48.0, 32.0));
-    let frame = |app: &mut crate::TextureCraftApp| {
-        let deadline = Instant::now() + Duration::from_secs(10);
+    let frame = |app: &mut crate::TextureCraftApp, result_count: usize| {
         let effects = super::display(app).effects;
-        loop {
+        let pass = |app: &mut crate::TextureCraftApp| {
             context
                 .run_ui(Default::default(), |ui| {
                     let _ = super::advance_cpu(app, ui.ctx(), rect);
                 })
                 .drop_without_applying_deltas();
             assert!(app.render.cpu_error.is_none(), "{:?}", app.render.cpu_error);
-            if app.render.samples == 2 && app.render.shown_effects == Some(effects) {
-                break;
-            }
+            assert!(app.render.effect_error(effects).is_none(), "the CPU render resolves the requested effects");
+        };
 
-            assert!(Instant::now() < deadline, "the requested CPU frame never arrived");
-            std::thread::yield_now();
+        // The worker waits for the publication handshake before filling the result slot
+        pass(app);
+        for _ in 0..result_count {
+            publish_cpu_frame(&app.render);
+            pass(app);
         }
+
+        assert_eq!(app.render.samples, 2);
+        assert_eq!(app.render.shown_effects, Some(effects));
     };
-    frame(&mut app);
+    frame(&mut app, 2);
     let job = app.render.job.as_ref().unwrap().latest.clone();
     let elapsed = app.render.elapsed;
     let baseline = app.render.shown.as_ref().unwrap().2.clone();
@@ -186,7 +239,7 @@ fn post_effect_edits_update_the_finished_cpu_render_and_saved_pixels() {
     assert!(app.render.cpu_failure_news.is_none(), "it is spoken once");
 
     texturecraft_engine::execute(&mut app.session, "display.set", &serde_json::json!({"postEffects": true, "vignette": 1.0})).unwrap();
-    frame(&mut app);
+    frame(&mut app, 1);
 
     assert!(Arc::ptr_eq(&job, &app.render.job.as_ref().unwrap().latest), "an effect edit preserves the job and its samples");
     assert_eq!(app.render.elapsed, elapsed);
@@ -206,7 +259,7 @@ fn post_effect_edits_update_the_finished_cpu_render_and_saved_pixels() {
     assert!(Arc::ptr_eq(&job, &app.render.job.as_ref().unwrap().latest), "a post-processing failure must keep the finished render");
 
     texturecraft_engine::execute(&mut app.session, "display.set", &serde_json::json!({"postEffects": false})).unwrap();
-    frame(&mut app);
+    frame(&mut app, 1);
     assert_eq!(app.render.shown.as_ref().unwrap().2, baseline);
     let current = super::display(&app).effects;
     assert!(app.render.effect_error(current).is_none());
