@@ -40,7 +40,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use rayon::prelude::*;
 use texturecraft_core::{BakedMap, CurvatureMethod};
 use texturecraft_geom::glam::{Vec2, Vec3};
-use texturecraft_geom::{Mesh, NO_TRI, Surface, UvGBuffer};
+use texturecraft_geom::{MAX_NUMBERED_TRIANGLES, Mesh, NO_TRI, Surface, UvGBuffer};
 use texturecraft_texel::DilationMap;
 use texturecraft_texel::dilate::DilationError;
 
@@ -151,20 +151,20 @@ fn validate_settings(request: &BakeRequest) -> Result<(), BakeError> {
 
 fn validate_geometry(request: &BakeRequest) -> Result<(), BakeError> {
     let invalid = |message: String| Err(BakeError::Invalid(message));
-    request.mesh.validate().map_err(|e| BakeError::Invalid(e.to_string()))?;
+    request.mesh.validate_with_limit(MAX_NUMBERED_TRIANGLES).map_err(|e| BakeError::Invalid(e.to_string()))?;
     if request.material >= request.mesh.materials.len().max(1) {
         return invalid(format!("material {} out of range ({} materials)", request.material, request.mesh.materials.len()));
     }
 
     if let Some(high) = &request.high {
-        high.mesh.validate().map_err(|e| BakeError::Invalid(format!("high poly: {e}")))?;
+        high.mesh.validate_with_limit(MAX_NUMBERED_TRIANGLES).map_err(|e| BakeError::Invalid(format!("high poly: {e}")))?;
     }
 
     if let Some(map) = request.cage_paint {
         map.validate()?;
     }
     if let Some(cage) = request.cage {
-        cage.validate().map_err(|e| BakeError::Invalid(format!("cage: {e}")))?;
+        cage.validate_with_limit(MAX_NUMBERED_TRIANGLES).map_err(|e| BakeError::Invalid(format!("cage: {e}")))?;
         if cage.indices.len() != request.mesh.indices.len() {
             return invalid(format!("the cage has {} triangles, the low poly {}", cage.triangle_count(), request.mesh.triangle_count()));
         }
@@ -270,15 +270,16 @@ fn bake_prepared(
     let batch = if context.traces_curvature() { CURVATURE_BATCH } else { BATCH };
     let rows_per_batch = (batch / (sample_width * samples_per_axis)).max(1);
     let mut strip_mesh = Mesh { indices: request.mesh.indices.clone(), submeshes: request.mesh.submeshes.clone(), ..Mesh::default() };
-    for strip_start in (0..height).step_by(rows_per_strip) {
-        let rows = rows_per_strip.min(height - strip_start);
+    let mut strip_start = 0;
+    while strip_start < height {
+        // Dividing by a power of two does not round, so every strip height sees a UV edge at the same place
+        let rows = 1 << rows_per_strip.min(height - strip_start).ilog2();
         let (sample_start_y, strip_sample_height) = (strip_start * samples_per_axis, rows * samples_per_axis);
         strip_mesh.uvs.clear();
         strip_mesh
             .uvs
             .extend(request.mesh.uvs.iter().map(|uv| Vec2::new(uv.x, (uv.y * sample_height as f32 - sample_start_y as f32) / strip_sample_height as f32)));
-        let mut gbuffer = UvGBuffer::try_new(&strip_mesh, request.material, sample_width as u32, strip_sample_height as u32)
-            .map_err(|error| BakeError::OutOfMemory(error.to_string()))?;
+        let mut gbuffer = map::uv_gbuffer(&strip_mesh, request.material, (sample_width, strip_sample_height))?;
         for &(column, row) in excluded_tiles {
             let start_x = column as usize * tile_size.0 * samples_per_axis;
             let start_y = row as usize * tile_size.1 * samples_per_axis;
@@ -367,6 +368,7 @@ fn bake_prepared(
             baked?;
             padding_map = Some(padding?);
         }
+        strip_start += rows;
     }
 
     if let Some(region) = region {
@@ -390,7 +392,7 @@ fn bake_prepared(
         if let Some(curvature_pixels) = output.get_mut(&BakedMap::Curvature) {
             let parameters = settings.maps.curvature.parameters.normal_map;
             let grid = map::TexelGrid { covered: &covered, size: (width, height), tile_size };
-            map::curvature_from_normal(&world_normal, request.mesh, request.material, &grid, parameters, curvature_pixels);
+            map::curvature_from_normal(&world_normal, request.mesh, request.material, &grid, parameters, curvature_pixels)?;
             if parameters.enable_seams {
                 map::fix_seams(request.mesh, request.material, &covered, (width, height), parameters.seams_intensity, curvature_pixels);
             }

@@ -135,7 +135,7 @@ mod tests {
     fn clone_values_read_back_at_the_offset_as_the_cpu_clones() {
         let Some(mut gpu) = Headless::for_required_tests() else { return };
         let mesh = Arc::new(primitives::plane(2.0, 4));
-        let uv = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let uv = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let mut source = Composite::with_size(&CHANNELS, SIZE, SIZE);
         for y in 0..SIZE {
             for x in 0..SIZE {

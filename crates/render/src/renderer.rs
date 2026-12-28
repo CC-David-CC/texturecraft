@@ -4612,7 +4612,7 @@ mod tests {
         let mut material = CompositeProgram::try_compile_region(&project, &Default::default(), 0, None).unwrap();
         let mut mask = CompositeProgram::try_compile_mask_preview(&project, &Default::default(), 0, id, None, None).unwrap();
         let mesh = texturecraft_geom::primitives::plane(2.0, 1);
-        let coverage = Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, 64, 64));
+        let coverage = Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, 64, 64).unwrap());
         material.set_coverage(coverage.clone(), 0);
         mask.set_coverage(coverage, 0);
         gpu.renderer.set_texture_sets(&gpu.device, &gpu.queue, &[((64, 64), 0), ((64, 64), 0)], 1);
@@ -4663,7 +4663,7 @@ mod tests {
         let mut pixels = texturecraft_compose::PixelStore::default();
         pixels.layer_mut(id, Channel::BaseColor, (size, size)).set(3, 4, &[40_000, 20_000, 10_000, 65_535]);
         let mesh = std::sync::Arc::new(texturecraft_geom::primitives::plane(1.0, 1));
-        let gbuf = std::sync::Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, size, size));
+        let gbuf = std::sync::Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, size, size).unwrap());
         let mut program = crate::gpu_composite::CompositeProgram::try_compile_region(&project, &pixels, 0, None).unwrap();
         program.set_surface_inputs(&mesh, &gbuf, None).unwrap();
 
@@ -4718,7 +4718,7 @@ mod tests {
             }
         }
         let mesh = std::sync::Arc::new(texturecraft_geom::primitives::plane(1.0, 1));
-        let gbuf = std::sync::Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, size, size));
+        let gbuf = std::sync::Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, size, size).unwrap());
         let mut program = crate::gpu_composite::CompositeProgram::try_compile_region(&project, &pixels, 0, None).unwrap();
         program.set_surface_inputs(&mesh, &gbuf, None).unwrap();
         h.renderer.set_texture_sets(&h.device, &h.queue, &[((size, size), 0)], 1);
@@ -5230,7 +5230,7 @@ mod tests {
         let id = project.alloc_id();
         project.insert_layer(0, Layer::new(id, "Paint", LayerKind::Paint, &[Channel::BaseColor]), None, false).unwrap();
         let mesh = Arc::new(texturecraft_geom::primitives::plane(1.0, 1));
-        let grid = Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, size, size));
+        let grid = Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, size, size).unwrap());
         let program = |texel: &[u16; 4]| {
             let mut pixels = texturecraft_compose::PixelStore::default();
             for y in 0..size {

@@ -479,7 +479,7 @@ fn output_size(harness: &Harness<'_, TextureCraftApp>) -> (String, bool) {
 fn a_patterns_output_size_follows_the_uv_tiles_and_is_read_only() {
     let mut session = texturecraft_engine::Session::new_project(
         "UV tile output size",
-        texturecraft_engine::geom::primitives::udim_plane(),
+        texturecraft_engine::geom::primitives::udim_plane().unwrap(),
         "builtin:udim_plane",
         None,
         TEXTURE_RESOLUTION,

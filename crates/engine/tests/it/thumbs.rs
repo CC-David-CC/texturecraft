@@ -57,7 +57,7 @@ fn inputs<'a>(s: &'a Session, project: &'a texturecraft_engine::core::Project, g
 /// The reference: the same sub-stack cut by hand and evaluated at 64 px with the ordinary CPU
 /// evaluator (the mask with `mask_image`, the content with `flatten_layer`), then encoded.
 fn oracle(s: &Session, target: ThumbTarget) -> ThumbImage {
-    let gbuf = UvGBuffer::new(&s.mesh, 0, N, N);
+    let gbuf = UvGBuffer::new(&s.mesh, 0, N, N).unwrap();
     let mut p = s.doc.project.clone();
     let (layer, upto, channel) = match target {
         ThumbTarget::Content { layer, channel } => (layer, None, channel),

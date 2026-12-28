@@ -32,7 +32,7 @@ struct Fixture {
 
 fn fixture() -> Fixture {
     let mesh = primitives::sphere(1.0, 32, 16);
-    let gbuf = UvGBuffer::new(&mesh, 0, RES, RES);
+    let gbuf = UvGBuffer::new(&mesh, 0, RES, RES).unwrap();
     let mut project = Project::new("t", "builtin:sphere");
     project.texture_sets.push(TextureSet::new("A", 0, RES));
     project.texture_sets.push(TextureSet::new("B", 0, RES));
@@ -706,7 +706,7 @@ fn kept_filter_fields_are_not_used_after_an_edit_or_under_a_live_stroke() {
 fn tiles_the_cache_drops_during_a_kept_run_are_filtered_again() {
     const SIZE: u32 = 512;
     let mesh = primitives::sphere(1.0, 32, 16);
-    let gbuf = UvGBuffer::new(&mesh, 0, SIZE, SIZE);
+    let gbuf = UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap();
     let mut project = Project::new("t", "builtin:sphere");
     project.texture_sets.push(TextureSet::new("A", 0, SIZE));
     let mut fixture = Fixture { project, mesh, gbuf, pixels: PixelStore::default() };
@@ -1223,7 +1223,7 @@ fn sparse_compare_mask_reads_filtered_content_through_the_full_blur_radius() {
     const SIZE: u32 = 512;
     let mut fixture = fixture();
     fixture.mesh = primitives::plane(2.0, 2);
-    fixture.gbuf = UvGBuffer::new(&fixture.mesh, 0, SIZE, SIZE);
+    fixture.gbuf = UvGBuffer::new(&fixture.mesh, 0, SIZE, SIZE).unwrap();
     fixture.project.texture_sets[0] = TextureSet::new("Plane", 0, SIZE);
     let mut mask = Mask::new(MaskBackground::Black);
     mask.effects.push(roughness_compare(&mut fixture, CompareSource::ThisLayer));

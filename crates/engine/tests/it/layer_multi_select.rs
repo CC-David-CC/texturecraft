@@ -9,7 +9,7 @@ use texturecraft_engine::layer_selection::stack_rows;
 use texturecraft_engine::{Session, execute};
 
 fn session() -> Session {
-    Session::new_project("t", primitives::material_ball(), "builtin:material_ball", None, 256).unwrap()
+    Session::new_project("t", primitives::material_ball().unwrap(), "builtin:material_ball", None, 256).unwrap()
 }
 
 fn id(v: Value, key: &str) -> LayerId {

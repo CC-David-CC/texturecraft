@@ -195,7 +195,7 @@ mod tests {
 
     #[test]
     fn a_stored_tree_reads_back_with_the_same_hits() {
-        let mesh = primitives::material_ball();
+        let mesh = primitives::material_ball().unwrap();
         let built = Bvh::new(&mesh);
         let bytes = stored(&built);
 
@@ -211,7 +211,7 @@ mod tests {
 
     #[test]
     fn a_damaged_or_foreign_tree_is_refused() {
-        let mesh = primitives::material_ball();
+        let mesh = primitives::material_ball().unwrap();
         let bytes = stored(&Bvh::new(&mesh));
         let read = |bytes: &[u8], mesh: &Mesh| Bvh::read_for(mesh, &mut &bytes[..], bytes.len() as u64);
 
@@ -237,7 +237,7 @@ mod tests {
 
     #[test]
     fn a_stored_tree_with_an_unreachable_node_is_refused() {
-        let mesh = primitives::material_ball();
+        let mesh = primitives::material_ball().unwrap();
         let mut bytes = stored(&Bvh::new(&mesh));
         let node_count = u64::from_le_bytes(bytes[..8].try_into().unwrap());
         let order_start = (HEADER_BYTES + node_count * NODE_BYTES) as usize;
@@ -251,7 +251,7 @@ mod tests {
 
     #[test]
     fn a_tree_whose_leaves_leave_a_triangle_out_is_refused() {
-        let mesh = primitives::material_ball();
+        let mesh = primitives::material_ball().unwrap();
         let mut bytes = stored(&Bvh::new(&mesh));
         let node_count = u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
         let count_offset = |node: usize| HEADER_BYTES as usize + node * NODE_BYTES as usize + NODE_BYTES as usize - WORD_BYTES;

@@ -150,7 +150,7 @@ mod tests {
         let program = CompositeProgram::try_compile_region(project, &PixelStore::default(), 0, None);
         super::INPUT_PROBE.set(false);
         let mut program = program.unwrap();
-        let gbuf = Arc::new(texturecraft_geom::UvGBuffer::new(mesh, 0, 64, 64));
+        let gbuf = Arc::new(texturecraft_geom::UvGBuffer::new(mesh, 0, 64, 64).unwrap());
         program.set_surface_inputs(mesh, &gbuf, None).unwrap();
         program.set_tile_images(&ImageStore::default());
         gpu.renderer.set_texture_sets(&gpu.device, &gpu.queue, &[((64, 64), 0)], 1);
@@ -296,7 +296,7 @@ mod tests {
             WHOLE_SET_TEST_REACH.set(None);
             let mut program = program.unwrap();
             assert_eq!(program.whole_set_passes().len(), 4, "{side}: a pass per stack");
-            let gbuf = Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, side, side));
+            let gbuf = Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, side, side).unwrap());
             program.set_surface_inputs(&mesh, &gbuf, None).unwrap();
             program.set_tile_images(&ImageStore::default());
             gpu.renderer.set_texture_sets(&gpu.device, &gpu.queue, &[((side, side), 0)], 1);

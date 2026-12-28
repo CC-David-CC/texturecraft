@@ -445,7 +445,8 @@ mod tests {
         // App creation and frames both set the shared UI language
         let _language_guard = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        let session = Session::new_project("Baking 2D", texturecraft_engine::geom::primitives::material_ball(), "builtin:material_ball", None, 128).unwrap();
+        let session =
+            Session::new_project("Baking 2D", texturecraft_engine::geom::primitives::material_ball().unwrap(), "builtin:material_ball", None, 128).unwrap();
         let mut harness = Harness::builder()
             .with_size(egui::vec2(1600.0, 1000.0))
             .with_context_setup(crate::framework::install_headless)

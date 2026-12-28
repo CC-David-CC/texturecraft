@@ -1453,7 +1453,7 @@ mod tests {
     #[ignore]
     fn speed_at_1080p() {
         let Some((h, mut t)) = gpu() else { return };
-        let mesh = Arc::new(primitives::material_ball());
+        let mesh = Arc::new(primitives::material_ball().unwrap());
         let (lo, hi) = mesh.bounds();
         let mut cam = OrbitCamera::default();
         cam.frame(lo, hi);

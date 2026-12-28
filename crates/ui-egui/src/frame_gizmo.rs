@@ -1300,7 +1300,8 @@ pub(crate) mod tests {
     /// A selected mask decal on the ball, with another texture set available for selection tests
     fn decal_frame_app() -> egui_kittest::Harness<'static, TextureCraftApp> {
         let session =
-            Session::new_project("Decal selection", texturecraft_engine::geom::primitives::material_ball(), "builtin:material_ball", None, 256).unwrap();
+            Session::new_project("Decal selection", texturecraft_engine::geom::primitives::material_ball().unwrap(), "builtin:material_ball", None, 256)
+                .unwrap();
         let mut harness = egui_kittest::Harness::builder()
             .with_size(TEST_WINDOW)
             .with_context_setup(crate::framework::install_headless)

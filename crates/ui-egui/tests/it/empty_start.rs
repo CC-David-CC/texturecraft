@@ -110,7 +110,7 @@ fn creating_or_opening_a_project_from_the_empty_state_works() {
     let samples_folder = directory.join("Samples");
     std::fs::create_dir(&samples_folder).unwrap();
     let file = samples_folder.join("Material Ball.tcraft");
-    let sample = Session::new_project("Chosen sample", texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+    let sample = Session::new_project("Chosen sample", texturecraft_engine::geom::primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap();
     std::fs::write(&file, sample.to_project_bytes().unwrap()).unwrap();
     let mut harness = empty();
     harness.state_mut().samples_folder = samples_folder.clone();

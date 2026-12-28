@@ -224,7 +224,7 @@ mod tests {
             project
         };
         let mesh = std::sync::Arc::new(texturecraft_geom::primitives::plane(1.0, 1));
-        let gbuf = std::sync::Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, 64, 64));
+        let gbuf = std::sync::Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, 64, 64).unwrap());
         let program = |project: &Project| {
             let mut program = CompositeProgram::compile(project, &PixelStore::default(), 0).unwrap();
             program.set_surface_inputs(&mesh, &gbuf, None).unwrap();

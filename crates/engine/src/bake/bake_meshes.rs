@@ -1,7 +1,7 @@
 use super::{BakeMesh, MergedHigh};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use texturecraft_geom::Mesh;
+use texturecraft_geom::{MAX_NUMBERED_TRIANGLES, Mesh};
 
 /// The last generation given to a merged high poly; process-wide so undo can never make a number repeat.
 static NEXT_HIGH_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -43,13 +43,7 @@ impl BakeMeshes {
         // A single imported high poly already has the geometry and indexing the baker needs
         let mesh = match self.high.as_slice() {
             [source] if can_share_geometry(&source.mesh) => source.mesh.clone(),
-            sources => {
-                let mut joined = Mesh::default();
-                for source in sources {
-                    joined.try_append(&source.mesh).map_err(|e| format!("the high poly meshes together do not fit: {e}"))?;
-                }
-                Arc::new(joined)
-            }
+            sources => Arc::new(join(sources.iter().map(|source| &*source.mesh))?),
         };
 
         let (mut base_color, mut file_ids) = (Vec::new(), Vec::new());
@@ -68,10 +62,31 @@ impl BakeMeshes {
     }
 }
 
+/// Every mesh of `sources` in one, up to what `u32` indices can address
+fn join<'a>(sources: impl IntoIterator<Item = &'a Mesh>) -> Result<Mesh, String> {
+    let mut joined = Mesh::default();
+    joined.append_all_with_limit(sources, MAX_NUMBERED_TRIANGLES).map_err(|e| format!("the high poly meshes together do not fit: {e}"))?;
+    Ok(joined)
+}
+
 /// Appending to an empty mesh normally preserves every array. The general path also handles partial attributes.
 fn can_share_geometry(mesh: &Mesh) -> bool {
     u32::try_from(mesh.positions.len()).is_ok()
         && u32::try_from(mesh.indices.len()).is_ok()
         && (mesh.colors.is_empty() || mesh.colors.len() == mesh.positions.len())
         && (mesh.diagonals.is_empty() || mesh.diagonals.len() == mesh.triangle_count())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn high_polys_join_past_the_shared_default_triangle_limit() {
+        let mut half = texturecraft_geom::primitives::plane(1.0, 1);
+        let triangles = texturecraft_geom::mesh::MAX_TRIANGLES / 2 + 1;
+        half.indices = [0, 1, 2].repeat(triangles);
+
+        assert_eq!(join([&half, &half]).unwrap().triangle_count(), 2 * triangles);
+    }
 }

@@ -7,9 +7,9 @@ use texturecraft_geom::{Bvh, primitives};
 
 #[test]
 fn excluded_tiles_match_across_strips_antialiasing_and_cpu_fallback() {
-    let mut mesh = primitives::udim_plane();
+    let mut mesh = primitives::udim_plane().unwrap();
     let grid = TileGrid::of(&[1001, 1002]).unwrap();
-    mesh.map_material_uvs(0, |uv| Vec2::from(grid.to_atlas(uv.to_array())));
+    mesh.map_material_uvs(0, |uv| Vec2::from(grid.to_atlas(uv.to_array()))).unwrap();
     let bvh = Bvh::new(&mesh);
     let mut settings = settings(32, &[BakedMap::Position, BakedMap::AmbientOcclusion]);
     settings.maps.ao.parameters.rays.rays = 4;

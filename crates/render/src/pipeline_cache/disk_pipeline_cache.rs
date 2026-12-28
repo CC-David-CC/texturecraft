@@ -374,7 +374,7 @@ mod tests {
         let owner = layer.id;
         project.insert_layer(0, layer, None, false).unwrap();
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let grid = Arc::new(UvGBuffer::new(&mesh, 0, SIDE, SIDE));
+        let grid = Arc::new(UvGBuffer::new(&mesh, 0, SIDE, SIDE).unwrap());
         let mut program = CompositeProgram::try_compile_mask_preview(&project, &Default::default(), 0, owner, None, None).unwrap();
         program.set_surface_inputs(&mesh, &grid, None).unwrap();
         renderer.set_texture_sets(&generator_device, &generator_queue, &[((SIDE, SIDE), 0)], 1);

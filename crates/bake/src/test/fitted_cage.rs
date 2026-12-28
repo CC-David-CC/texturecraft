@@ -46,7 +46,7 @@ fn one_material(mesh: &mut Mesh) {
 
 #[test]
 fn the_automatic_cage_reaches_a_high_poly_the_default_distances_miss() {
-    let low = primitives::cube(1.0);
+    let low = primitives::cube(1.0).unwrap();
     let high = primitives::sphere(0.8, 32, 16);
     let opacity_of = |bake_settings: &BakeSettings| -> Vec<f32> {
         let output = transfer(&low, &high, None, bake_settings).unwrap();
@@ -138,7 +138,7 @@ fn a_ray_that_only_finds_a_far_surface_takes_the_nearest_surface_height_instead(
         "ceiling",
     )
     .unwrap();
-    high.append(&ceiling);
+    high.append(&ceiling).unwrap();
 
     let heights = cage_heights(&low, &high, &automatic(&[BakedMap::Normal]));
 
@@ -175,9 +175,9 @@ fn a_part_meeting_another_part_takes_its_distances_from_its_own_high_poly_only()
         part
     };
     let mut low = part("left_low", -1.0, 0.0, 4);
-    low.append(&part("right_low", 1.0, 0.0, 4));
+    low.append(&part("right_low", 1.0, 0.0, 4)).unwrap();
     let mut high = part("left_high", -1.0, LOW_HEIGHT, 8);
-    high.append(&part("right_high", 1.0, RAISED_HEIGHT, 8));
+    high.append(&part("right_high", 1.0, RAISED_HEIGHT, 8)).unwrap();
     for mesh in [&mut low, &mut high] {
         one_material(mesh);
     }
@@ -219,9 +219,9 @@ fn parts_back_to_back_fit_their_cages_along_their_own_normals() {
         sheet
     };
     let mut low = named(primitives::plane(1.0, 4), "front_low");
-    low.append(&named(facing_down(primitives::plane(1.0, 4)), "back_low"));
+    low.append(&named(facing_down(primitives::plane(1.0, 4)), "back_low")).unwrap();
     let mut high = named(sheet(SHEET_DISTANCE), "front_high");
-    high.append(&named(facing_down(sheet(-SHEET_DISTANCE)), "back_high"));
+    high.append(&named(facing_down(sheet(-SHEET_DISTANCE)), "back_high")).unwrap();
     for mesh in [&mut low, &mut high] {
         one_material(mesh);
     }

@@ -9,7 +9,7 @@ use texturecraft_compose::tile_length::MeshSize;
 use texturecraft_compose::{BakedMaps, BelowCache, Composite, PaintTarget, PixelStore, SeamPaddingInput, StackKey, StrokePreview, covered_tiles};
 use texturecraft_core::{Channel, ChannelFormat, Layer, LayerId, LayerKind, Project, TextureSet, TileGrid, UvPaddingMode};
 use texturecraft_geom::glam::{Vec2, Vec3};
-use texturecraft_geom::{Bvh, Mesh, OrbitCamera, UvGBuffer};
+use texturecraft_geom::{Bvh, GBufferLimits, MAX_NUMBERED_TRIANGLES, Mesh, OrbitCamera, UvGBuffer, UvMapOptions};
 use texturecraft_paint::{BrushSettings, EyeDepth, Stroke, StrokeCanvas};
 use texturecraft_texel::TILE;
 
@@ -88,7 +88,9 @@ impl SetCache {
         }
 
         let (w, h) = ts.size();
-        let gbuf = UvGBuffer::try_new(mesh, ts.material, w, h).map_err(|_| EngineError::Other(format!("Not enough memory for a {w} x {h} texture set")))?;
+        // Without size limits, the only error is a buffer that memory cannot hold
+        let gbuf = UvGBuffer::with_limits(mesh, ts.material, w, h, GBufferLimits::UNLIMITED)
+            .map_err(|_| EngineError::Other(format!("Not enough memory for a {w} x {h} texture set")))?;
         let gbuf = Arc::new(gbuf);
         let covered = covered_tiles(&gbuf);
         let dilation = DisplayPadding::new(mesh, ts, &gbuf, !covered.is_empty(), ts.block_size());
@@ -723,11 +725,11 @@ impl Session {
     }
 
     pub(crate) fn new_for_project(mut doc: Document, mesh: Mesh, mesh_source: Option<(String, Vec<u8>)>, project_id: u64) -> Result<Session> {
-        mesh.validate().map_err(|error| EngineError::Other(error.to_string()))?;
+        mesh.validate_with_limit(MAX_NUMBERED_TRIANGLES)?;
         doc.bake_meshes.project_id = project_id;
 
         let source = Arc::new(mesh);
-        let mesh = tiled_mesh(&source, &doc.project);
+        let mesh = tiled_mesh(&source, &doc.project)?;
 
         let bvh = Bvh::new(&mesh);
         let mut camera = OrbitCamera { yaw: 0.6, pitch: 0.25, ..OrbitCamera::default() };
@@ -1274,7 +1276,7 @@ impl Session {
             .filter_map(|(index, set)| before.texture_sets.get(index).is_none_or(|old| !same_uv_layout(old, set)).then_some(index))
             .collect();
         let new_layout = !changed.is_empty() || before.texture_sets.len() != self.doc.project.texture_sets.len();
-        let mesh = if new_layout { tiled_mesh(&self.source, &self.doc.project) } else { self.mesh.clone() };
+        let mesh = if new_layout { tiled_mesh(&self.source, &self.doc.project)? } else { self.mesh.clone() };
 
         // Keep every previous cache until the entire restored layout fits
         let mut rebuilt = Vec::new();
@@ -2205,22 +2207,27 @@ pub(crate) fn working_mesh_copy(source: &Mesh) -> Mesh {
 }
 
 /// `source` with the UVs of each UV-tiled set's material mapped into its atlas (shared when no
-/// set is UV-tiled).
-fn tiled_mesh(source: &Arc<Mesh>, project: &Project) -> Arc<Mesh> {
-    let tiled: Vec<_> = project.texture_sets.iter().filter_map(|ts| Some((ts, ts.tile_grid()?))).collect();
+/// set is UV-tiled). The mapped UVs keep the source's tangents.
+fn tiled_mesh(source: &Arc<Mesh>, project: &Project) -> Result<Arc<Mesh>> {
+    // A set can name a material the mesh does not have; it has no triangles to map
+    let materials = source.materials.len().max(1);
+    let tiled: Vec<_> = project.texture_sets.iter().filter(|ts| ts.material < materials).filter_map(|ts| Some((ts, ts.tile_grid()?))).collect();
     if tiled.is_empty() {
-        return source.clone();
+        return Ok(source.clone());
     }
 
     let mut mesh = working_mesh_copy(source);
     let mut done = BTreeSet::new();
     for (ts, grid) in tiled {
         if done.insert(ts.material) {
-            mesh.map_material_uvs_with(ts.material, |c, uv| Vec2::from(ts.to_atlas(&grid, c.to_array(), uv.to_array())));
+            mesh.map_material_uvs_with_options(ts.material, ATLAS_MAP, |c, uv| Vec2::from(ts.to_atlas(&grid, c.to_array(), uv.to_array())))?;
         }
     }
-    Arc::new(mesh)
+    Ok(Arc::new(mesh))
 }
+
+/// How UVs move into a UV-tiled set's atlas: tiles only move and scale, so the tangents stay valid
+pub(crate) const ATLAS_MAP: UvMapOptions = UvMapOptions { keep_tangents: true, max_triangles: MAX_NUMBERED_TRIANGLES };
 
 /// Tests make set caches fail from a chosen build on, as when memory runs out
 #[cfg(test)]
@@ -2262,7 +2269,44 @@ mod failing_caches {
 mod uv_layout_tests {
     use super::*;
     use serde_json::json;
-    use texturecraft_geom::glam::Vec3;
+    use texturecraft_geom::glam::{Vec3, Vec4};
+
+    #[test]
+    fn triangles_sharing_vertices_on_a_tile_border_map_into_their_own_tiles_and_keep_their_tangents() {
+        // The middle vertex column lies on the border of tiles 1001 and 1002, and both tiles use it
+        let mut mesh = texturecraft_geom::primitives::plane(1.0, 2);
+        for uv in &mut mesh.uvs {
+            uv.x *= 2.0;
+        }
+
+        // Tangents a recomputation would not give
+        mesh.tangents.fill(Vec4::new(0.0, 1.0, 0.0, -1.0));
+
+        let mut session = Session::new_project("Two tiles", mesh, "builtin:test", None, 256).unwrap();
+        crate::execute(&mut session, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": 128})).unwrap();
+
+        let set = &session.doc.project.texture_sets[0];
+        let grid = set.tile_grid().unwrap();
+        assert_eq!(session.mesh.triangle_count(), session.source.triangle_count());
+        for triangle in 0..session.source.triangle_count() {
+            let uvs = session.source.tri(triangle).unwrap().map(|vertex| session.source.uvs[vertex]);
+            let centroid = uvs.iter().sum::<Vec2>() / 3.0;
+            let mapped = session.mesh.tri(triangle).unwrap().map(|vertex| session.mesh.uvs[vertex]);
+            assert_eq!(mapped, uvs.map(|uv| Vec2::from(set.to_atlas(&grid, centroid.to_array(), uv.to_array()))), "triangle {triangle}");
+        }
+        assert!(session.mesh.tangents.iter().all(|tangent| *tangent == session.source.tangents[0]));
+    }
+
+    #[test]
+    fn a_tiled_set_of_a_material_the_mesh_lacks_leaves_the_mesh_as_it_is() {
+        let source = Arc::new(texturecraft_geom::primitives::plane(1.0, 1));
+        let mut project = Project::new("Missing", "builtin:test");
+        let mut set = TextureSet::new("Missing", source.materials.len(), 256);
+        set.uv_tiles = vec![1001, 1002];
+        project.texture_sets.push(set);
+
+        assert!(Arc::ptr_eq(&tiled_mesh(&source, &project).unwrap(), &source));
+    }
 
     #[test]
     fn a_failed_tile_resize_leaves_tool_coordinates_in_the_restored_layout() {
@@ -2299,7 +2343,7 @@ mod uv_layout_tests {
 
     #[test]
     fn failed_history_resize_preserves_saved_state_and_can_retry() {
-        let mut session = Session::new_project("Resize", texturecraft_geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+        let mut session = Session::new_project("Resize", texturecraft_geom::primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap();
         session
             .edit("Resize", |session| {
                 session.doc.project.texture_set_mut(0)?.set_size(256, 256);
@@ -2324,7 +2368,8 @@ mod uv_layout_tests {
     /// A set that runs out of memory after another set's new cache was built leaves the mesh and every cache as they were
     #[test]
     fn a_layout_change_that_runs_out_of_memory_keeps_the_old_mesh_and_caches() {
-        let mut session = Session::new_project("Two sets", texturecraft_geom::primitives::material_ball(), "builtin:material_ball", None, 128).unwrap();
+        let mut session =
+            Session::new_project("Two sets", texturecraft_geom::primitives::material_ball().unwrap(), "builtin:material_ball", None, 128).unwrap();
 
         assert_eq!(session.caches.len(), 2);
         let before = session.doc.project.clone();

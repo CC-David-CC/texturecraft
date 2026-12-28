@@ -274,10 +274,13 @@ impl Session {
     /// The low poly texture set `texture_set` bakes: UV tiles of mixed resolutions move into its atlas
     pub(super) fn bake_mesh(&self, texture_set: usize) -> Result<Arc<Mesh>> {
         let set = self.doc.project.texture_set(texture_set)?;
-        Ok(match set.tile_grid().filter(|_| !set.tile_resolutions.is_empty()) {
+        let has_material = set.material < self.source.materials.len().max(1);
+        Ok(match set.tile_grid().filter(|_| has_material && !set.tile_resolutions.is_empty()) {
             Some(grid) => {
                 let mut mesh = crate::session::working_mesh_copy(&self.source);
-                mesh.map_material_uvs(set.material, |uv| texturecraft_geom::glam::Vec2::from_array(grid.to_atlas(uv.to_array())));
+                mesh.map_material_uvs_with_options(set.material, crate::session::ATLAS_MAP, |_, uv| {
+                    texturecraft_geom::glam::Vec2::from_array(grid.to_atlas(uv.to_array()))
+                })?;
                 Arc::new(mesh)
             }
             None => self.mesh.clone(),

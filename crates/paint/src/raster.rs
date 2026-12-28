@@ -787,23 +787,25 @@ mod tests {
     #[test]
     fn disconnected_edges_through_texel_centers_fill_the_selected_surface() {
         let positions = [-Vec3::X, Vec3::X, Vec3::Z];
-        let uvs = [Vec2::ZERO, Vec2::ONE, Vec2::new(0.0, 0.001)];
+
+        // Slivers on opposite sides of the diagonal, each with its own vertices along it
+        let uvs = [Vec2::ZERO, Vec2::ONE, Vec2::new(0.0, 0.001), Vec2::ZERO, Vec2::ONE, Vec2::new(0.001, 0.0)];
         let mesh = Mesh::from_parts(
             positions.into_iter().chain(positions.map(|point| point + Vec3::Y)).collect(),
             Some(vec![Vec3::Y; 6]),
-            uvs.into_iter().cycle().take(6).collect(),
+            uvs.to_vec(),
             (0..6).collect(),
             "two thin parts",
         )
         .unwrap();
-        let gbuf = UvGBuffer::new(&mesh, 0, 256, 256);
+        let gbuf = UvGBuffer::new(&mesh, 0, 256, 256).unwrap();
         let center = 128 * gbuf.width as usize + 128;
         let mut canvas = StrokeCanvas::new(gbuf.width, gbuf.height);
 
         fill_triangle_surfaces(&mut canvas, &mesh, 0, &gbuf, &BTreeSet::from([0]));
 
         assert_eq!(gbuf.tri[center], 1);
-        assert_eq!(gbuf.overlaps, 0, "the bake diagnostic counts strict interiors");
+        assert_eq!(gbuf.overlaps, 0, "parts that only meet along an edge do not overlap");
         assert!(canvas.alpha.get(128, 128)[0] > 0, "the selected triangle shares the diagonal through this texel center");
     }
 
@@ -833,7 +835,7 @@ mod tests {
         let mesh = Mesh::from_parts(corners.into_iter().chain(source_corners).collect(), None, uvs, indices, "asymmetric mirror").unwrap();
         let camera = looking_down(45.0);
         let bvh = Bvh::new(&mesh);
-        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128);
+        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128).unwrap();
         let depth = EyeDepth::render(&mesh, &camera, 480, 270);
         let context = RasterCtx {
             mesh: &mesh,
@@ -878,7 +880,7 @@ mod tests {
         let mesh = Mesh::from_parts(positions, None, vec![texturecraft_geom::glam::Vec2::ZERO; 3], vec![0, 1, 2], "thin sheet").unwrap();
         let camera = looking_down(3.0);
         let mesh_bvh = Bvh::new(&mesh);
-        let uv_buffer = UvGBuffer::new(&mesh, 0, 4, 4);
+        let uv_buffer = UvGBuffer::new(&mesh, 0, 4, 4).unwrap();
         let depth = EyeDepth::render(&mesh, &camera, 480, 270);
         let context = RasterCtx {
             mesh: &mesh,
@@ -909,7 +911,7 @@ mod tests {
         let mesh = Mesh::from_parts(positions, None, vec![texturecraft_geom::glam::Vec2::ZERO; 3], vec![0, 1, 2], "blocker").unwrap();
         let camera = texturecraft_geom::OrbitCamera { pitch: 0.0, ortho: true, ..Default::default() };
         let mesh_bvh = Bvh::new(&mesh);
-        let uv_buffer = UvGBuffer::new(&mesh, 0, 4, 4);
+        let uv_buffer = UvGBuffer::new(&mesh, 0, 4, 4).unwrap();
         let depth = EyeDepth::render(&mesh, &camera, 128, 128);
         let context = RasterCtx {
             mesh: &mesh,
@@ -933,7 +935,7 @@ mod tests {
         let mesh = primitives::plane(2.0, 8);
         let camera = texturecraft_geom::OrbitCamera { ortho: true, ..Default::default() };
         let bvh = Bvh::new(&mesh);
-        let gbuf = UvGBuffer::new(&mesh, 0, 4, 4);
+        let gbuf = UvGBuffer::new(&mesh, 0, 4, 4).unwrap();
         let mut depth = EyeDepth::render(&mesh, &camera, 4, 4);
         depth.dist.fill(0.1);
         depth.dist[10] = f32::MAX;
@@ -994,7 +996,7 @@ mod tests {
 
     fn painted_texels(mesh: &Mesh, camera: &texturecraft_geom::OrbitCamera, center: Vec3, radius: f32, culling: bool, visibility: bool) -> Vec<(u32, u32)> {
         let mesh_bvh = Bvh::new(mesh);
-        let uv_buffer = UvGBuffer::new(mesh, 0, 256, 256);
+        let uv_buffer = UvGBuffer::new(mesh, 0, 256, 256).unwrap();
         let mut canvas = StrokeCanvas::new(256, 256);
 
         // Half a 960×540 viewport, as the session renders it for a stroke
@@ -1125,7 +1127,7 @@ mod tests {
     fn benchmark_silhouette_stamps() {
         let sphere = primitives::sphere(1.0, 256, 128);
         let mesh_bvh = Bvh::new(&sphere);
-        let uv_buffer = UvGBuffer::new(&sphere, 0, 2048, 2048);
+        let uv_buffer = UvGBuffer::new(&sphere, 0, 2048, 2048).unwrap();
         let camera = looking_down(0.0);
         let depth = EyeDepth::render(&sphere, &camera, 960, 540);
         let context = RasterCtx {
@@ -1196,7 +1198,7 @@ mod tests {
     fn one_stamp_on_a_plane_paints_a_disc() {
         let mesh = primitives::plane(2.0, 8);
         let bvh = Bvh::new(&mesh);
-        let uv_buffer = UvGBuffer::new(&mesh, 0, 128, 128);
+        let uv_buffer = UvGBuffer::new(&mesh, 0, 128, 128).unwrap();
         let mut canvas = StrokeCanvas::new(128, 128);
         let context = RasterCtx {
             mesh: &mesh,
@@ -1253,13 +1255,13 @@ mod tests {
         let indices: Vec<u32> = part.indices.iter().copied().chain(part.indices.iter().map(|i| i + vertex_count)).collect();
         let mesh = Mesh::from_parts(positions, None, uvs, indices, "two parts").unwrap();
         let bvh = Bvh::new(&mesh);
-        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128);
+        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128).unwrap();
         assert!(gbuf.overlaps > 0, "both parts cover the same texels");
 
         // The lone quad supplies the reference footprint
         let lone = primitives::plane(2.0, 2);
         let lone_bvh = Bvh::new(&lone);
-        let lone_gbuf = UvGBuffer::new(&lone, 0, 128, 128);
+        let lone_gbuf = UvGBuffer::new(&lone, 0, 128, 128).unwrap();
 
         let stamp = |z: f32| Stamp {
             center: Vec3::new(0.0, 0.0, z),
@@ -1354,7 +1356,7 @@ mod tests {
     fn a_mesh_without_shared_uvs_never_takes_the_shared_path() {
         let mesh = primitives::plane(2.0, 8);
         let bvh = Bvh::new(&mesh);
-        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128);
+        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128).unwrap();
         assert_eq!(gbuf.overlaps, 0, "a plain subdivided plane has no overlapping UVs");
         assert!(scan_all_triangles(&mesh, &bvh, &gbuf, 0.6) > 500, "the stamp covers a good part of the plane");
     }
@@ -1373,7 +1375,7 @@ mod tests {
         let indices: Vec<u32> = plane.indices.iter().copied().chain([vertex_count, vertex_count + 1, vertex_count + 2]).collect();
         let mesh = Mesh::from_parts(positions, None, uvs, indices, "plane plus a shared-UV triangle").unwrap();
         let bvh = Bvh::new(&mesh);
-        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128);
+        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128).unwrap();
         assert!(gbuf.overlaps > 0, "the far-away triangle shares the first triangle's UVs");
         assert!(scan_all_triangles(&mesh, &bvh, &gbuf, 0.6) > 500, "the stamp covers a good part of the plane");
     }
@@ -1400,7 +1402,7 @@ mod tests {
             let indices: Vec<u32> = first.into_iter().chain(second).collect();
             let mesh = Mesh::from_parts(positions, Some(normals), uvs, indices, "double-sided card").unwrap();
             let bvh = Bvh::new(&mesh);
-            let gbuf = UvGBuffer::new(&mesh, 0, 128, 128);
+            let gbuf = UvGBuffer::new(&mesh, 0, 128, 128).unwrap();
             assert!(gbuf.overlaps > 0, "both sides cover the same texels");
 
             let stamp = Stamp {
@@ -1452,7 +1454,7 @@ mod tests {
             let indices: Vec<u32> = shell.indices.iter().copied().chain(shell.indices.iter().map(|i| i + vertex_count)).collect();
             let mesh = Mesh::from_parts(positions, None, uvs, indices, "close shells").unwrap();
             let bvh = Bvh::new(&mesh);
-            let gbuf = UvGBuffer::new(&mesh, 0, 256, 256);
+            let gbuf = UvGBuffer::new(&mesh, 0, 256, 256).unwrap();
             assert!(gbuf.overlaps > 0, "both shells cover the same texels");
 
             let stamp = Stamp {
@@ -1496,7 +1498,7 @@ mod tests {
         let (first, second) = mesh.positions.split_at_mut(vertices_per_part);
         let shift = Vec3::X * 0.0006;
         second.iter_mut().zip(first).for_each(|(destination, source)| *destination = *source + shift);
-        let gbuf = UvGBuffer::new(&mesh, 0, SIZE, SIZE);
+        let gbuf = UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap();
         let bvh = Bvh::new(&mesh);
         let texel = (TEXEL_ROW * SIZE + TEXEL_COLUMN) as usize;
         let owner = gbuf.surface(&mesh, texel).unwrap();
@@ -1549,7 +1551,7 @@ mod tests {
 
         let mesh = two_parts_sharing_uvs();
         let bvh = Bvh::new(&mesh);
-        let gbuf = UvGBuffer::new(&mesh, 0, 64, 64);
+        let gbuf = UvGBuffer::new(&mesh, 0, 64, 64).unwrap();
         let context = RasterCtx {
             mesh: &mesh,
             bvh: &bvh,
@@ -1613,7 +1615,7 @@ mod tests {
     #[test]
     fn a_fill_reaches_parts_sharing_uvs_that_do_not_own_the_texels() {
         let mesh = two_parts_sharing_uvs();
-        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128);
+        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128).unwrap();
         assert!(gbuf.overlaps > 0, "both parts cover the same texels");
 
         let half = mesh.triangle_count() / 2;
@@ -1655,7 +1657,7 @@ mod tests {
         let uvs: Vec<Vec2> = part.uvs.iter().chain(part.uvs.iter()).copied().collect();
         let indices: Vec<u32> = part.indices.iter().copied().chain(part.indices.iter().map(|i| i + vertex_count)).collect();
         let mesh = Mesh::from_parts(positions, None, uvs, indices, "coincident parts").unwrap();
-        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128);
+        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128).unwrap();
         assert!(gbuf.overlaps > 0, "both parts cover the same texels");
 
         let half = mesh.triangle_count() as u32 / 2;
@@ -1674,7 +1676,7 @@ mod tests {
         let first_part_vertices = mesh.positions.len() / 2;
         let (first, second) = mesh.positions.split_at_mut(first_part_vertices);
         second.copy_from_slice(first);
-        let gbuf = UvGBuffer::new(&mesh, 0, 129, 101);
+        let gbuf = UvGBuffer::new(&mesh, 0, 129, 101).unwrap();
         assert!(gbuf.overlaps > 0);
         let mut canvas = StrokeCanvas::new(gbuf.width, gbuf.height);
         let owner_alpha = 0.25;
@@ -1690,7 +1692,7 @@ mod tests {
     #[test]
     fn a_fill_without_overlapping_uvs_keeps_the_single_owner_path() {
         let mesh = primitives::plane(2.0, 8);
-        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128);
+        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128).unwrap();
         assert_eq!(gbuf.overlaps, 0, "a plain subdivided plane has no overlapping UVs");
         assert!(non_owner_covers(&mesh, 0, &gbuf, 0).unwrap().is_empty(), "no texel has a non-owner cover, so fills scan owners only");
 
@@ -1721,7 +1723,7 @@ mod tests {
         let uvs: Vec<Vec2> = plane.uvs.iter().copied().chain([a, b, c].iter().map(|&i| plane.uvs[i])).collect();
         let indices: Vec<u32> = plane.indices.iter().copied().chain([vertex_count, vertex_count + 1, vertex_count + 2]).collect();
         let mesh = Mesh::from_parts(positions, None, uvs, indices, "plane plus a shared-UV triangle").unwrap();
-        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128);
+        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128).unwrap();
         assert!(gbuf.overlaps > 0, "the far-away triangle shares the first triangle's UVs");
 
         let plane_triangles = plane.triangle_count() as u32;
@@ -1746,7 +1748,7 @@ mod tests {
     #[test]
     fn shared_uv_covers_respect_the_entry_limit() {
         let mesh = two_parts_sharing_uvs();
-        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128);
+        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128).unwrap();
         let full = non_owner_covers(&mesh, 0, &gbuf, usize::MAX).unwrap();
         assert!(full.len() > 1, "both surfaces share many texels");
 

@@ -80,7 +80,7 @@ fn temp_file(test: &str, name: &str) -> PathBuf {
 }
 
 fn project_named(name: &str, file: &PathBuf) {
-    let session = Session::new_project(name, texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+    let session = Session::new_project(name, texturecraft_engine::geom::primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap();
     std::fs::write(file, session.to_project_bytes().unwrap()).unwrap();
 }
 

@@ -178,7 +178,7 @@ fn hostile_params_never_crash_the_color_selection_commands() {
 
 #[test]
 fn a_hidden_texture_set_does_not_block_a_pick_behind_it() {
-    let mut session = Session::new_project("t", primitives::material_ball(), "builtin:material_ball", None, 256).unwrap();
+    let mut session = Session::new_project("t", primitives::material_ball().unwrap(), "builtin:material_ball", None, 256).unwrap();
     session.viewport = Vec2::new(400.0, 400.0);
     session.update();
     let set_named = |name: &str| session.doc.project.texture_sets.iter().position(|set| set.name == name).unwrap();
@@ -253,7 +253,7 @@ fn inspect_exposes_the_selected_colors_and_tolerance() {
 
 #[test]
 fn picks_use_the_working_texel_on_a_smaller_uv_tile() {
-    let mut session = Session::new_project("UV tiles", primitives::udim_plane(), "builtin:udim_plane", None, 256).unwrap();
+    let mut session = Session::new_project("UV tiles", primitives::udim_plane().unwrap(), "builtin:udim_plane", None, 256).unwrap();
     for tile in [1001, 1002] {
         session.import_resource_bytes(&format!("id.{tile}.png"), id_map_png()).unwrap();
     }

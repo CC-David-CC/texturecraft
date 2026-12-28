@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use texturecraft_compose::{BakedMaps, ImageStore, Inputs, PixelStore, THUMB_TEXELS, ThumbImage, ThumbOutput, ThumbPlan, ThumbTarget};
 use texturecraft_core::{LayerId, Project};
 use texturecraft_geom::glam::Vec3;
-use texturecraft_geom::{Mesh, UvGBuffer};
+use texturecraft_geom::{GBufferLimits, Mesh, UvGBuffer};
 
 use crate::Session;
 use crate::composite_device::{CompositeDevice, CompositeJob};
@@ -68,10 +68,10 @@ fn changed_image_keys<'a, K: Eq + std::hash::Hash>(
 
 impl ThumbSnapshot {
     /// Snapshot texture set `ts` of `s`, with the G-buffer from `gbufs` (built on a miss),
-    /// rendering on `device` when given.
+    /// rendering on `device` when given. `None` without that texture set or memory for its G-buffer.
     pub fn new(s: &Session, ts: usize, gbufs: &mut GbufCache, device: Option<Arc<dyn CompositeDevice>>) -> Option<ThumbSnapshot> {
         let material = s.doc.project.texture_set(ts).ok()?.material;
-        let gbuf = gbufs.get(&s.mesh, s.mesh_id, material);
+        let gbuf = gbufs.get(&s.mesh, s.mesh_id, material)?;
         Some(ThumbSnapshot {
             ts,
             mesh_id: s.mesh_id,
@@ -219,11 +219,18 @@ pub struct GbufCache {
 }
 
 impl GbufCache {
-    fn get(&mut self, mesh: &Mesh, mesh_id: u64, material: usize) -> Arc<UvGBuffer> {
+    /// The G-buffer of `material`, or `None` when its triangle lists do not fit in memory
+    fn get(&mut self, mesh: &Mesh, mesh_id: u64, material: usize) -> Option<Arc<UvGBuffer>> {
+        if let Some(built) = self.map.get(&(mesh_id, material)) {
+            return Some(built.clone());
+        }
+
+        let gbuf = Arc::new(UvGBuffer::with_limits(mesh, material, THUMB_TEXELS, THUMB_TEXELS, GBufferLimits::UNLIMITED).ok()?);
         if self.map.len() > 16 {
             self.map.clear();
         }
-        self.map.entry((mesh_id, material)).or_insert_with(|| Arc::new(UvGBuffer::new(mesh, material, THUMB_TEXELS, THUMB_TEXELS))).clone()
+        self.map.insert((mesh_id, material), gbuf.clone());
+        Some(gbuf)
     }
 }
 
@@ -261,6 +268,8 @@ pub struct ThumbSnapshots {
     /// The session revision the snapshot was last compared with.
     seen: Option<u64>,
     last_check: f64,
+    /// Whether the last rebuild found no memory for the snapshot's G-buffer
+    out_of_memory: bool,
     gbufs: GbufCache,
     device: Option<Arc<dyn CompositeDevice>>,
 }
@@ -275,6 +284,7 @@ impl Default for ThumbSnapshots {
             paint_history: Vec::new(),
             seen: None,
             last_check: f64::NEG_INFINITY,
+            out_of_memory: false,
             gbufs: GbufCache::default(),
             device: None,
         }
@@ -330,8 +340,8 @@ impl ThumbSnapshots {
             return;
         }
 
-        // Compare at the debounce pace while the document keeps changing
-        if self.snapshot.is_some() && now - self.last_check < DEBOUNCE {
+        // Compare at the debounce pace while the document keeps changing or a snapshot does not fit in memory
+        if (self.snapshot.is_some() || self.out_of_memory) && now - self.last_check < DEBOUNCE {
             return;
         }
 
@@ -345,6 +355,7 @@ impl ThumbSnapshots {
         // Pending GPU compiles must stop polling once their snapshot is superseded
         self.cancel_current();
         self.snapshot = ThumbSnapshot::new(session, texture_set, &mut self.gbufs, self.device.clone()).map(Arc::new);
+        self.out_of_memory = self.snapshot.is_none() && session.doc.project.texture_set(texture_set).is_ok();
         *latest = self.snapshot.clone();
         self.seen = Some(session.revision);
         self.generation = self.generation.wrapping_add(1);

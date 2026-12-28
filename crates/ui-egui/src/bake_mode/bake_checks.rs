@@ -68,13 +68,16 @@ pub(crate) fn warnings(session: &Session) -> Vec<String> {
     for &index in &included {
         let Some(set) = session.doc.project.texture_sets.get(index) else { continue };
 
-        let overlap = session.bake_uv_overlap(index).unwrap_or(0.0);
-        if overlap > UV_OVERLAP_WARNING {
-            let percent = format!("{:.1}", overlap * 100.0);
-            lines.push(trf(
-                "{set}: {percent}% of the UV layout overlaps, so those texels bake one place for several",
-                &[("set", &set.name), ("percent", &percent)],
-            ));
+        match session.bake_uv_overlap(index) {
+            Ok(overlap) if overlap > UV_OVERLAP_WARNING => {
+                let percent = format!("{:.1}", overlap * 100.0);
+                lines.push(trf(
+                    "{set}: {percent}% of the UV layout overlaps, so those texels bake one place for several",
+                    &[("set", &set.name), ("percent", &percent)],
+                ));
+            }
+            Ok(_) => {}
+            Err(_) => lines.push(trf("{set}: the UV layout could not be checked for overlaps", &[("set", &set.name)])),
         }
 
         let Ok(Some(pairs)) = session.bake_name_pairs(index) else { continue };

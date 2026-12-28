@@ -664,7 +664,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_panic_does_not_wedge_the_session() {
-        let s = texturecraft_engine::Session::new_project("t", texturecraft_engine::geom::primitives::cube(2.0), "builtin:cube", None, 128).unwrap();
+        let s = texturecraft_engine::Session::new_project("t", texturecraft_engine::geom::primitives::cube(2.0).unwrap(), "builtin:cube", None, 128).unwrap();
         let mcp = TexturecraftMcp::headless(Headless::new(s, Filesystem::Denied));
         let Backend::Headless(h, _) = &*mcp.backend else { panic!("headless") };
         let h2 = h.clone();

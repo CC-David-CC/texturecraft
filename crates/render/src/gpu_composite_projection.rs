@@ -1342,7 +1342,7 @@ mod tests {
     fn a_recompile_keeps_the_depth_grids_of_many_culled_fills() {
         const CULLED_FILLS: usize = 12;
         let mesh = sphere();
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let mut project = Project::new("Culled fills", "builtin:sphere");
         project.texture_sets.push(TextureSet::new("Set", 0, SIZE));
         for index in 0..CULLED_FILLS {
@@ -1476,7 +1476,7 @@ mod tests {
         ];
         println!("adapter: {}", gpu.adapter_name);
         for size in [2048, 4096] {
-            let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, size, size));
+            let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, size, size).unwrap());
             gpu.renderer.set_texture_sets(&gpu.device, &gpu.queue, &[((size, size), 0)], 1);
             for (label, projection, sampling, with_cpu) in cases.clone() {
                 let sources = BTreeMap::from([(Channel::BaseColor, Source::image("color")), (Channel::Height, Source::image("float"))]);

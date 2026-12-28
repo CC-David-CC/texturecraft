@@ -870,7 +870,7 @@ fn dae_preserves_multiple_cameras_on_one_node() {
 
 #[test]
 fn glb_export_round_trips_with_textures() {
-    let mesh = texturecraft_geom::primitives::material_ball();
+    let mesh = texturecraft_geom::primitives::material_ball().unwrap();
     let png = |color: image::ColorType| {
         let mut out = std::io::Cursor::new(Vec::new());
         let channels = color.channel_count() as usize;

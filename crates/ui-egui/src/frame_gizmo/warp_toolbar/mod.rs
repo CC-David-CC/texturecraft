@@ -302,7 +302,7 @@ mod tests {
     #[test]
     fn place_on_surface_keeps_a_warp_on_its_own_texture_set() {
         let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mesh = texturecraft_engine::geom::primitives::material_ball();
+        let mesh = texturecraft_engine::geom::primitives::material_ball().unwrap();
         let session = texturecraft_engine::Session::new_project("Warp placement", mesh, "builtin:material_ball", None, 128).unwrap();
         let mut harness = Harness::builder()
             .with_size(vec2(1600.0, 960.0))

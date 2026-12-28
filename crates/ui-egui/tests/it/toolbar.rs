@@ -13,7 +13,7 @@ const SETTLE_FRAMES: usize = 4;
 /// GPU, `gpu.rs` `compositor_status`) and announces it through the bar's polite live region
 #[test]
 fn compositor_status_announces_the_cpu_fallback_and_its_reason() {
-    let session = Session::new_project("Compositor status", texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+    let session = Session::new_project("Compositor status", texturecraft_engine::geom::primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap();
     let mut harness = Harness::builder()
         .with_context_setup(texturecraft_ui_egui::framework::install_headless)
         .build_eframe(|creation| TextureCraftApp::new(creation, session));

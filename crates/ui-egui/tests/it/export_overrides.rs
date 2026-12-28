@@ -153,7 +153,7 @@ fn an_override_turns_the_row_into_a_list_and_marks_the_set() {
 fn enabling_size_override_preserves_mixed_udim_tile_sizes() {
     use texturecraft_engine::{Session, execute, geom::primitives};
 
-    let mut session = Session::new_project("Export", primitives::udim_plane(), "builtin:udim_plane", None, 256).unwrap();
+    let mut session = Session::new_project("Export", primitives::udim_plane().unwrap(), "builtin:udim_plane", None, 256).unwrap();
     execute(&mut session, "textureSet.tile.resolution", &serde_json::json!({"tile": 1002, "resolution": 512})).unwrap();
     let mut h = harness_with_session(session);
     let expected = execute(&mut h.state_mut().session, "export.plan", &serde_json::json!({"ts": 0})).unwrap();

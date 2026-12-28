@@ -11,7 +11,8 @@ L0  core      document model: Project, TextureSet, Layer (paint / fill / group),
               Channel, 32 BlendModes with the CPU reference math (blend1/blend3)
 L0  texel     TileImage (sparse copy-on-write 64x64 tiles of u16), DilationMap (UV padding),
               deterministic noise, sRGB transfer
-L0  geom      Mesh (+ MikkTSpace tangents), primitives, SAH BVH, UvGBuffer, OrbitCamera, auto-unwrap
+L0  geom      SAH BVH, auto-unwrap and UV seams, over craft-mesh-ops from craft-libs: Mesh (+ MikkTSpace
+              tangents), primitives, UvGBuffer, OrbitCamera
 L1  compose   the layer-stack compositor (CPU, per tile, rayon), patterns, display conversion
 L1  bake      AO, curvature, thickness, world normal, position, ID, normal and height bakers
               (rays batched through a Tracer: CPU oracle or the render crate's GPU baker)

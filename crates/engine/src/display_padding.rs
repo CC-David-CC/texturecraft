@@ -215,7 +215,7 @@ mod tests {
     fn mixed_padding() -> DisplayPadding {
         let mesh = Arc::new(texturecraft_geom::primitives::sphere(1.0, 8, 4));
         let set = TextureSet::new("t", 0, 64);
-        let mut gbuf = UvGBuffer::new(&mesh, 0, 64, 64);
+        let mut gbuf = UvGBuffer::new(&mesh, 0, 64, 64).unwrap();
 
         // Uncover the first texel so the coverage is mixed whatever the sphere's UVs cover
         gbuf.tri[0] = NO_TRI;

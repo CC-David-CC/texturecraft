@@ -119,7 +119,7 @@ mod tests {
     }
 
     fn empty_session() -> Session {
-        Session::new_project("old", texturecraft_geom::primitives::material_ball(), "builtin:material_ball", None, 128).unwrap()
+        Session::new_project("old", texturecraft_geom::primitives::material_ball().unwrap(), "builtin:material_ball", None, 128).unwrap()
     }
 
     #[test]

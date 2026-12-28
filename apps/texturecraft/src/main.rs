@@ -151,7 +151,10 @@ fn initial_session(args: &Args) -> Session {
             return session;
         }
 
-        return match Session::new_project("Untitled", texturecraft_engine::geom::primitives::material_ball(), "builtin:material_ball", None, 2048) {
+        let sample = texturecraft_engine::geom::primitives::material_ball()
+            .map_err(texturecraft_engine::EngineError::from)
+            .and_then(|mesh| Session::new_project("Untitled", mesh, "builtin:material_ball", None, 2048));
+        return match sample {
             Ok(session) => session,
             Err(error) => {
                 eprintln!("texturecraft: {error}");

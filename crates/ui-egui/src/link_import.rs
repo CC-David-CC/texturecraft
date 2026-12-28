@@ -118,7 +118,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("texturecraft-pending-import-{}.mcraft", std::process::id()));
         let source = std::process::Command::new(cli).args(["new", "pbr"]).arg(&path).args(["--size", "32"]).output().unwrap();
         assert!(source.status.success());
-        let session = Session::new_project("Paint", texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+        let session = Session::new_project("Paint", texturecraft_engine::geom::primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap();
         let context = eframe::CreationContext::_new_kittest(egui::Context::default());
         let mut app = TextureCraftApp::new(&context, session);
         execute(&mut app.session, "layer.add.paint", &json!({"name":"Drop target"})).unwrap();

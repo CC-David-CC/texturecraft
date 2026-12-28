@@ -14,7 +14,7 @@ use texturecraft_ui_egui::TextureCraftApp;
 use super::temp_dir::TempDir;
 
 fn app() -> Harness<'static, TextureCraftApp> {
-    let session = Session::new_project("Test", texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+    let session = Session::new_project("Test", texturecraft_engine::geom::primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap();
     let mut h = Harness::builder()
         .with_size(egui::vec2(1600.0, 960.0))
         .with_context_setup(texturecraft_ui_egui::framework::install_headless)

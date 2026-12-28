@@ -186,7 +186,7 @@ fn info(args: &InfoArgs, prefs: &DesktopPrefs, out: &mut dyn Write) -> Result<()
     let file = unicode(&args.input)?;
     if let Some(id) = file.strip_prefix("builtin:") {
         let mesh = texturecraft_engine::geom::primitives::builtin(id).ok_or_else(|| CliError::UnknownBuiltin(id.to_string()))?;
-        let report = mesh_report(&mesh);
+        let report = mesh_report(&mesh).map_err(|e| CliError::Read { path: args.input.clone(), message: e.to_string() })?;
         print(
             out,
             &json!({

@@ -6,7 +6,7 @@ use texturecraft_engine::{Session, execute};
 
 #[test]
 fn a_renamed_project_exports_under_its_new_name_until_undone() {
-    let mut session = Session::new_project("hero", primitives::cube(2.0), "builtin:cube", None, 128).unwrap();
+    let mut session = Session::new_project("hero", primitives::cube(2.0).unwrap(), "builtin:cube", None, 128).unwrap();
     let mut preset = execute(&mut session, "export.preset.get", &json!({"name": "Document channels + Normal + AO (No Alpha)"})).unwrap();
     preset["maps"][0]["file"] = json!("$project_$textureSet");
 
@@ -31,7 +31,7 @@ fn a_renamed_project_exports_under_its_new_name_until_undone() {
 fn an_unusable_or_unchanged_project_name_edits_nothing() {
     use texturecraft_engine::project_cmds::MAX_PROJECT_NAME_CHARS;
 
-    let mut session = Session::new_project("hero", primitives::cube(2.0), "builtin:cube", None, 128).unwrap();
+    let mut session = Session::new_project("hero", primitives::cube(2.0).unwrap(), "builtin:cube", None, 128).unwrap();
 
     for name in [json!(null), json!(7), json!("   "), json!("a\nb"), json!("界".repeat(MAX_PROJECT_NAME_CHARS + 1))] {
         assert!(execute(&mut session, "project.rename", &json!({"name": name})).is_err(), "{name}");
@@ -51,7 +51,7 @@ fn an_unusable_or_unchanged_project_name_edits_nothing() {
 
 #[test]
 fn a_renamed_project_is_inserted_into_the_template_as_literal_text() {
-    let mut session = Session::new_project("hero", primitives::cube(2.0), "builtin:cube", None, 128).unwrap();
+    let mut session = Session::new_project("hero", primitives::cube(2.0).unwrap(), "builtin:cube", None, 128).unwrap();
     let mut preset = execute(&mut session, "export.preset.get", &json!({"name": "Document channels + Normal + AO (No Alpha)"})).unwrap();
     preset["maps"][0]["file"] = json!("$project/$mesh");
 

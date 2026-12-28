@@ -29,7 +29,7 @@ fn app_with(session: Session) -> Harness<'static, TextureCraftApp> {
 }
 
 fn tiled_app() -> Harness<'static, TextureCraftApp> {
-    app_with(Session::new_project("Tiles", primitives::udim_plane(), "builtin:udim_plane", None, 128).unwrap())
+    app_with(Session::new_project("Tiles", primitives::udim_plane().unwrap(), "builtin:udim_plane", None, 128).unwrap())
 }
 
 /// Whether the toggle reports itself on

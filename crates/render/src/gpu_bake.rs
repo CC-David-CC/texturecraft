@@ -197,7 +197,7 @@ mod tests {
         let _turn = crate::headless::TestGpuTurn::take();
         let Some(gpu) = gpu() else { return };
 
-        let mut mesh = primitives::material_ball();
+        let mut mesh = primitives::material_ball().unwrap();
         for part in &mut mesh.submeshes {
             part.name.push_str("_ignorebf");
         }
@@ -227,7 +227,7 @@ mod tests {
         let Some(gpu) = gpu() else { return };
 
         // Low poly: the material ball (self-occluding); every ray map with its own settings
-        let ball = primitives::material_ball();
+        let ball = primitives::material_ball().unwrap();
         let maps = [BakedMap::AmbientOcclusion, BakedMap::BentNormal, BakedMap::Thickness, BakedMap::Position, BakedMap::Curvature];
         let settings = {
             let mut base = BakeSettings::default();
@@ -294,7 +294,7 @@ mod tests {
     fn gpu_bake_speed() {
         let _turn = crate::headless::TestGpuTurn::take();
         let Some(g) = gpu() else { return };
-        let ball = primitives::material_ball();
+        let ball = primitives::material_ball().unwrap();
         let rays = RaySettings { rays: 64, ..RaySettings::default() };
         let s = {
             let mut base = BakeSettings::default();

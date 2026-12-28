@@ -245,7 +245,7 @@ fn a_failed_brush_start_drops_the_micro_maps() {
     let input = crate::gpu_brush::BrushInput {
         mesh: mesh.clone(),
         bvh: Arc::new(texturecraft_geom::Bvh::new(&mesh)),
-        uv: Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, 64, 64)),
+        uv: Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, 64, 64).unwrap()),
         material: 0,
         depth: None,
         settings: texturecraft_paint::BrushSettings::default(),
@@ -355,7 +355,7 @@ fn a_micro_height_read_from_an_anchor_matches_the_cpu() {
     let pixels = PixelStore::default();
 
     // A cube's UV islands leave texels uncovered, which the anchor's heights border
-    for (label, mesh) in [("plane", primitives::plane(1.0, 1)), ("cube", primitives::cube(1.0))] {
+    for (label, mesh) in [("plane", primitives::plane(1.0, 1)), ("cube", primitives::cube(1.0).unwrap())] {
         let mesh = Arc::new(mesh);
         let mut case = OracleCase::new(&project, &pixels, &baked, &images, &mesh);
         case.mask_owner = Some(owner);
@@ -476,7 +476,7 @@ fn warm_micro_anchor_readers_with_different_bake_inputs_finish_their_page() {
 
     let mut program = super::CompositeProgram::try_compile_region(&project, &PixelStore::default(), 0, None).unwrap();
     let mesh = Arc::new(primitives::plane(1.0, 1));
-    let gbuf = Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, TILE, TILE));
+    let gbuf = Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, TILE, TILE).unwrap());
     let baked = BakedMaps {
         resolution: TILE,
         maps: BTreeMap::from([
@@ -531,7 +531,7 @@ fn a_micro_anchor_stack_keeps_stroke_tiles_and_resumes_its_warm_pre_pass() {
     }
     pixels.layer_mut(active, color, (size, size)).set(10, 10, &[40_000, 0, 0, u16::MAX]);
     let mesh = Arc::new(primitives::plane(1.0, 1));
-    let gbuf = Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, size, size));
+    let gbuf = Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, size, size).unwrap());
     let baked = BakedMaps { resolution: size, maps: BTreeMap::from([(BakedMap::Curvature, Arc::new(vec![0.5; (size * size) as usize]))]) };
     let images = ImageStore::from([("height".into(), noise((size, size), 3))]);
     let compile = |region| {

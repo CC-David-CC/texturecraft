@@ -352,7 +352,7 @@ fn a_resized_partial_streamed_bake_keeps_unchecked_maps() {
     use texturecraft_engine::compose::BakedMaps;
     use texturecraft_engine::geom::primitives;
 
-    let mut session = Session::new_project("Partial bake", primitives::udim_plane(), "builtin:udim_plane", None, 128).unwrap();
+    let mut session = Session::new_project("Partial bake", primitives::udim_plane().unwrap(), "builtin:udim_plane", None, 128).unwrap();
     session.doc.baked.insert(
         0,
         BakedMaps {
