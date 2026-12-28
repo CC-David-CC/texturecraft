@@ -333,6 +333,7 @@ impl ThumbSnapshots {
             self.snapshot = None;
             *latest = None;
             self.seen = None;
+            self.out_of_memory = false;
         }
 
         let texture_set = session.ts();

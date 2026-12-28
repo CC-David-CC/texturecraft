@@ -76,7 +76,7 @@ fn overlap_counts(mesh: &Mesh, material: usize) -> Result<(usize, usize)> {
 fn triangles_by_block(mesh: &Mesh, material: usize, grid: (u32, u32), baked_blocks: &BTreeSet<(u32, u32)>) -> BTreeMap<(u32, u32), Mesh> {
     let scale = Vec2::new(grid.0 as f32, grid.1 as f32);
     let mut blocks: BTreeMap<(u32, u32), Mesh> = BTreeMap::new();
-    for triangle in mesh.triangles_of(material) {
+    for triangle in mesh.listed_triangles(material) {
         let Some([first, second, third]) = mesh.tri(triangle) else { continue };
         let (Some(first_uv), Some(second_uv), Some(third_uv)) = (mesh.uvs.get(first), mesh.uvs.get(second), mesh.uvs.get(third)) else { continue };
         let uvs = [*first_uv * scale, *second_uv * scale, *third_uv * scale];

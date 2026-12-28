@@ -605,6 +605,14 @@ mod tests {
             assert_eq!((session.camera, session.revision), (before, revision), "{command} {params}");
             assert_eq!(session.selected_camera_name, None, "{command} {params}");
         }
+
+        // A collapsed view cannot switch its rotation mode
+        session.camera.target = Vec3::splat(1e10);
+        let before = session.camera;
+        for (command, params) in [("camera.rotation.free", json!({})), ("camera.set", json!({"rotation": "free"})), ("camera.set", json!({"yaw": 30.0}))] {
+            assert!(execute(&mut session, command, &params).is_err(), "{command} {params}");
+            assert_eq!((session.camera, session.revision), (before, revision), "{command} {params}");
+        }
     }
 
     #[test]

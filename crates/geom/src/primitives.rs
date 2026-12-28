@@ -34,7 +34,7 @@ pub fn builtin(id: &str) -> Option<Mesh> {
     Some(mesh)
 }
 
-/// Sort the triangles of the two caps, the last `2 * segments` of `mesh`, by the angle from +X toward +Z. The library starts a quarter turn further and goes the other way around; the corners of each triangle already match
+/// Sort the triangles of the two caps, the last `2 * segments` of `mesh`, by the angle from +X toward +Z. The library starts a quarter turn further and goes the other way around; the corners of each triangle already match when `segments` is a multiple of four, as in every built-in mesh
 fn order_cap_triangles(mesh: &mut Mesh, segments: usize) {
     let Some(first) = mesh.indices.len().checked_sub(2 * segments * 3) else { return };
 
