@@ -151,6 +151,9 @@ struct Job {
     requested_effects: Arc<Mutex<TraceEffects>>,
     #[cfg(not(target_arch = "wasm32"))]
     wake: mpsc::SyncSender<()>,
+    /// Receives once before and once after each frame the worker publishes (see [`RenderView::hold_cpu_frames`]).
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    publish_steps: Option<mpsc::Receiver<()>>,
     #[cfg(target_arch = "wasm32")]
     work: Option<Work>,
     #[cfg(target_arch = "wasm32")]
@@ -326,6 +329,10 @@ pub struct RenderView {
     /// The traced environment and what it was built from (see [`EnvKey`]): building one takes a
     /// while, and changes to scene settings can reuse it.
     env: Mutex<Option<(EnvKey, Arc<EnvImage>)>>,
+    /// Each CPU render started from now on waits for a receive on its job's `publish_steps` before it publishes a
+    /// frame, and for another one after it.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    hold_cpu_frames: bool,
 }
 
 /// The environment name and allocation identity of its imported image.
@@ -510,10 +517,17 @@ fn start(app: &TextureCraftApp, ctx: &egui::Context, key: String, size: (u32, u3
         let settings = requested_effects.clone();
         let (wake, requests) = mpsc::sync_channel(1);
         let (out, stop, ctx) = (latest.clone(), cancel.clone(), ctx.clone());
+        // Without a receiver a send returns at once, so only a held render waits
+        #[cfg(test)]
+        let (publishing, publish_steps) = mpsc::sync_channel(0);
+        #[cfg(test)]
+        let publish_steps = app.render.hold_cpu_frames.then_some(publish_steps);
         std::thread::Builder::new()
             .name("texturecraft-render".into())
             .spawn(move || {
                 let publish = |frame: FrameResult| {
+                    #[cfg(test)]
+                    let _ = publishing.send(());
                     if stop.load(Ordering::Acquire) {
                         return false;
                     }
@@ -521,6 +535,8 @@ fn start(app: &TextureCraftApp, ctx: &egui::Context, key: String, size: (u32, u3
                     let failed = matches!(&frame, Err(FrameError::Render(..)));
                     *out.lock().unwrap_or_else(PoisonError::into_inner) = Some(frame);
                     ctx.request_repaint();
+                    #[cfg(test)]
+                    let _ = publishing.send(());
                     !failed
                 };
                 let requested = || *settings.lock().unwrap_or_else(PoisonError::into_inner);
@@ -576,7 +592,17 @@ fn start(app: &TextureCraftApp, ctx: &egui::Context, key: String, size: (u32, u3
             })
             .map_err(|error| error.to_string())?;
 
-        Ok(Job { key, latest, started, effects, cancel, requested_effects, wake })
+        Ok(Job {
+            key,
+            latest,
+            started,
+            effects,
+            cancel,
+            requested_effects,
+            wake,
+            #[cfg(test)]
+            publish_steps,
+        })
     }
     #[cfg(target_arch = "wasm32")]
     {

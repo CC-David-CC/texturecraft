@@ -114,6 +114,38 @@ fn leaving_a_failed_first_render_clears_its_error() {
     assert!(app.render.cpu_error.is_none(), "a new render of the same scene must be able to retry");
 }
 
+/// The 3D view says the render is starting for as long as it has no image, and the first image replaces the text.
+#[test]
+fn the_render_view_says_it_is_starting_until_its_first_image() {
+    const SETTLE_FRAMES: usize = 4;
+
+    let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut harness = egui_kittest::Harness::builder()
+        .with_context_setup(crate::framework::install_headless)
+        .build_eframe(|context| crate::TextureCraftApp::new(context, session()));
+    let says_starting = |harness: &egui_kittest::Harness<'_, crate::TextureCraftApp>| {
+        harness.output().shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "Starting render..."))
+    };
+    harness.state_mut().ui.prefs.language = "en".into();
+    harness.run_steps(SETTLE_FRAMES);
+    assert!(!says_starting(&harness), "painting mode shows the scene");
+
+    // The headless app renders on the CPU; the render waits to publish its first image
+    harness.state_mut().render.hold_cpu_frames = true;
+    harness.state_mut().ui.mode = crate::state::Mode::Rendering;
+    for _ in 0..SETTLE_FRAMES {
+        harness.run_steps(1);
+        assert!(says_starting(&harness), "the render has no image yet");
+    }
+
+    let job = harness.state().render.job.as_ref().expect("the CPU render runs");
+    let publish_steps = job.publish_steps.as_ref().expect("the render is held");
+    publish_steps.recv().expect("the render has its first image");
+    publish_steps.recv().expect("the first image is published");
+    harness.run_steps(1);
+    assert!(!says_starting(&harness), "the first image replaces the text");
+}
+
 #[test]
 fn saving_a_cpu_frame_twice_preserves_its_pixels() {
     let pixels = vec![10, 20, 30, 255, 40, 50, 60, 255];
