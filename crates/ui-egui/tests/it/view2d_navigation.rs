@@ -33,7 +33,7 @@ fn app() -> (Harness<'static, TextureCraftApp>, Rect) {
 
 /// A project with two UV tiles, 1001 and 1002
 fn tiled_app() -> (Harness<'static, TextureCraftApp>, Rect) {
-    app_with(Session::new_project("Tiles", primitives::udim_plane(), "builtin:udim_plane", None, 128).unwrap())
+    app_with(Session::new_project("Tiles", primitives::udim_plane().unwrap(), "builtin:udim_plane", None, 128).unwrap())
 }
 
 /// Drag with `button` and `modifiers` held from `from` by `by` in a few moves

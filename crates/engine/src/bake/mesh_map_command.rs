@@ -274,10 +274,13 @@ impl Session {
     /// The low poly texture set `texture_set` bakes: UV tiles of mixed resolutions move into its atlas
     pub(super) fn bake_mesh(&self, texture_set: usize) -> Result<Arc<Mesh>> {
         let set = self.doc.project.texture_set(texture_set)?;
-        Ok(match set.tile_grid().filter(|_| !set.tile_resolutions.is_empty()) {
+        let has_material = set.material < self.source.materials.len().max(1);
+        Ok(match set.tile_grid().filter(|_| has_material && !set.tile_resolutions.is_empty()) {
             Some(grid) => {
                 let mut mesh = crate::session::working_mesh_copy(&self.source);
-                mesh.map_material_uvs(set.material, |uv| texturecraft_geom::glam::Vec2::from_array(grid.to_atlas(uv.to_array())));
+                mesh.map_material_uvs_with_options(set.material, crate::session::ATLAS_MAP, |_, uv| {
+                    texturecraft_geom::glam::Vec2::from_array(grid.to_atlas(uv.to_array()))
+                })?;
                 Arc::new(mesh)
             }
             None => self.mesh.clone(),
@@ -1443,6 +1446,23 @@ mod bake_task_tests {
     use std::sync::Arc;
 
     use texturecraft_core::BakedMap;
+
+    #[test]
+    fn a_mixed_resolution_bake_falls_back_to_the_working_mesh_for_a_missing_material() {
+        let mesh = texturecraft_geom::primitives::plane(1.0, 1);
+        let missing = mesh.materials.len().max(1);
+        let mut session = crate::Session::new_project("Bake tiles", mesh, "builtin:plane", None, 128).unwrap();
+        let set = &mut session.doc.project.texture_sets[0];
+        set.uv_tiles = vec![1001, 1002];
+        set.tile_resolutions.insert(1002, 64);
+
+        let mapped = session.bake_task_only(0, BakedMap::Normal).unwrap();
+        assert!(!Arc::ptr_eq(&mapped.mesh, &session.mesh));
+
+        session.doc.project.texture_sets[0].material = missing;
+        let task = session.bake_task_only(0, BakedMap::Normal).unwrap();
+        assert!(Arc::ptr_eq(&task.mesh, &session.mesh));
+    }
 
     #[test]
     fn a_map_baked_alone_while_unchecked_still_reads_the_low_polys_colours() {

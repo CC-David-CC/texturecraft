@@ -7,7 +7,7 @@ use texturecraft_engine::geom::{NO_TRI, UvGBuffer, primitives};
 use texturecraft_engine::{Session, execute};
 
 fn session() -> Session {
-    let mut session = Session::new_project("Bake detail", primitives::udim_plane(), "builtin:udim_plane", None, 256).unwrap();
+    let mut session = Session::new_project("Bake detail", primitives::udim_plane().unwrap(), "builtin:udim_plane", None, 256).unwrap();
     execute(&mut session, "bake.settings", &json!({"resolution": 128, "maps": ["position"], "dilation": 0, "patch": {"common": {"apply_diffusion": false}}}))
         .unwrap();
     session
@@ -22,7 +22,7 @@ fn working_tile_resolution_preserves_bake_samples_and_pixels() {
     let output = task.run(&Progress::new()).unwrap();
     assert_eq!((output.resolution, output.height), (256, 128));
 
-    let gbuffer = UvGBuffer::new(&task.mesh, task.material, output.resolution, output.height);
+    let gbuffer = UvGBuffer::new(&task.mesh, task.material, output.resolution, output.height).unwrap();
     let mut samples = [0usize; 2];
     for (index, triangle) in gbuffer.tri.iter().enumerate() {
         if *triangle != NO_TRI {
@@ -35,7 +35,7 @@ fn working_tile_resolution_preserves_bake_samples_and_pixels() {
 
 #[test]
 fn secondary_layouts_stay_on_the_source_for_mixed_bakes_and_obj_export() {
-    let mut mesh = primitives::udim_plane();
+    let mut mesh = primitives::udim_plane().unwrap();
     let mut reference = Session::new_project("Tiles", mesh.clone(), "builtin:udim_plane", None, 256).unwrap();
     mesh.extra_uvs.push(mesh.uvs.iter().map(|uv| *uv * 0.25).collect());
     let mut session = Session::new_project("Tiles", mesh.clone(), "builtin:udim_plane", None, 256).unwrap();
@@ -80,7 +80,7 @@ fn changing_working_resolution_never_resamples_stored_bakes() {
 
 #[test]
 fn rectangular_bakes_and_excluded_vertical_tiles_ignore_working_resolution() {
-    let mut mesh = primitives::udim_plane();
+    let mut mesh = primitives::udim_plane().unwrap();
     let second_plane = mesh.uvs.len() / 2;
     for uv in mesh.uvs.iter_mut().skip(second_plane) {
         uv.x -= 1.0;

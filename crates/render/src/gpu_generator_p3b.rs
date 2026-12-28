@@ -210,7 +210,7 @@ mod tests {
     #[test]
     fn island_kinds_match_the_cpu_on_the_cube() {
         let Some(mut gpu) = headless() else { return };
-        let mesh = Arc::new(primitives::cube(1.0));
+        let mesh = Arc::new(primitives::cube(1.0).unwrap());
         let mut project = Project::new("Islands", "builtin:cube");
         project.texture_sets.push(TextureSet::new("Cube", 0, 128));
         let checker = UvCheckerParameters { random_colors: true, grid_tile: 3, grid_opacity: 0.6, border_width: 0.4, ..Default::default() };
@@ -254,7 +254,7 @@ mod tests {
     #[test]
     fn wide_border_distances_match_the_cpu_across_islands() {
         let Some(mut gpu) = headless() else { return };
-        let mesh = Arc::new(primitives::cube(1.0));
+        let mesh = Arc::new(primitives::cube(1.0).unwrap());
         let mut project = Project::new("Wide border", "builtin:cube");
         project.texture_sets.push(TextureSet::new("Cube", 0, 256));
         let controls = BorderDistanceParameters { distance: 1.0, ..Default::default() };
@@ -299,8 +299,9 @@ mod tests {
                 part.map_material_uvs_with(0, |centroid, uv| {
                     let inset = uv * 0.8 + 0.05;
                     Vec2::from(set.to_atlas(&grid, (centroid + corner).to_array(), (inset + corner).to_array()))
-                });
-                mesh.append(&part);
+                })
+                .unwrap();
+                mesh.append(&part).unwrap();
             }
             for submesh in &mut mesh.submeshes {
                 submesh.material = 0;
@@ -407,7 +408,7 @@ mod bench {
         const SIDE: u32 = 2048;
         const RUNS: u32 = 3;
         let mesh = Arc::new(primitives::plane(1.0, 8));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIDE, SIDE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIDE, SIDE).unwrap());
         let baked = BakedMaps::default();
         gpu.renderer.set_texture_sets(&gpu.device, &gpu.queue, &[((SIDE, SIDE), 0)], 1);
         let controls = |run: u32| {

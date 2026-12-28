@@ -290,7 +290,7 @@ mod tests {
     use texturecraft_geom::primitives;
 
     fn session() -> Session {
-        Session::new_project("t", primitives::material_ball(), "builtin:material_ball", None, 128).unwrap()
+        Session::new_project("t", primitives::material_ball().unwrap(), "builtin:material_ball", None, 128).unwrap()
     }
 
     fn preset(name: &str) -> Value {

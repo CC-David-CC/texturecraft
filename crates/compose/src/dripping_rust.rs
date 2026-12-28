@@ -232,7 +232,7 @@ mod tests {
         for position in &mut mesh.positions {
             position.y = if position.z <= 0.0 { 1.0 + position.z } else { 1.0 - 8.0 * position.z };
         }
-        let gbuf = UvGBuffer::new(&mesh, 0, RES, RES);
+        let gbuf = UvGBuffer::new(&mesh, 0, RES, RES).unwrap();
         let mut project = Project::new("t", "strip");
         project.texture_sets.push(TextureSet::new("A", 0, RES));
         let (pixels, baked, images) = (PixelStore::default(), BakedMaps::default(), Default::default());
@@ -289,7 +289,7 @@ mod tests {
         for (connected, indices) in [(true, connected_indices), (false, separated_indices)] {
             mesh.indices = indices;
             mesh.submeshes[0].count = mesh.indices.len() as u32;
-            let gbuf = UvGBuffer::new(&mesh, 0, RES, RES);
+            let gbuf = UvGBuffer::new(&mesh, 0, RES, RES).unwrap();
             let inputs = Inputs {
                 project: &project,
                 ts: 0,

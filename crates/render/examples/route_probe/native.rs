@@ -126,7 +126,7 @@ fn ao_settings(side: u32) -> Result<BakeSettings> {
 }
 
 fn ao_bake(baker: &GpuBaker, state: &str, side: usize, cpu_first: bool) -> Result<Timings> {
-    let mesh = primitives::material_ball();
+    let mesh = primitives::material_ball().unwrap();
     let bvh = Bvh::new(&mesh);
     let settings = ao_settings(u32::try_from(side)?)?;
     let request = BakeRequest {

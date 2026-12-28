@@ -283,7 +283,7 @@ mod tests {
         let mesh = primitives::plane(2.0, 1);
         let mut project = Project::new("Coverage", "builtin:plane");
         project.texture_sets.push(TextureSet::new("Plane", 0, 64));
-        let gbuf = UvGBuffer::new(&mesh, 0, 64, 64);
+        let gbuf = UvGBuffer::new(&mesh, 0, 64, 64).unwrap();
         let pixels = Default::default();
         let images = Default::default();
         let baked = Default::default();
@@ -318,7 +318,7 @@ mod tests {
         set.tile_resolutions.insert(1002, 32);
         let scales = set.block_scales();
         project.texture_sets.push(set);
-        let mut gbuf = UvGBuffer::new(&mesh, 0, 192, 64);
+        let mut gbuf = UvGBuffer::new(&mesh, 0, 192, 64).unwrap();
         for (index, triangle) in gbuf.tri.iter_mut().enumerate() {
             if !(64..96).contains(&(index % 192)) || index / 192 >= 32 {
                 *triangle = NO_TRI;

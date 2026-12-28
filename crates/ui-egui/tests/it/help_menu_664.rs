@@ -8,7 +8,7 @@ use texturecraft_engine::geom::primitives;
 use texturecraft_ui_egui::TextureCraftApp;
 
 fn harness() -> Harness<'static, TextureCraftApp> {
-    let mut session = Session::new_project("t", primitives::material_ball(), "builtin:material_ball", None, 128).unwrap();
+    let mut session = Session::new_project("t", primitives::material_ball().unwrap(), "builtin:material_ball", None, 128).unwrap();
     session.log.push("first line".into());
     session.log.warn(texturecraft_engine::log::DEFAULT_SOURCE, "second line");
     let mut h = Harness::builder()

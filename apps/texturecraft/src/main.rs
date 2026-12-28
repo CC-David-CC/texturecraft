@@ -151,7 +151,10 @@ fn initial_session(args: &Args) -> Session {
             return session;
         }
 
-        return match Session::new_project("Untitled", texturecraft_engine::geom::primitives::material_ball(), "builtin:material_ball", None, 2048) {
+        let sample = texturecraft_engine::geom::primitives::material_ball()
+            .map_err(texturecraft_engine::EngineError::from)
+            .and_then(|mesh| Session::new_project("Untitled", mesh, "builtin:material_ball", None, 2048));
+        return match sample {
             Ok(session) => session,
             Err(error) => {
                 eprintln!("texturecraft: {error}");
@@ -399,8 +402,7 @@ fn start_control_server(
             return None;
         }
     };
-    // Production took requests up to 8 MiB (a `ui.set` dock or a large batch); the framework's default is 1 MiB.
-    let limits = craft::automation::server::ServerLimits::default().max_request(8 << 20);
+    let limits = texturecraft_ui_egui::control::server_limits();
     match craft::automation::server::serve_with(listener, token, craft::ui::runtime::windows::WindowHost::of(ctx), limits) {
         Ok(served) => {
             eprintln!("texturecraft: control server listening on {}", served.1.addr);

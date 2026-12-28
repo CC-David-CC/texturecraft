@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 use texturecraft_engine::core::{Channel, EffectKind, Filter, LayerId};
 use texturecraft_engine::geom::glam::Vec2;
-use texturecraft_engine::geom::primitives;
+use texturecraft_engine::geom::{primitives, texel_at};
 use texturecraft_engine::{Session, execute};
 
 /// The texture set side the filter tests paint on
@@ -44,7 +44,8 @@ pub(crate) fn center_uv(s: &mut Session) -> Vec2 {
 /// Composited value of `channel` under the viewport center
 pub(crate) fn center(s: &mut Session, channel: Channel) -> [f32; 3] {
     let uv = center_uv(s);
-    s.caches[0].composite.value(channel, (uv.x * SIZE as f32) as u32, (uv.y * SIZE as f32) as u32)
+    let (x, y) = texel_at(uv, s.caches[0].size);
+    s.caches[0].composite.value(channel, x, y)
 }
 
 /// The composited roughness at texel `(x, y)`

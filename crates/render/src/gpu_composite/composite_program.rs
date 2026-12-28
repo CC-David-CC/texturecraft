@@ -1132,7 +1132,7 @@ mod tests {
         let mut project = Project::new("Thumbnail", "builtin:plane");
         project.texture_sets.push(TextureSet::new("Plane", 0, 64));
         let mesh = Arc::new(texturecraft_geom::primitives::plane(1.0, 1));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, 64, 64));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, 64, 64).unwrap());
         let baked = BakedMaps { resolution: 64, maps: BTreeMap::from([(BakedMap::Normal, Arc::new(vec![0.5; 64 * 64 * 3]))]) };
         let mut program = CompositeProgram::try_compile_region(&project, &PixelStore::default(), 0, None).unwrap();
         program.set_thumbnail(Channel::Roughness, false).unwrap();

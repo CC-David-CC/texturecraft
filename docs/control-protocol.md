@@ -633,7 +633,7 @@ With `rebuildUvs: true`, the project file saves the generated layout. Reopening 
 | `viewport_render` | `{view?: "3d" \| "2d", width?, height?, yaw?, pitch?, samples?, bounces?, cpu?}` | Headless: PNG image (at least 16 px a side; the viewport and the GPU path tracer up to the GPU's largest texture side, the CPU path tracer at any size that fits in memory); yaw/pitch in degrees for this render only; `samples` (1–16384) path traces the 3D view instead, on the GPU when it has compute shaders, else (or with `cpu: true`) on the CPU (no GPU needed) |
 | `viewport_screenshot` | `{view?}` | Open window or bridge: the app's 3D or 2D view |
 | `ui_screenshot` | | Open window or bridge: the whole window (downscaled to 2048 px) |
-| `ui_inspect` | | Open window or bridge: UI state, with `agents` (`port`, `launchFlags`, `error`, `mcpFlag`, `allowed`) |
+| `ui_inspect` | | Open window or bridge: UI state, with `agents` (`port`, `starting`, `launchFlags`, `error`, `mcpFlag`, `allowed`) |
 | `ui_menu_invoke` | `{id}` | Open window or bridge: a menu click |
 | `agent_folders` | | Where the session opens and saves files: `{read_folder, write_folder, confined}` (each folder a path or `null`) |
 

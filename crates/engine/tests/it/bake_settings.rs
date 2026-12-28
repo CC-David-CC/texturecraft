@@ -4,7 +4,7 @@ use texturecraft_engine::geom::primitives;
 use texturecraft_engine::{Session, execute};
 
 fn session() -> Session {
-    let mut session = Session::new_project("Bake settings", primitives::material_ball(), "builtin:material_ball", None, 128).unwrap();
+    let mut session = Session::new_project("Bake settings", primitives::material_ball().unwrap(), "builtin:material_ball", None, 128).unwrap();
     let second = &mut session.doc.project.texture_sets[1].bake;
     second.common.is_enabled = false;
     second.common.resolution = BakeResolution::R128;
@@ -157,7 +157,7 @@ fn settings_patch_can_reset_one_section_without_replacing_other_settings() {
 
 /// A session on a material ball scaled so its longest side is `longest_side` scene units, cage in scene units
 fn session_with_longest_side(longest_side: f32) -> Session {
-    let mut mesh = primitives::material_ball();
+    let mut mesh = primitives::material_ball().unwrap();
     let (bounds_min, bounds_max) = mesh.bounds();
     let scale = longest_side / (bounds_max - bounds_min).max_element();
     for position in &mut mesh.positions {

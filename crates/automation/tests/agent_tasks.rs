@@ -21,7 +21,7 @@ type Server = tokio::task::JoinHandle<()>;
 
 async fn connect(fs: Filesystem) -> (Conn, Server) {
     let (s, c) = tokio::io::duplex(1 << 22);
-    let session = texturecraft_engine::Session::new_project("t", texturecraft_engine::geom::primitives::cube(2.0), "builtin:cube", None, 128).unwrap();
+    let session = texturecraft_engine::Session::new_project("t", texturecraft_engine::geom::primitives::cube(2.0).unwrap(), "builtin:cube", None, 128).unwrap();
     let server = tokio::spawn(async move {
         if let Ok(running) = TexturecraftMcp::headless(Headless::new(session, fs)).serve(s).await {
             let _ = running.waiting().await;
@@ -436,7 +436,7 @@ async fn every_tool_rejects_junk_without_panicking() {
 /// Bridge mode against a control-protocol server (the headless one speaks the app's protocol).
 #[tokio::test(flavor = "multi_thread")]
 async fn bridge_mode_forwards_to_a_control_server() {
-    let session = texturecraft_engine::Session::new_project("t", texturecraft_engine::geom::primitives::cube(2.0), "builtin:cube", None, 128).unwrap();
+    let session = texturecraft_engine::Session::new_project("t", texturecraft_engine::geom::primitives::cube(2.0).unwrap(), "builtin:cube", None, 128).unwrap();
     let h = std::sync::Arc::new(std::sync::Mutex::new(Headless::new(session, Filesystem::Denied)));
     let token = "bridge-test-token-0123456789".to_string();
     let (tx, rx) = std::sync::mpsc::channel();

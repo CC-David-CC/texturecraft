@@ -470,7 +470,7 @@ mod tests {
         let Some(mut gpu) = headless() else { return };
         const SIZE: u32 = 128;
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let baked = BakedMaps::default();
         let images = ImageStore::from([("AO override".into(), Arc::new(ImageRes::new(2, 2, vec![[0.15; 4], [0.7; 4], [0.85; 4], [0.3; 4]], false)))]);
         let build = |wrap: bool| {
@@ -600,7 +600,7 @@ mod tests {
         let Some(mut gpu) = headless() else { return };
         const SIZE: u32 = 128;
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let (baked, images) = (BakedMaps::default(), ImageStore::default());
         let build = |wrap: bool| {
             let mut project = Project::new("Whole-set stage", "builtin:plane");
@@ -728,7 +728,7 @@ mod tests {
         );
         let mesh = Arc::new(primitives::plane(1.0, 1));
         for size in [2048u32, 4096] {
-            let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, size, size));
+            let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, size, size).unwrap());
             let mut project = Project::new("Whole-set bench", "builtin:plane");
             project.texture_sets.push(TextureSet::new("Plane", 0, size));
             let owner = project.alloc_id();
@@ -785,7 +785,7 @@ mod tests {
         let Some(mut gpu) = headless() else { return };
         const SIZE: u32 = 4096;
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let mut project = Project::new("Large halo", "builtin:plane");
         project.texture_sets.push(TextureSet::new("Plane", 0, SIZE));
         let owner = project.alloc_id();
@@ -820,7 +820,7 @@ mod tests {
         let Some(mut gpu) = headless() else { return };
         const SIZE: u32 = 64;
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let baked = BakedMaps::default();
         let images = ImageStore::from([(
             "probe".into(),
@@ -975,7 +975,7 @@ mod tests {
         };
         let to_gray = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
         let inputs = |mesh: &Arc<Mesh>, program: &mut CompositeProgram, baked: Option<&BakedMaps>| {
-            let gbuf = Arc::new(UvGBuffer::new(mesh, 0, SIZE, SIZE));
+            let gbuf = Arc::new(UvGBuffer::new(mesh, 0, SIZE, SIZE).unwrap());
             program.set_surface_inputs(mesh, &gbuf, baked).unwrap();
             program.set_tile_images(&ImageStore::default());
             gbuf
@@ -1049,7 +1049,7 @@ mod tests {
         let image = Arc::new(texturecraft_compose::ImageRes::new(2, 2, [51.0, 102.0, 204.0, 153.0].map(|v: f32| [v / 255.0, 0.0, 0.0, 1.0]).to_vec(), false));
         let images = ImageStore::from([("probe".into(), image.clone())]);
         let mut program = build(9, 0.0, 0.0);
-        let gbuf = Arc::new(UvGBuffer::new(&plane, 0, SIZE, SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&plane, 0, SIZE, SIZE).unwrap());
         program.set_surface_inputs(&plane, &gbuf, None).unwrap();
         program.set_tile_images(&images);
         let gray = mask_gray(&mut gpu, &program);

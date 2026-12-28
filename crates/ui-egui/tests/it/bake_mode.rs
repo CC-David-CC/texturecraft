@@ -279,7 +279,7 @@ fn wait_for_resolution(harness: &mut Harness<'_, TextureCraftApp>, texture_set: 
 fn tile_resolution_overrides_can_be_changed_and_removed_in_bake_mode() {
     let session = texturecraft_engine::Session::new_project(
         "Tile resolution controls",
-        texturecraft_engine::geom::primitives::udim_plane(),
+        texturecraft_engine::geom::primitives::udim_plane().unwrap(),
         "builtin:udim_plane",
         None,
         256,
@@ -323,9 +323,14 @@ fn tile_resolution_overrides_can_be_changed_and_removed_in_bake_mode() {
 
 #[test]
 fn bake_texture_sets_list_uv_tiles_and_their_resolutions() {
-    let mut session =
-        texturecraft_engine::Session::new_project("UV tile list", texturecraft_engine::geom::primitives::udim_plane(), "builtin:udim_plane", None, 256)
-            .unwrap();
+    let mut session = texturecraft_engine::Session::new_project(
+        "UV tile list",
+        texturecraft_engine::geom::primitives::udim_plane().unwrap(),
+        "builtin:udim_plane",
+        None,
+        256,
+    )
+    .unwrap();
     texturecraft_engine::execute(&mut session, "textureSet.tile.resolution", &serde_json::json!({"tile": 1002, "resolution": 128})).unwrap();
     let before = session.doc.project.clone();
     let mut harness = Harness::builder()
@@ -732,7 +737,7 @@ fn dragging_secondary_rays_is_one_undo_step() {
 
 #[test]
 fn cage_distance_reaches_five_units_on_a_180_unit_mesh() {
-    let mut mesh = texturecraft_engine::geom::primitives::material_ball();
+    let mut mesh = texturecraft_engine::geom::primitives::material_ball().unwrap();
     let (bounds_min, bounds_max) = mesh.bounds();
     let scale = 180.0 / (bounds_max - bounds_min).max_element();
     for position in &mut mesh.positions {

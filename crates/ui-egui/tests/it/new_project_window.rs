@@ -17,7 +17,8 @@ const TILE_1002_QUAD: &str = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nvt 1.1 0.1\nvt
 
 /// The app with New project opened from the menu, tall enough to show the whole form
 fn harness() -> Harness<'static, TextureCraftApp> {
-    let session = texturecraft_engine::Session::new_project("Open", texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+    let session =
+        texturecraft_engine::Session::new_project("Open", texturecraft_engine::geom::primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap();
     let mut h = Harness::builder()
         .with_size(egui::vec2(1600.0, 2400.0))
         .with_context_setup(texturecraft_ui_egui::framework::install_headless)

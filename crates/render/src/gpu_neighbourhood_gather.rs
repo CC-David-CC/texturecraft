@@ -1407,7 +1407,7 @@ mod tests {
             times[1..].iter().copied().fold(f64::MAX, f64::min)
         };
         for side in [2048u32, 4096] {
-            let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, side, side));
+            let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, side, side).unwrap());
             for (label, filter) in &filters {
                 let mut project = Project::new("Gather bench", "builtin:plane");
                 project.texture_sets.push(TextureSet::new("Plane", 0, side));
@@ -1445,7 +1445,7 @@ mod tests {
 
         // 4K: Mirror on a painted layer's three channels and mask over a six-channel material
         let side = 4096;
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, side, side));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, side, side).unwrap());
         let channels = [Channel::BaseColor, Channel::Metallic, Channel::Roughness, Channel::Normal, Channel::Height, Channel::AmbientOcclusion];
         let mut project = Project::new("Mirror bench", "builtin:plane");
         project.texture_sets.push(TextureSet::new("Plane", 0, side));

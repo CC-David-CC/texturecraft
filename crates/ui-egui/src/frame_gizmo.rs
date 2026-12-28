@@ -1086,14 +1086,16 @@ pub(crate) mod tests {
 
         assert_ne!(slid, before, "the drag moved the frame before Alt");
 
-        harness.event_modifiers(egui::Event::PointerMoved(to + vec2(20.0, 0.0)), Modifiers::ALT);
+        // Alt stays down: the camera takes the press over one pass after the gizmo lets it go
+        harness.event(egui::Event::ModifiersChanged(Modifiers::ALT));
+        harness.event(egui::Event::PointerMoved(to + vec2(20.0, 0.0)));
         harness.run_steps(1);
 
         assert_eq!(projection(&harness, layer), slid, "the Alt pass moves no projection");
 
         let camera = harness.state().session.camera;
         for step in 2..=5 {
-            harness.event_modifiers(egui::Event::PointerMoved(to + vec2(20.0, 5.0) * step as f32), Modifiers::ALT);
+            harness.event(egui::Event::PointerMoved(to + vec2(20.0, 5.0) * step as f32));
             harness.run_steps(1);
         }
 
@@ -1101,10 +1103,8 @@ pub(crate) mod tests {
         assert_eq!(projection(&harness, layer), slid, "and leaves the frame where the drag left it");
 
         let end = to + vec2(20.0, 5.0) * 5.0;
-        harness.event_modifiers(
-            egui::Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::ALT },
-            Modifiers::ALT,
-        );
+        harness.event(egui::Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::ALT });
+        harness.event(egui::Event::ModifiersChanged(Modifiers::NONE));
         harness.run_steps(2);
 
         assert_eq!(harness.state().session.history_labels().len(), steps + 1, "the drag's edits stay as one undo step");
@@ -1300,7 +1300,8 @@ pub(crate) mod tests {
     /// A selected mask decal on the ball, with another texture set available for selection tests
     fn decal_frame_app() -> egui_kittest::Harness<'static, TextureCraftApp> {
         let session =
-            Session::new_project("Decal selection", texturecraft_engine::geom::primitives::material_ball(), "builtin:material_ball", None, 256).unwrap();
+            Session::new_project("Decal selection", texturecraft_engine::geom::primitives::material_ball().unwrap(), "builtin:material_ball", None, 256)
+                .unwrap();
         let mut harness = egui_kittest::Harness::builder()
             .with_size(TEST_WINDOW)
             .with_context_setup(crate::framework::install_headless)

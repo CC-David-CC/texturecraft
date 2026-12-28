@@ -197,7 +197,8 @@ mod tests {
         let _language_guard = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
         let session =
-            Session::new_project("Texture set hover", texturecraft_engine::geom::primitives::material_ball(), "builtin:material_ball", None, 128).unwrap();
+            Session::new_project("Texture set hover", texturecraft_engine::geom::primitives::material_ball().unwrap(), "builtin:material_ball", None, 128)
+                .unwrap();
         let hovered_set = 1;
         let name = session.doc.project.texture_sets[hovered_set].name.clone();
         let selected_set = session.ts();

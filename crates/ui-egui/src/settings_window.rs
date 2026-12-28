@@ -255,6 +255,8 @@ fn own_consent(ui: &mut Ui, draft: &mut craft::ui::patterns::preferences::Settin
         (Tone::Neutral, words.problem(problem, texturecraft_automation::agents::APP_NAME))
     } else if let Some(port) = status.port {
         (Tone::Neutral, words.listening.fill(&[("port", &port.to_string())]))
+    } else if status.starting {
+        (Tone::Neutral, words.starting.as_str().to_owned())
     } else {
         (Tone::Neutral, tr("Agents can't connect now.").to_owned())
     };

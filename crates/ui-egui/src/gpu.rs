@@ -2219,7 +2219,7 @@ pub(crate) mod tests {
             for point in &mut mesh.positions {
                 *point = Vec3::new(point.x - 0.5, 0.15, point.z * 2.0);
             }
-            mesh.append(&floor);
+            mesh.append(&floor).unwrap();
 
             let mut session = Session::new_project("Overlap", mesh, "two planes", None, 128).unwrap();
             session.viewport = Vec2::splat(400.0);
@@ -2296,7 +2296,7 @@ pub(crate) mod tests {
         let layer = Layer::new(project.alloc_id(), "Fill", LayerKind::Fill(fill), &[Channel::BaseColor]);
         project.insert_layer(0, layer, None, false).unwrap();
         let mut program = CompositeProgram::try_compile_region(&project, &Default::default(), 0, None).unwrap();
-        program.set_coverage(Arc::new(texturecraft_engine::geom::UvGBuffer::new(&mesh, 0, SIDE, SIDE)), 0);
+        program.set_coverage(Arc::new(texturecraft_engine::geom::UvGBuffer::new(&mesh, 0, SIDE, SIDE).unwrap()), 0);
         gpu.renderer.set_texture_sets(&gpu.device, &gpu.queue, &[((SIDE, SIDE), 0); SET_COUNT], 1);
         for set in 0..SET_COUNT {
             gpu.renderer.composite_on_gpu(&gpu.device, &gpu.queue, set, &program).unwrap();
@@ -2697,7 +2697,7 @@ pub(crate) mod tests {
     #[test]
     fn an_over_budget_frame_services_one_set_and_the_next_frame_services_the_other() {
         let mut gpu = link();
-        let mut s = Session::new_project("uploads", primitives::material_ball(), "builtin:material_ball", None, 128).unwrap();
+        let mut s = Session::new_project("uploads", primitives::material_ball().unwrap(), "builtin:material_ball", None, 128).unwrap();
         s.update();
         assert_eq!(s.caches.len(), 2);
         s.active_set = 1;
@@ -3195,7 +3195,7 @@ pub(crate) mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn seam_padding_composites_on_the_gpu_once_its_map_is_ready() {
-        let mut session = Session::new_project("seams", primitives::material_ball(), "builtin:material_ball", None, 256).unwrap();
+        let mut session = Session::new_project("seams", primitives::material_ball().unwrap(), "builtin:material_ball", None, 256).unwrap();
         let mut state = SetCompositor::default();
         execute(&mut session, "layer.add.fill", &json!({"ts":1,"color":[1.0,0.0,0.0]})).unwrap();
         execute(&mut session, "textureSet.settings", &json!({"ts":1,"uvPadding":"3d"})).unwrap();
@@ -3232,7 +3232,7 @@ pub(crate) mod tests {
     /// not built, and a single worker thread that runs nothing until the closure it installs returns
     #[cfg(not(target_arch = "wasm32"))]
     fn seam_padded_sets_and_one_worker(paddings: [&str; 2]) -> (Session, GpuLink, rayon::ThreadPool) {
-        let mut session = Session::new_project("seams", primitives::crate_scene(), "builtin:crate", None, 256).unwrap();
+        let mut session = Session::new_project("seams", primitives::crate_scene().unwrap(), "builtin:crate", None, 256).unwrap();
         for (ts, padding) in paddings.into_iter().enumerate() {
             execute(&mut session, "layer.add.fill", &json!({"ts":ts,"color":[1.0,0.0,0.0]})).unwrap();
             execute(&mut session, "textureSet.settings", &json!({"ts":ts,"uvPadding":padding})).unwrap();
@@ -3394,7 +3394,7 @@ pub(crate) mod tests {
         use texturecraft_render::{headless::Headless, readback::Readback};
 
         let Ok(mut headless) = Headless::for_tests() else { return };
-        let mut original = Session::new_project("multi-material", primitives::material_ball(), "builtin:material_ball", None, 2048).unwrap();
+        let mut original = Session::new_project("multi-material", primitives::material_ball().unwrap(), "builtin:material_ball", None, 2048).unwrap();
         assert_eq!(original.caches.len(), 2);
         for (ts, color) in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into_iter().enumerate() {
             execute(&mut original, "textureSet.settings", &json!({"ts":ts,"uvPadding":"2d"})).unwrap();
@@ -4259,7 +4259,7 @@ pub(crate) mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn deferred_overviews_protect_uploaded_tiles_for_each_active_set() {
-        let mut session = Session::new_project("Two deferred materials", primitives::material_ball(), "builtin:material_ball", None, 512).unwrap();
+        let mut session = Session::new_project("Two deferred materials", primitives::material_ball().unwrap(), "builtin:material_ball", None, 512).unwrap();
         let mut link = link();
         link.activity.set_active(true);
         for set in [0, 1] {
@@ -4382,7 +4382,7 @@ pub(crate) mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn the_selected_sets_planned_composite_is_first_even_when_it_is_the_last_set() {
-        let mut session = Session::new_project("priority", primitives::material_ball(), "builtin:material_ball", None, 128).unwrap();
+        let mut session = Session::new_project("priority", primitives::material_ball().unwrap(), "builtin:material_ball", None, 128).unwrap();
         for ts in 0..2 {
             // Seam padding chooses CPU compositing for the base of this mesh
             execute(&mut session, "textureSet.settings", &json!({"ts": ts, "uvPadding": "2d"})).unwrap();
@@ -5537,7 +5537,7 @@ pub(crate) mod tests {
         const SIZE: u32 = 128;
         let Ok(gpu) = Headless::for_tests() else { return };
         let brush = Arc::new(HeadlessBrush(Mutex::new(gpu)));
-        let mut s = Session::new_project("GPU instance stroke", primitives::material_ball(), "builtin:material_ball", None, SIZE).unwrap();
+        let mut s = Session::new_project("GPU instance stroke", primitives::material_ball().unwrap(), "builtin:material_ball", None, SIZE).unwrap();
         for ts in 0..s.caches.len() {
             execute(&mut s, "textureSet.settings", &json!({"ts":ts,"uvPadding":"2d"})).unwrap();
         }

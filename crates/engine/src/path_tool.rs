@@ -1637,7 +1637,7 @@ mod tests {
         for position in &mut shelf.positions {
             position.y += 0.65;
         }
-        floor.append(&shelf);
+        floor.append(&shelf).unwrap();
 
         let mut session = Session::new_project("Occluded path", floor, "builtin:test", None, 128).unwrap();
         session.camera.set_angles(0.0, 1.35);

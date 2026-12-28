@@ -457,7 +457,7 @@ fn bench_8k_resize() {
     s.apply_resize(out).unwrap();
     println!("[resize] 4K → 8K worker {worker:.2?}, apply {:.2?}", t.elapsed());
     let t = Instant::now();
-    let gbuf = texturecraft_engine::geom::UvGBuffer::new(&s.mesh, 0, 8192, 8192);
+    let gbuf = texturecraft_engine::geom::UvGBuffer::new(&s.mesh, 0, 8192, 8192).unwrap();
     println!("[resize] gbuffer {:.2?}", t.elapsed());
     let t = Instant::now();
     let d = texturecraft_engine::texel::DilationMap::in_blocks(&gbuf.coverage_mask(), 8192, 8192, Some(8), 8192);

@@ -224,7 +224,7 @@ mod tests {
     #[test]
     fn a_second_prepare_of_the_same_mesh_reads_the_stored_tree() {
         let root = tempfile::tempdir().unwrap();
-        let mesh = primitives::material_ball();
+        let mesh = primitives::material_ball().unwrap();
 
         let (built, first_read) = cache(root.path()).bvh(7, &mesh);
         let (read, second_read) = cache(root.path()).bvh(7, &mesh);
@@ -237,7 +237,7 @@ mod tests {
     #[test]
     fn changed_files_or_a_damaged_entry_prepare_again() {
         let root = tempfile::tempdir().unwrap();
-        let mesh = primitives::material_ball();
+        let mesh = primitives::material_ball().unwrap();
         let cache = cache(root.path());
         cache.bvh(7, &mesh);
 
@@ -265,7 +265,7 @@ mod tests {
         let cache = cache(root.path());
         let entry = cache.entry(7);
         fs::create_dir_all(&entry).unwrap();
-        let mesh = primitives::material_ball();
+        let mesh = primitives::material_ball().unwrap();
 
         let (rebuilt, hit) = cache.bvh(7, &mesh);
 
@@ -283,7 +283,7 @@ mod tests {
     #[test]
     fn the_cap_drops_the_least_recently_used_entries() {
         let root = tempfile::tempdir().unwrap();
-        let mesh = primitives::material_ball();
+        let mesh = primitives::material_ball().unwrap();
         let entry_bytes = Bvh::new(&mesh).stored_len() + MAGIC.len() as u64;
         let cache = PreparedCache { folder: root.path().join("prepared"), cap: entry_bytes * 2 + entry_bytes / 2 };
 
@@ -304,7 +304,7 @@ mod tests {
     #[test]
     fn trimming_preserves_files_that_do_not_belong_to_the_cache() {
         let root = tempfile::tempdir().unwrap();
-        let mesh = primitives::material_ball();
+        let mesh = primitives::material_ball().unwrap();
         let entry_bytes = Bvh::new(&mesh).stored_len() + MAGIC.len() as u64;
         let cache = PreparedCache { folder: root.path().join("prepared"), cap: entry_bytes * 2 };
         fs::create_dir_all(&cache.folder).unwrap();

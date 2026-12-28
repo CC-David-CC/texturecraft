@@ -522,7 +522,7 @@ fn three_8k_maps_respect_budget_and_survive_reopen() {
 
     let path = temp.path().join("three.mcmat");
     assert!(std::process::Command::new(&cli).arg("publish").arg(&authoring).arg(&path).args(["--graph", "0"]).status().unwrap().success());
-    let mut session = Session::new_project("Budget", primitives::cube(1.0), "builtin:cube", None, RESOLUTION).unwrap();
+    let mut session = Session::new_project("Budget", primitives::cube(1.0).unwrap(), "builtin:cube", None, RESOLUTION).unwrap();
     let original = session.to_project_bytes().unwrap();
 
     let save = texturecraft_engine::formats::RamReservation::for_save().unwrap();

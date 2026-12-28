@@ -75,7 +75,7 @@ fn setup_with(create: impl FnOnce() -> Result<Headless, String>) -> Option<(Head
 }
 
 fn setup_scene(mut h: Headless) -> (Headless, Frame) {
-    let mesh = primitives::material_ball();
+    let mesh = primitives::material_ball().unwrap();
     h.renderer.set_mesh(&h.device, &h.queue, &mesh, MESH_ID);
     let dimensions = (TEST_TEXTURE_RESOLUTION, TEST_TEXTURE_RESOLUTION);
     h.renderer.set_texture_sets(&h.device, &h.queue, &[(dimensions, 0), (dimensions, 1)], 2);
@@ -112,14 +112,15 @@ fn mixed_tile_sizes_keep_the_uv_surface_and_wire_at_the_same_position() {
     frame.shade.wireframe = true;
     let mut baseline = None;
     for (id, scales) in [(2, [1.0, 1.0]), (3, [0.5, 1.0]), (4, [1.0, 0.5])] {
-        let mut mesh = primitives::udim_plane();
+        let mut mesh = primitives::udim_plane().unwrap();
         mesh.map_material_uvs_with(0, |center, mut uv| {
             let tile = usize::from(center.x >= 1.0);
             uv.x = (tile as f32 + (uv.x - tile as f32) * scales[tile]) * 0.5;
             uv.y *= scales[tile];
             uv
-        });
-        let vertices: Vec<_> = primitives::udim_plane().uvs.iter().zip(&mesh.uvs).map(|(uv, p)| [uv.x * 0.5, uv.y, p.x, p.y]).collect();
+        })
+        .unwrap();
+        let vertices: Vec<_> = primitives::udim_plane().unwrap().uvs.iter().zip(&mesh.uvs).map(|(uv, p)| [uv.x * 0.5, uv.y, p.x, p.y]).collect();
         h.renderer.set_mesh_with_uv_view(&h.device, &h.queue, &mesh, id, (id != 2).then_some(vertices.as_slice()));
         h.renderer.set_texture_sets(&h.device, &h.queue, &[((512, 256), 0)], 1);
         let image = render(&mut h, &frame, "mixed_tiles");
@@ -697,7 +698,7 @@ fn bake_visualization_draws_the_high_poly_and_the_cage() {
     const COLOR_LEAD: i32 = 30;
 
     let Some((mut h, frame)) = setup() else { return };
-    let ball = primitives::material_ball();
+    let ball = primitives::material_ball().unwrap();
     let (low_min, low_max) = ball.bounds();
     let ball_center = (low_min + low_max) * 0.5;
     let mut high = primitives::sphere((low_max - low_min).max_element() * HIGH_POLY_RADIUS_PER_SIZE, 32, 16);
@@ -1353,7 +1354,7 @@ fn patch_diff(a: &Img, b: &Img, (x, y): (u32, u32), r: u32) -> f32 {
 
 /// View depth of the mesh under the view's center pixel.
 fn center_depth(frame: &Frame) -> f32 {
-    let mesh = primitives::material_ball();
+    let mesh = primitives::material_ball().unwrap();
     let bvh = texturecraft_geom::Bvh::new(&mesh);
     let cam = frame.camera;
     let ray = cam.ray(texturecraft_geom::glam::Vec2::ZERO, frame.size[0] as f32 / frame.size[1] as f32);

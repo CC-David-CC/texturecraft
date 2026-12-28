@@ -940,7 +940,7 @@ mod tests {
         use texturecraft_engine::Session;
         use texturecraft_engine::geom::primitives::udim_plane;
 
-        let session = Session::new_project("Tiles", udim_plane(), "builtin:udim_plane", None, 128).unwrap();
+        let session = Session::new_project("Tiles", udim_plane().unwrap(), "builtin:udim_plane", None, 128).unwrap();
         let mut harness = Harness::builder().with_context_setup(crate::framework::install_headless).build_eframe(|cc| TextureCraftApp::new(cc, session));
         let app = harness.state_mut();
         let mut preset = app.session.export_preset("Separate maps").unwrap();

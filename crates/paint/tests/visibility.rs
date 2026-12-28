@@ -32,7 +32,7 @@ fn benchmark_eye_depth() {
     use std::time::Instant;
     use texturecraft_geom::primitives;
 
-    for (name, mesh) in [("ball", primitives::material_ball()), ("sphere", primitives::sphere(1.0, 512, 256))] {
+    for (name, mesh) in [("ball", primitives::material_ball().unwrap()), ("sphere", primitives::sphere(1.0, 512, 256))] {
         let mut camera = OrbitCamera::default();
         let (low, high) = mesh.bounds();
         camera.frame(low, high);
@@ -89,7 +89,7 @@ fn triangle_ids_do_not_expand_hidden_cube_faces_past_the_silhouette() {
     use std::collections::HashSet;
     use texturecraft_geom::{NO_TRI, primitives};
 
-    let mesh = primitives::cube(1.0);
+    let mesh = primitives::cube(1.0).unwrap();
     let mut camera = OrbitCamera { yaw: 0.6, pitch: 0.4, ..Default::default() };
     let (low, high) = mesh.bounds();
     camera.frame(low, high);

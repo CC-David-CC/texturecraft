@@ -87,7 +87,8 @@ fn keys_fire_their_catalog_commands() {
         for event in events {
             h.event(event);
         }
-        h.run_steps(3);
+        // The camera glides to the view it was sent to
+        h.run_steps(8);
         assert!(fired(&h), "{row}");
     }
 }

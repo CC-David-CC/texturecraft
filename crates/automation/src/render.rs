@@ -456,7 +456,7 @@ mod tests {
     /// shows what the CPU route shows
     #[test]
     fn headless_renders_composite_layers_on_the_gpu() {
-        let mesh = texturecraft_engine::geom::primitives::material_ball();
+        let mesh = texturecraft_engine::geom::primitives::material_ball().unwrap();
         let mut session = Session::new_project("Test", mesh, "builtin:material_ball", None, 128).unwrap();
         session.doc.project.display.taa = false;
         execute(&mut session, "layer.add.fill", &json!({"color": [0.75, 0.42, 0.23], "roughness": 0.3, "metallic": 0.4})).unwrap();
@@ -487,7 +487,7 @@ mod tests {
     #[test]
     fn headless_scene_keeps_each_sets_height_when_selection_changes() {
         let Some(headless) = texturecraft_render::headless::Headless::for_required_tests() else { return };
-        let mesh = texturecraft_engine::geom::primitives::material_ball();
+        let mesh = texturecraft_engine::geom::primitives::material_ball().unwrap();
         let mut session = Session::new_project("Test", mesh, "builtin:material_ball", None, 128).unwrap();
         session.doc.project.display.taa = false;
         session.doc.project.display.displacement = true;
@@ -635,7 +635,7 @@ mod tests {
 
     #[test]
     fn renders_with_an_imported_hdr_environment() {
-        let mesh = texturecraft_engine::geom::primitives::material_ball();
+        let mesh = texturecraft_engine::geom::primitives::material_ball().unwrap();
         let mut s = Session::new_project("t", mesh, "builtin:material_ball", None, 256).unwrap();
         let name = s.import_resource_bytes("sky.hdr", sky_hdr()).unwrap();
 
@@ -659,7 +659,8 @@ mod tests {
 
     #[test]
     fn removing_the_imported_environment_restores_the_builtin_lighting() {
-        let mut session = Session::new_project("Test", texturecraft_engine::geom::primitives::material_ball(), "builtin:material_ball", None, 128).unwrap();
+        let mut session =
+            Session::new_project("Test", texturecraft_engine::geom::primitives::material_ball().unwrap(), "builtin:material_ball", None, 128).unwrap();
         session.doc.project.display.taa = false;
         let name = session.import_resource_bytes("sky.hdr", sky_hdr()).unwrap();
         let _turn = TestGpuTurn::take();
@@ -689,7 +690,7 @@ mod tests {
     #[test]
     fn the_uv_image_view_uploads_only_the_drawn_texture_set() {
         let mut mesh = texturecraft_engine::geom::primitives::plane(2.0, 1);
-        mesh.append(&texturecraft_engine::geom::primitives::plane(2.0, 1));
+        mesh.append(&texturecraft_engine::geom::primitives::plane(2.0, 1)).unwrap();
         let mut session = Session::new_project("Test", mesh, "two-planes", None, 128).unwrap();
 
         assert_eq!(session.caches.len(), 2);
@@ -743,7 +744,7 @@ mod tests {
 
     #[test]
     fn gpu_path_trace_matches_the_cpu_on_the_material_ball() {
-        let mesh = texturecraft_engine::geom::primitives::material_ball();
+        let mesh = texturecraft_engine::geom::primitives::material_ball().unwrap();
         let mut s = Session::new_project("t", mesh, "builtin:material_ball", None, 256).unwrap();
         execute(&mut s, "layer.add.fill", &json!({"color": [0.75, 0.42, 0.23], "roughness": 0.3, "metallic": 0.4})).unwrap();
         let _turn = TestGpuTurn::take();
@@ -776,7 +777,7 @@ mod tests {
 
     #[test]
     fn uv_tile_atlas_renders_tiles_side_by_side() {
-        let mesh = texturecraft_engine::geom::primitives::udim_plane();
+        let mesh = texturecraft_engine::geom::primitives::udim_plane().unwrap();
         let mut s = Session::new_project("t", mesh, "builtin:udim_plane", None, 128).unwrap();
         execute(&mut s, "tool.material", &json!({"channel": "baseColor", "color": [1.0, 0.0, 0.0]})).unwrap();
         execute(&mut s, "tool.brush", &json!({"size": 10, "hardness": 100})).unwrap();

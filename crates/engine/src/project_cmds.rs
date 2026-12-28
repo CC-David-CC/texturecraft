@@ -96,7 +96,7 @@ fn material(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// A baked material ball with smart materials on both texture sets
 pub fn sample_session(resolution: u32, bake_resolution: u32) -> Result<Session> {
-    let mut session = Session::new_project("Material Ball", primitives::material_ball(), "builtin:material_ball", None, resolution)?;
+    let mut session = Session::new_project("Material Ball", primitives::material_ball()?, "builtin:material_ball", None, resolution)?;
     for set_index in 0..session.set_count() {
         let set = session.doc.project.texture_set_mut(set_index)?;
         set.bake.common.resolution = BakeResolution::from_pixels(bake_resolution).ok_or_else(|| bad("project.sample", "invalid bake resolution"))?;

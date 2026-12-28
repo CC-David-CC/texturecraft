@@ -108,7 +108,7 @@ fn a_vertex_belongs_to_the_texture_set_whose_low_poly_is_nearest() {
     for position in &mut right.positions {
         position.x += 2.0;
     }
-    low.append(&right);
+    low.append(&right).unwrap();
     assert_eq!(low.materials.len(), 2, "each plane is its own texture set");
     let mut high_mesh = primitives::plane(3.0, 30);
     for position in &mut high_mesh.positions {
@@ -156,7 +156,7 @@ fn matching_by_mesh_name_misses_the_parts_with_another_name() {
             position.y = HEIGHT_INSIDE_THE_CAGE;
         }
     }
-    high_mesh.append(&other_part);
+    high_mesh.append(&other_part).unwrap();
     high_mesh.submeshes[0].name = "part_high".into();
     high_mesh.submeshes[1].name = "other_high".into();
     let (low_bvh, high_bvh) = (Bvh::new(&low), Bvh::new(&high_mesh));

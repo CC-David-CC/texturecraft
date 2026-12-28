@@ -669,7 +669,7 @@ mod texture_binding_tests {
             map("orm", FileFormat::Png, vec![(Dest::G, ch(Channel::Roughness, 0)), (Dest::B, ch(Channel::Metallic, 0))]),
         ]);
         let bindings = vec![bind(&set_with(&[Channel::Opacity]), &opts, NormalFormat::OpenGl), Vec::new()];
-        let mesh = texturecraft_geom::primitives::material_ball();
+        let mesh = texturecraft_geom::primitives::material_ball().unwrap();
         assert_eq!(mesh.materials.len(), 2);
 
         let text = write_usda(&textured_layer(&mesh, "ball", &bindings).unwrap());

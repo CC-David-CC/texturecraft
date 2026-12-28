@@ -124,8 +124,8 @@ fn saved(c: &OrbitCamera, name: String) -> Camera {
     }
 }
 
-/// Move the view to saved camera `c` (values from project files are checked and clamped).
-fn apply(view: &mut OrbitCamera, c: &Camera) {
+/// Builds a finite view from a saved camera, checking and clamping its stored values.
+fn applied(mut view: OrbitCamera, c: &Camera) -> Option<OrbitCamera> {
     let target = Vec3::from(c.target);
     if target.is_finite() {
         view.target = target;
@@ -141,11 +141,8 @@ fn apply(view: &mut OrbitCamera, c: &Camera) {
 
     // Older saves and invalid quaternions use the level orbit angles
     let orientation = c.orientation.filter(|_| view.free).map(Quat::from_array).filter(|orientation| orientation.is_normalized());
-    if let Some(orientation) = orientation {
-        view.orient = orientation.normalize();
-    } else {
-        view.set_angles(view.yaw, view.pitch);
-    }
+    view.orient = orientation.map_or_else(|| OrbitCamera::orientation_from_angles(view.yaw, view.pitch), Quat::normalize);
+    crate::view_cmds::finite_camera_view(&view).then_some(view)
 }
 
 /// The saved camera the view is at, if any.
@@ -162,8 +159,7 @@ pub fn current(s: &Session) -> Option<usize> {
 
 fn matches_view(camera: OrbitCamera, saved_camera: &Camera) -> bool {
     const POSE_TOLERANCE: f32 = 1e-4;
-    let mut saved_view = camera;
-    apply(&mut saved_view, saved_camera);
+    let Some(saved_view) = applied(camera, saved_camera) else { return false };
 
     let same_orientation = if camera.free {
         // Either sign of a unit quaternion represents the same orientation
@@ -234,17 +230,18 @@ fn select(session: &mut Session, params: &Value) -> Result<Value> {
 
     let default_name = params.get("name").is_none_or(|name| name.is_null() || name.as_str() == Some(DEFAULT_CAMERA));
     if params.get("index").is_none_or(Value::is_null) && default_name {
+        let camera = OrbitCamera { fov: session.doc.project.display.fov, ortho: false, ..session.camera };
+        let bounds = session.mesh.bounds();
+        let result = crate::view_cmds::frame_camera(session, camera, bounds)?;
         session.selected_camera_name = None;
-        session.camera.fov = session.doc.project.display.fov;
-        session.camera.ortho = false;
-        return crate::execute(session, "viewport.frame", &Value::Null);
+        return Ok(result);
     }
 
     let camera_index = which(session, "camera.select", params)?;
     if let Some(camera) = session.doc.project.cameras.get(camera_index) {
         // Use the whole mesh radius even after framing a texture set
-        session.camera.scene_radius = session.mesh.radius();
-        apply(&mut session.camera, camera);
+        let view = OrbitCamera { scene_radius: session.mesh.radius(), ..session.camera };
+        session.camera = applied(view, camera).ok_or_else(|| bad("camera.select", "the saved camera does not produce a finite view"))?;
         session.selected_camera_name = Some(camera.name.clone());
     }
 
@@ -266,13 +263,19 @@ fn fixed_view(s: &mut Session, name: &str) -> Result<Value> {
 
     let current = if s.camera.yaw.is_finite() { s.camera.yaw } else { 0.0 };
     let yaw = current + (yaw.to_radians() - current + TAU * 0.5).rem_euclid(TAU) - TAU * 0.5;
-    s.camera.set_angles(yaw, pitch.to_radians());
-    crate::execute(s, "viewport.frame", &Value::Null)
+    let pitch = pitch.to_radians();
+    let camera = OrbitCamera { yaw, pitch, orient: OrbitCamera::orientation_from_angles(yaw, pitch), ..s.camera };
+    let bounds = s.mesh.bounds();
+    crate::view_cmds::frame_camera(s, camera, bounds)
 }
 
 /// Constrained or free rotation; the direction of view stays.
 fn rotation(s: &mut Session, free: bool) -> Result<Value> {
     s.camera.set_free(free);
+    if s.camera.free != free {
+        return Err(bad("camera.rotation", "the view is not finite in the other rotation mode"));
+    }
+
     s.revision = s.revision.wrapping_add(1);
     Ok(crate::view_cmds::camera_json(s))
 }

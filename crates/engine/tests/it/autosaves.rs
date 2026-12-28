@@ -23,7 +23,7 @@ fn written(path: &Path, age: Duration) {
 }
 
 fn session() -> Session {
-    Session::new_project("t", primitives::cube(1.0), "builtin:cube", None, 128).unwrap()
+    Session::new_project("t", primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap()
 }
 
 /// The listed copies by name, with whether each is newer and the project it names

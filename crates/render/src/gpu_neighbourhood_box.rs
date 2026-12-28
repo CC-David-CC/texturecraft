@@ -1270,7 +1270,7 @@ mod tests {
         ];
         for side in [2048, 4096] {
             gpu.renderer.set_texture_sets(&gpu.device, &gpu.queue, &[((side, side), 0)], 1);
-            let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, side, side));
+            let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, side, side).unwrap());
             for (label, filter, map) in &filters {
                 let (mut project, pixels, owner) = painted_project(&[(filter.clone(), 1.0, BlendMode::Normal)], BlendMode::Normal, (false, side)).unwrap();
                 if let Some(map) = map {

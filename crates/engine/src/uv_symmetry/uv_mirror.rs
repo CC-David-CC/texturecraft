@@ -1,5 +1,5 @@
 use texturecraft_geom::glam::{Mat3, Vec2, Vec3};
-use texturecraft_geom::{Bvh, Mesh, NO_TRI, UvGBuffer, surface_at};
+use texturecraft_geom::{Bvh, Mesh, NO_TRI, UvGBuffer, surface_at, texel_at};
 use texturecraft_paint::{StampSource, Symmetry, UvStamp};
 
 use super::frame::Frame;
@@ -51,12 +51,12 @@ impl<'a> UvMirror<'a> {
 
     /// The surface under texture coordinate `uv`, `None` off the texture or where no triangle covers it
     fn frame_at(&self, uv: Vec2) -> Option<Frame> {
-        let (width, height) = (self.gbuf.width as f32, self.gbuf.height as f32);
-        if !(0.0..1.0).contains(&uv.x) || !(0.0..1.0).contains(&uv.y) {
+        if !(0.0..=1.0).contains(&uv.x) || !(0.0..=1.0).contains(&uv.y) {
             return None;
         }
 
-        let texel = (uv.y * height) as usize * self.gbuf.width as usize + (uv.x * width) as usize;
+        let (x, y) = texel_at(uv, (self.gbuf.width, self.gbuf.height));
+        let texel = y as usize * self.gbuf.width as usize + x as usize;
         let triangle = *self.gbuf.tri.get(texel).filter(|triangle| **triangle != NO_TRI)?;
         let [a, b, c] = self.mesh.tri(triangle as usize)?;
         let (ua, ub, uc) = (*self.mesh.uvs.get(a)?, *self.mesh.uvs.get(b)?, *self.mesh.uvs.get(c)?);
@@ -118,7 +118,7 @@ mod tests {
         let positions = vec![Vec3::new(-1.0, -1.0, 0.0), Vec3::new(1.0, -1.0, 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(-1.0, 1.0, 0.0)];
         let uvs = vec![Vec2::new(0.0, 1.0), Vec2::new(1.0, 1.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, 0.0)];
         let mesh = Mesh::from_parts(positions, None, uvs, vec![0, 1, 2, 0, 2, 3], "square").unwrap();
-        let (bvh, gbuf) = (Bvh::new(&mesh), UvGBuffer::new(&mesh, 0, 64, 64));
+        let (bvh, gbuf) = (Bvh::new(&mesh), UvGBuffer::new(&mesh, 0, 64, 64).unwrap());
         let symmetry = Symmetry { radial: 4, axis: 2, ..Symmetry::default() };
         let mirror = UvMirror::new(&symmetry, Vec3::ZERO, &mesh, &bvh, &gbuf, 0).unwrap();
 

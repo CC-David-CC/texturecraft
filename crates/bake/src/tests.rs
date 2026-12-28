@@ -121,7 +121,7 @@ fn run(mesh: &Mesh, s: &BakeSettings) -> Result<BakeOutput, BakeError> {
 
 fn covered_values(mesh: &Mesh, out: &BakeOutput, map: BakedMap) -> Vec<(Vec3, f32)> {
     let res = out.resolution;
-    let g = UvGBuffer::new(mesh, 0, res, res);
+    let g = UvGBuffer::new(mesh, 0, res, res).unwrap();
     let data = &out.maps[&map];
     (0..(res * res) as usize).filter_map(|i| g.surface(mesh, i).map(|s| (s.pos, data[i * map.components()]))).collect()
 }
@@ -153,7 +153,7 @@ fn open_quad_is_unoccluded() {
 
 #[test]
 fn inside_of_a_closed_box_is_occluded() {
-    let mut mesh = primitives::cube(2.0);
+    let mut mesh = primitives::cube(2.0).unwrap();
     for triangle in mesh.indices.as_chunks_mut::<3>().0 {
         triangle.swap(1, 2);
     }
@@ -172,8 +172,8 @@ fn inside_of_a_closed_box_is_occluded() {
 #[test]
 fn thin_slab_is_thinner_than_a_block() {
     let thick = |m: &Mesh| mean(covered_values(m, &run(m, &settings(64, &[BakedMap::Thickness])).unwrap(), BakedMap::Thickness).into_iter().map(|v| v.1));
-    let slab = thick(&primitives::rounded_box(Vec3::new(1.0, 0.05, 1.0), 0.0));
-    let block = thick(&primitives::cube(2.0));
+    let slab = thick(&primitives::rounded_box(Vec3::new(1.0, 0.05, 1.0), 0.0).unwrap());
+    let block = thick(&primitives::cube(2.0).unwrap());
     assert!(slab < 0.4 && block > 0.6, "slab {slab}, block {block}");
 }
 
@@ -237,7 +237,7 @@ fn edge_peak(m: &Mesh, res: u32, band: f32) -> f32 {
 
 #[test]
 fn smooth_shaded_corners_draw_no_hard_line() {
-    let (hard, smooth) = (edge_peak(&primitives::cube(2.0), 256, 0.03), edge_peak(&smooth_shaded_box(), 256, 0.03));
+    let (hard, smooth) = (edge_peak(&primitives::cube(2.0).unwrap(), 256, 0.03), edge_peak(&smooth_shaded_box(), 256, 0.03));
     assert!(hard > 0.05, "hard {hard}");
     assert!(smooth < hard * 0.5, "smooth {smooth} hard {hard}");
 }
@@ -245,7 +245,7 @@ fn smooth_shaded_corners_draw_no_hard_line() {
 #[test]
 fn lines_are_as_wide_in_texels_at_any_scale_of_the_part() {
     let width = |res: u32| {
-        let m = primitives::cube(2.0);
+        let m = primitives::cube(2.0).unwrap();
         let c = covered_values(&m, &run(&m, &settings(res, &[BakedMap::Curvature])).unwrap(), BakedMap::Curvature);
         c.iter()
             .filter(|(p, v)| (v - 0.5).abs() > 0.02 && p.abs().to_array().iter().filter(|a| **a > 0.999).count() == 1)
@@ -289,7 +289,7 @@ fn a_gently_round_barrel_stays_below_the_wear_masks() {
 
 #[test]
 fn a_rounded_bevel_reads_the_same_at_any_map_size() {
-    let m = primitives::rounded_box(Vec3::ONE, 0.05);
+    let m = primitives::rounded_box(Vec3::ONE, 0.05).unwrap();
     let peak = |res: u32| {
         let c = covered_values(&m, &run(&m, &settings(res, &[BakedMap::Curvature])).unwrap(), BakedMap::Curvature);
         let mut v: Vec<f32> = c.iter().filter(|(p, _)| p.abs().to_array().iter().filter(|a| **a > 0.97).count() >= 2).map(|v| v.1).collect();
@@ -304,7 +304,7 @@ fn a_rounded_bevel_reads_the_same_at_any_map_size() {
 
 /// Median curvature on the sample crate's four upright body bevels, away from the top and bottom bevels
 fn crate_body_bevel(resolution: u32) -> f32 {
-    let mesh = primitives::crate_scene();
+    let mesh = primitives::crate_scene().unwrap();
     let mut parameters = settings(resolution, &[BakedMap::Curvature]);
     parameters.maps.curvature.parameters.mesh.auto_tonemapping = MeshCurvatureSettings::default().auto_tonemapping;
     let curvature = covered_values(&mesh, &run(&mesh, &parameters).unwrap(), BakedMap::Curvature);
@@ -379,17 +379,17 @@ fn check_box_curvature(m: &Mesh, edge: f32, darkest_edge: Option<f32>) {
 #[test]
 fn rounded_box_bevels_are_convex() {
     // A smooth bevel reads as it does at 1024 px: a little above flat, not as bright as a hard edge
-    check_box_curvature(&primitives::rounded_box(Vec3::ONE, 0.15), 0.9, None);
+    check_box_curvature(&primitives::rounded_box(Vec3::ONE, 0.15).unwrap(), 0.9, None);
 }
 
 #[test]
 fn cube_edges_are_convex() {
-    check_box_curvature(&primitives::cube(2.0), 0.97, Some(0.55));
+    check_box_curvature(&primitives::cube(2.0).unwrap(), 0.97, Some(0.55));
 }
 
 #[test]
 fn two_runs_are_identical_and_sized() {
-    let m = primitives::material_ball();
+    let m = primitives::material_ball().unwrap();
     let s = with_rays(
         {
             let mut base = settings(32, &[]);
@@ -412,7 +412,7 @@ fn two_runs_are_identical_and_sized() {
 
 #[test]
 fn strips_match_a_single_pass() {
-    let mesh = primitives::material_ball();
+    let mesh = primitives::material_ball().unwrap();
     let bvh = Bvh::new(&mesh);
     let bake_settings = with_rays(
         {
@@ -448,6 +448,46 @@ fn strips_match_a_single_pass() {
 }
 
 #[test]
+fn a_uv_edge_on_texel_centers_covers_the_same_row_in_every_strip_height() {
+    const SIDE: usize = 64;
+    const EDGE_ROW: usize = 32;
+
+    // Three tiles make 192 rows, which end in a shorter strip
+    for tile_rows in [1, 3] {
+        // The island's upper edge runs through the centers of row 32
+        let mut mesh = quad();
+        let edge = (EDGE_ROW as f32 + 0.5) / (SIDE * tile_rows) as f32;
+        for uv in &mut mesh.uvs {
+            uv.y = uv.y.max(edge);
+        }
+
+        let bvh = Bvh::new(&mesh);
+        let settings = settings(SIDE as u32, &[BakedMap::Position]);
+        let request = BakeRequest {
+            low_base_color: &[],
+            mesh: &mesh,
+            bvh: &bvh,
+            material: 0,
+            settings: &settings,
+            high: None,
+            cage: None,
+            skew: None,
+            cage_paint: None,
+            tiles: (1, tile_rows as u32),
+        };
+
+        let whole = bake(&request, &Progress::new()).unwrap();
+        for row in [EDGE_ROW, SIDE * tile_rows - 1] {
+            assert!(whole.maps[&BakedMap::Position][row * SIDE * 3..][..3].iter().any(|value| *value != 0.0), "row {row} is covered");
+        }
+        for strip_rows in [42, 33, 5] {
+            let strips = bake_in_strips(&request, &Progress::new(), SIDE * strip_rows, &CpuTracer, &[], None).unwrap();
+            assert_eq!(strips.maps, whole.maps, "strips of up to {strip_rows} rows, {tile_rows} tiles");
+        }
+    }
+}
+
+#[test]
 fn cancel_and_progress() {
     let m = primitives::sphere(1.0, 16, 8);
     let bvh = Bvh::new(&m);
@@ -475,7 +515,7 @@ fn cancel_and_progress() {
 
 #[test]
 fn a_curvature_bake_can_be_cancelled_midway_and_reports_progress() {
-    let m = primitives::rounded_box(Vec3::ONE, 0.15);
+    let m = primitives::rounded_box(Vec3::ONE, 0.15).unwrap();
     let bvh = Bvh::new(&m);
     let s = settings(2048, &[BakedMap::Curvature]);
     let req = BakeRequest {
@@ -738,6 +778,30 @@ fn transfer(low: &Mesh, high: &Mesh, cage: Option<&Mesh>, s: &BakeSettings) -> R
 }
 
 #[test]
+fn low_high_and_cage_meshes_past_the_shared_default_triangle_limit_are_accepted() {
+    let small = quad();
+    let bvh = Bvh::new(&small);
+    let mut large = small.clone();
+    large.indices = [0, 2, 1].repeat(texturecraft_geom::mesh::MAX_TRIANGLES + 1);
+
+    let settings = BakeSettings::default();
+    let request = BakeRequest {
+        low_base_color: &[],
+        mesh: &large,
+        bvh: &bvh,
+        material: 0,
+        settings: &settings,
+        high: Some(HighPoly { file_ids: &[], mesh: &large, bvh: &bvh, base_color: &[] }),
+        cage: Some(&large),
+        skew: None,
+        cage_paint: None,
+        tiles: (1, 1),
+    };
+
+    validate_geometry(&request).unwrap();
+}
+
+#[test]
 fn a_high_poly_box_has_bright_edges_and_flat_faces() {
     let s = {
         let mut base = settings(128, &[BakedMap::Curvature]);
@@ -746,7 +810,7 @@ fn a_high_poly_box_has_bright_edges_and_flat_faces() {
         base
     };
     // A hard edge is bright; a smooth bevel reads as it does at 1024 px, a little above the flat faces
-    for (m, edge, hard) in [(primitives::cube(2.0), 0.97, true), (primitives::rounded_box(Vec3::ONE, 0.15), 0.9, false)] {
+    for (m, edge, hard) in [(primitives::cube(2.0).unwrap(), 0.97, true), (primitives::rounded_box(Vec3::ONE, 0.15).unwrap(), 0.9, false)] {
         let c = covered_values(&m, &transfer(&m, &m, None, &s).unwrap(), BakedMap::Curvature);
         let near = |p: Vec3, t: f32| p.abs().to_array().iter().filter(|c| **c > t).count();
         let edges: Vec<f32> = c.iter().filter(|(p, _)| near(*p, edge) >= 2).map(|v| v.1).collect();
@@ -768,8 +832,8 @@ fn default_curvature_brightens_box_edges_and_never_darkens_them() {
     bake_settings.maps.curvature.parameters.method = CurvatureMethod::default();
 
     // A box has no concave texel, whether it is baked from itself or from a beveled high poly
-    let low = primitives::cube(2.0);
-    let high = primitives::rounded_box(Vec3::ONE, 0.15);
+    let low = primitives::cube(2.0).unwrap();
+    let high = primitives::rounded_box(Vec3::ONE, 0.15).unwrap();
     // The hard edges stay bright; the smooth bevel reads as it does at 1024 px, a little above the flat faces
     let bakes = [("itself", run(&low, &bake_settings).unwrap(), true), ("a beveled high poly", transfer(&low, &high, None, &bake_settings).unwrap(), false)];
     for (source, bake_output, hard) in bakes {
@@ -797,7 +861,7 @@ fn a_narrow_high_poly_bevel_stays_bright() {
         base
     };
     let brightest = |bevel: f32| {
-        let m = primitives::rounded_box(Vec3::ONE, bevel);
+        let m = primitives::rounded_box(Vec3::ONE, bevel).unwrap();
         let c = covered_values(&m, &transfer(&m, &m, None, &s).unwrap(), BakedMap::Curvature);
         let edge = 1.0 - bevel * 0.7;
         c.iter().filter(|(p, _)| p.abs().to_array().iter().filter(|c| **c > edge).count() >= 2).map(|v| v.1).fold(0.0, f32::max)
@@ -872,12 +936,12 @@ fn bent_normals_point_away_from_occluders() {
         "Wall",
     )
     .unwrap();
-    m.append(&wall);
+    m.append(&wall).unwrap();
     let s = with_rays(settings(32, &[BakedMap::BentNormal, BakedMap::AmbientOcclusion]), 64, 2.0);
     let out = run(&m, &s).unwrap();
     let bent = &out.maps[&BakedMap::BentNormal];
     let ao = covered_values(&m, &out, BakedMap::AmbientOcclusion);
-    let g = UvGBuffer::new(&m, 0, 32, 32);
+    let g = UvGBuffer::new(&m, 0, 32, 32).unwrap();
     let near: Vec<&[f32]> = (0..32 * 32).filter(|i| g.surface(&m, *i).is_some_and(|s| s.pos.x > 0.6)).map(|i| &bent[i * 3..i * 3 + 3]).collect();
     let far: Vec<&[f32]> = (0..32 * 32).filter(|i| g.surface(&m, *i).is_some_and(|s| s.pos.x < -0.6)).map(|i| &bent[i * 3..i * 3 + 3]).collect();
     let mean_x = |v: &[&[f32]]| mean(v.iter().map(|b| b[0] * 2.0 - 1.0));
@@ -940,13 +1004,13 @@ fn ray_distances_and_the_cage_limit_hits() {
     assert_eq!(opacity(&near, Some(&cage)).unwrap(), 1.0);
     cage.positions.iter_mut().for_each(|p| p.y -= 0.2);
     assert_eq!(opacity(&near, Some(&cage)).unwrap(), 0.0);
-    assert!(matches!(opacity(&near, Some(&primitives::cube(1.0))), Err(BakeError::Invalid(_))));
+    assert!(matches!(opacity(&near, Some(&primitives::cube(1.0).unwrap())), Err(BakeError::Invalid(_))));
 }
 
 #[test]
 #[ignore]
 fn bench_material_ball_2k() {
-    let m = primitives::material_ball();
+    let m = primitives::material_ball().unwrap();
     let bvh = Bvh::new(&m);
     let all = with_rays(
         {
@@ -987,9 +1051,9 @@ fn bench_material_ball_2k() {
 
 #[test]
 fn uv_tiles_bake_side_by_side_in_one_atlas() {
-    let mut m = primitives::udim_plane();
+    let mut m = primitives::udim_plane().unwrap();
     let grid = texturecraft_core::TileGrid::of(&[1001, 1002]).unwrap();
-    m.map_material_uvs(0, |uv| Vec2::from(grid.to_atlas(uv.to_array())));
+    m.map_material_uvs(0, |uv| Vec2::from(grid.to_atlas(uv.to_array()))).unwrap();
     let s = {
         let mut base = settings(32, &[BakedMap::Position]);
         base.common = CommonBakeSettings { dilation: 4, ..base.common };
@@ -1037,7 +1101,7 @@ fn uv_tiles_bake_side_by_side_in_one_atlas() {
 
 #[test]
 fn curvature_on_uv_tiles_matches_a_single_tile() {
-    let one = primitives::rounded_box(Vec3::ONE, 0.15);
+    let one = primitives::rounded_box(Vec3::ONE, 0.15).unwrap();
     let mut two = one.clone();
     two.uvs.iter_mut().for_each(|uv| uv.x *= 0.5);
     let s = {
@@ -1070,7 +1134,7 @@ fn floor_and_wall(away: bool) -> Mesh {
         "Wall",
     )
     .unwrap();
-    m.append(&wall);
+    m.append(&wall).unwrap();
     m
 }
 
@@ -1182,7 +1246,7 @@ fn bent_normals_and_thickness_have_their_own_rays() {
     };
     assert!(lean(&short) > 0.5 * lean(&s), "{} vs {}", lean(&short), lean(&s));
     assert_eq!(near_wall(&m, &short, BakedMap::AmbientOcclusion), near_wall(&m, &s, BakedMap::AmbientOcclusion));
-    let slab = primitives::rounded_box(Vec3::new(1.0, 0.05, 1.0), 0.0);
+    let slab = primitives::rounded_box(Vec3::new(1.0, 0.05, 1.0), 0.0).unwrap();
     let thick = |spread: f32| {
         let mut s = settings(64, &[BakedMap::Thickness]);
         s.maps.thickness.parameters.rays.spread = spread;
@@ -1207,7 +1271,7 @@ fn position_modes() {
             base
         })
         .unwrap();
-        let gbuffer = UvGBuffer::new(&mesh, 0, 16, 16);
+        let gbuffer = UvGBuffer::new(&mesh, 0, 16, 16).unwrap();
         (0..256).filter(|i| gbuffer.surface(&mesh, *i).is_some()).map(|i| [0, 1, 2].map(|k| out.maps[&BakedMap::Position][i * 3 + k])).collect::<Vec<_>>()
     };
 
@@ -1222,7 +1286,7 @@ fn position_modes() {
         base
     };
     let raw = run(&mesh, &raw_settings).unwrap();
-    let gbuffer = UvGBuffer::new(&mesh, 0, 16, 16);
+    let gbuffer = UvGBuffer::new(&mesh, 0, 16, 16).unwrap();
     for texel in 0..16 * 16 {
         let Some(surface) = gbuffer.surface(&mesh, texel) else { continue };
 

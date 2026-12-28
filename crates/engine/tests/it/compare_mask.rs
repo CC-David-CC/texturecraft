@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 use texturecraft_engine::core::{Channel, LayerId};
 use texturecraft_engine::geom::glam::Vec2;
-use texturecraft_engine::geom::primitives;
+use texturecraft_engine::geom::{primitives, texel_at};
 use texturecraft_engine::{Session, execute};
 
 const SIZE: u32 = 256;
@@ -23,7 +23,7 @@ fn session() -> Session {
 fn center_texel(session: &mut Session) -> (u32, u32) {
     session.update();
     let hit = session.pick(Vec2::new(200.0, 200.0), session.viewport).unwrap();
-    ((hit.uv.x * SIZE as f32) as u32, (hit.uv.y * SIZE as f32) as u32)
+    texel_at(hit.uv, session.caches[0].size)
 }
 
 fn base_color(session: &mut Session) -> [f32; 3] {

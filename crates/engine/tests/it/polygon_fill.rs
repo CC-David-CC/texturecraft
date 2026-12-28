@@ -118,7 +118,7 @@ fn benchmark_live_box_fill() {
     use std::hint::black_box;
     use std::time::Instant;
 
-    for (name, mesh) in [("ball", primitives::material_ball()), ("sphere", primitives::sphere(1.0, 512, 256))] {
+    for (name, mesh) in [("ball", primitives::material_ball().unwrap()), ("sphere", primitives::sphere(1.0, 512, 256))] {
         let triangles = mesh.triangle_count();
         let mut session = Session::new_project("benchmark", mesh, "test", None, 1024).unwrap();
         let viewport = Vec2::new(1920.0, 1080.0);

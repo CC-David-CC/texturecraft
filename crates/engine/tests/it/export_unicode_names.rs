@@ -6,7 +6,7 @@ use texturecraft_engine::{Session, execute};
 
 #[test]
 fn texture_sets_with_non_latin_names_of_one_length_each_export_their_files() {
-    let mut session = Session::new_project("t", primitives::material_ball(), "builtin:material_ball", None, 128).unwrap();
+    let mut session = Session::new_project("t", primitives::material_ball().unwrap(), "builtin:material_ball", None, 128).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let names = ["身体", "头发"];
     for (index, name) in names.iter().enumerate() {

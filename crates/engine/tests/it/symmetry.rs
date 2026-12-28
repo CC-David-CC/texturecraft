@@ -304,7 +304,7 @@ fn smudge_a_red_dab(session: &mut Session, symmetry: bool, x: f32, step: f32) ->
 
 #[test]
 fn smudge_drags_the_mirrored_spot_equally() {
-    let mut session = session(primitives::cube(2.0));
+    let mut session = session(primitives::cube(2.0).unwrap());
     let (right, left) = smudge_a_red_dab(&mut session, true, 240.0, 1.0);
     assert!(right.x > 0.0 && left.x < 0.0 && (right.x + left.x).abs() < 1e-3, "{right:?} {left:?}");
     let (on_source, on_copy) = (color_at(&session, right), color_at(&session, left));
@@ -316,7 +316,7 @@ fn smudge_drags_the_mirrored_spot_equally() {
 
 #[test]
 fn smudge_without_symmetry_leaves_the_mirrored_spot_alone() {
-    let mut session = session(primitives::cube(2.0));
+    let mut session = session(primitives::cube(2.0).unwrap());
     let (right, left) = smudge_a_red_dab(&mut session, false, 240.0, 1.0);
     let (on_source, on_far_side) = (color_at(&session, right), color_at(&session, left));
     assert!(on_source[0] - on_source[1] > 0.2, "the stroke drags red along +X: {on_source:?}");
@@ -423,7 +423,7 @@ fn a_2d_dab_paints_its_copy_where_the_3d_stroke_paints_it() {
 
 #[test]
 fn a_2d_dab_on_the_cube_paints_the_opposite_face() {
-    let mut session = session(primitives::cube(2.0));
+    let mut session = session(primitives::cube(2.0).unwrap());
     execute(&mut session, "tool.brush", &json!({"size": 1, "symmetryX": true})).unwrap();
 
     let right = uv_hit(&session, Vec3::new(5.0, 0.3, 0.2), Vec3::NEG_X);

@@ -13,7 +13,7 @@ fn layer(s: &mut Session) -> LayerId {
 #[test]
 fn a_pasted_mask_replaces_the_mask_of_a_layer_in_another_set_with_its_paint_and_undoes_in_one_step() {
     // Two texture sets, the second at half the size
-    let mut s = Session::new_project("t", primitives::material_ball(), "builtin:material_ball", None, 256).unwrap();
+    let mut s = Session::new_project("t", primitives::material_ball().unwrap(), "builtin:material_ball", None, 256).unwrap();
     execute(&mut s, "textureSet.resolution", &json!({"ts": 1, "resolution": 128})).unwrap();
 
     let source = layer(&mut s);
@@ -49,7 +49,7 @@ fn a_pasted_mask_replaces_the_mask_of_a_layer_in_another_set_with_its_paint_and_
 
 #[test]
 fn a_mask_reading_an_image_the_session_lacks_is_refused_without_a_change() {
-    let mut s = Session::new_project("t", primitives::material_ball(), "builtin:material_ball", None, 256).unwrap();
+    let mut s = Session::new_project("t", primitives::material_ball().unwrap(), "builtin:material_ball", None, 256).unwrap();
     let source = layer(&mut s);
     execute(&mut s, "mask.add.bitmap", &json!({"layer": source.0, "alpha": "scratches"})).unwrap();
     execute(&mut s, "mask.copy", &json!({"layer": source.0})).unwrap();
@@ -66,7 +66,7 @@ fn a_mask_reading_an_image_the_session_lacks_is_refused_without_a_change() {
 
 #[test]
 fn a_pasted_mask_checks_the_anchor_read_by_a_filter_input() {
-    let mut session = Session::new_project("t", primitives::material_ball(), "builtin:material_ball", None, 128).unwrap();
+    let mut session = Session::new_project("t", primitives::material_ball().unwrap(), "builtin:material_ball", None, 128).unwrap();
     let below_anchor = layer(&mut session);
     let anchor_layer = layer(&mut session);
     let anchor = execute(&mut session, "effect.add.anchor", &json!({"layer": anchor_layer.0})).unwrap()["effect"].clone();

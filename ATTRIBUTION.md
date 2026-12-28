@@ -74,9 +74,10 @@ time (nothing is bundled); see [docs/localization-parity.md](docs/localization-p
 
 Built-in environments (`crates/render/src/ibl.rs`), smart materials and procedurals
 (`crates/engine/src/materials.rs`, `crates/compose/src/pattern.rs`), brush alphas
-(`crates/paint/src/brush.rs`), meshes (`crates/geom/src/primitives.rs`) and shelf thumbnails
-(`crates/ui-egui/src/thumbs.rs`) are generated in code by TextureCraft contributors (MIT OR
-Apache-2.0). None of them is derived from another product's presets, shaders, materials or images.
+(`crates/paint/src/brush.rs`) and shelf thumbnails (`crates/ui-egui/src/thumbs.rs`) are generated
+in code by TextureCraft contributors (MIT OR Apache-2.0). The built-in meshes are generated in code
+by storytold/craft-libs (`crates/mesh-ops/src/primitives.rs` there, MIT OR Apache-2.0). None of them
+is derived from another product's presets, shaders, materials or images.
 
 The [modal file-drop test](crates/ui-egui/tests/it/modal_dialogs.rs) generates its temporary
 `.tcraft` input with TextureCraft's `sample_session(256, 64)` and serializes it with

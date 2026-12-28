@@ -44,8 +44,7 @@ fn scripted_stroke_paints_and_undo_restores() {
     assert!(r["stamps"].as_u64().unwrap() > 1);
     // The texel under the screen center is now red.
     let hit = s.pick(texturecraft_engine::geom::glam::Vec2::new(200.0, 200.0), s.viewport).unwrap();
-    let res = 256.0;
-    let (x, y) = ((hit.uv.x * res) as u32, (hit.uv.y * res) as u32);
+    let (x, y) = texturecraft_engine::geom::texel_at(hit.uv, s.caches[0].size);
     let v = s.caches[0].composite.value(Channel::BaseColor, x, y);
     assert!(v[0] > 0.9 && v[1] < 0.1, "{v:?}");
     execute(&mut s, "edit.undo", &Value::Null).unwrap();
@@ -561,7 +560,7 @@ fn a_failed_or_panicking_edit_recomposites_the_restored_document() {
     for panics in [false, true] {
         let mut s = session();
         let hit = s.pick(texturecraft_engine::geom::glam::Vec2::new(200.0, 200.0), s.viewport).unwrap();
-        let (x, y) = ((hit.uv.x * 256.0) as u32, (hit.uv.y * 256.0) as u32);
+        let (x, y) = texturecraft_engine::geom::texel_at(hit.uv, s.caches[0].size);
         let red_at = |s: &mut Session| {
             s.update();
             s.caches[0].composite.value(Channel::BaseColor, x, y)[0]
@@ -624,7 +623,7 @@ fn failed_commands_leave_the_document_unchanged() {
 
 #[test]
 fn copy_paste_flatten_and_resize_keep_the_look() {
-    let mut s = Session::new_project("t", primitives::material_ball(), "builtin:material_ball", None, 256).unwrap();
+    let mut s = Session::new_project("t", primitives::material_ball().unwrap(), "builtin:material_ball", None, 256).unwrap();
     s.viewport = texturecraft_engine::geom::glam::Vec2::new(400.0, 400.0);
     execute(&mut s, "layer.add.fill", &json!({"color": [0.9, 0.1, 0.1], "roughness": 0.3})).unwrap();
     execute(&mut s, "mask.add.black", &Value::Null).unwrap();
@@ -1206,7 +1205,7 @@ fn a_live_paint_stroke_shows_through_the_stencil_on_every_channel_it_paints() {
 
 #[test]
 fn smart_materials_save_and_load_with_pixels() {
-    let mut s = Session::new_project("t", primitives::material_ball(), "builtin:material_ball", None, 256).unwrap();
+    let mut s = Session::new_project("t", primitives::material_ball().unwrap(), "builtin:material_ball", None, 256).unwrap();
     s.viewport = texturecraft_engine::geom::glam::Vec2::new(400.0, 400.0);
     let group = texturecraft_engine::materials::apply(&mut s, "steel_painted_worn").unwrap();
     let before = s.doc.project.walk(0).len();
@@ -1827,7 +1826,7 @@ fn parked_bands_stay_while_the_cache_ledger_has_them_counted() {
     let available = Arc::new(AtomicU64::new(u64::MAX / 2));
     let reading = available.clone();
     let ledger = CacheLedger::new(Box::new(move || Memory { total: u64::MAX, available: reading.load(Ordering::Relaxed) }));
-    let mut s = Session::new_project("bands", primitives::crate_scene(), "builtin:crate", None, 128).unwrap();
+    let mut s = Session::new_project("bands", primitives::crate_scene().unwrap(), "builtin:crate", None, 128).unwrap();
     for cache in &mut s.caches {
         cache.below.count_in(ledger.clone());
     }
@@ -1849,7 +1848,7 @@ fn parked_bands_stay_while_the_cache_ledger_has_them_counted() {
 
 #[test]
 fn switching_materials_reuses_idle_bands_within_the_active_budget() {
-    let mut s = Session::new_project("bands", primitives::crate_scene(), "builtin:crate", None, 128).unwrap();
+    let mut s = Session::new_project("bands", primitives::crate_scene().unwrap(), "builtin:crate", None, 128).unwrap();
     let source = s.selected[&1];
     execute(&mut s, "layer.instance", &json!({"layer":source.0, "ts":2})).unwrap();
     execute(&mut s, "textureSet.select", &json!({"ts":0})).unwrap();

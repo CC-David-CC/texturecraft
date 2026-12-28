@@ -26,7 +26,7 @@ use std::collections::{HashMap, HashSet};
 
 use texturecraft_geom::glam::{Mat4, Vec2, Vec3, Vec4};
 use texturecraft_geom::unwrap::{all_triangles_degenerate, auto_unwrap};
-use texturecraft_geom::{BaseColor, Mesh, SubMesh, UvGBuffer};
+use texturecraft_geom::{BaseColor, MAX_NUMBERED_TRIANGLES, Mesh, SubMesh, build_uv_gbuffer};
 
 use crate::{FormatError, Result};
 
@@ -375,7 +375,7 @@ pub fn import_high_poly_bytes(file_name: &str, bytes: &[u8]) -> Result<HighPolyM
     let n = mesh.positions.len();
     mesh.uvs = uvs.filter(|uv| uv.len() == n && uv.iter().all(|v| v.is_finite())).unwrap_or_else(|| vec![Vec2::ZERO; n]);
     mesh.tangents = vec![Vec4::new(1.0, 0.0, 0.0, 1.0); n];
-    mesh.validate()?;
+    mesh.validate_with_limit(MAX_NUMBERED_TRIANGLES)?;
     let mut budget = BASE_COLOR_TEXELS;
     let mut color_by_material: HashMap<&str, &RawBaseColor> = HashMap::with_capacity(colors.len());
     for color in &colors {
@@ -556,7 +556,7 @@ fn finish_with_layout(mut raw: RawMesh, uv_source: MeshUvSource<'_>) -> Result<I
     let raw_cameras = std::mem::take(&mut raw.cameras);
     let (mesh, warnings, uvs_generated) = complete_mesh(raw, uv_source)?;
 
-    let report = report(&mesh, uvs_generated, warnings);
+    let report = report(&mesh, uvs_generated, warnings)?;
     let cameras = orbit_cameras(&raw_cameras, &mesh);
 
     Ok(ImportedMesh { mesh, report, cameras })
@@ -592,7 +592,7 @@ fn complete_mesh(raw: RawMesh, uv_source: MeshUvSource<'_>) -> Result<(Mesh, Vec
         }
     };
 
-    mesh.validate()?;
+    mesh.validate_with_limit(MAX_NUMBERED_TRIANGLES)?;
     Ok((mesh, warnings, uvs_generated))
 }
 
@@ -682,12 +682,12 @@ fn orbit_cameras(raw: &[RawCamera], mesh: &Mesh) -> Vec<texturecraft_core::Camer
         .collect()
 }
 
-/// Inspects `mesh` and generates its UV report (overlaps, out-of-range UVs, warnings).
-pub fn mesh_report(mesh: &Mesh) -> MeshReport {
+/// Inspects `mesh` and generates its UV report (overlaps, out-of-range UVs, warnings). Fails when the working memory for the overlap count cannot be had.
+pub fn mesh_report(mesh: &Mesh) -> Result<MeshReport> {
     report(mesh, false, Vec::new())
 }
 
-fn report(mesh: &Mesh, uvs_generated: bool, mut warnings: Vec<String>) -> MeshReport {
+fn report(mesh: &Mesh, uvs_generated: bool, mut warnings: Vec<String>) -> Result<MeshReport> {
     let (mut out_of_range, mut zero_area) = (0, 0);
     for t in 0..mesh.triangle_count() {
         let Some(vs) = mesh.tri(t) else { continue };
@@ -701,7 +701,7 @@ fn report(mesh: &Mesh, uvs_generated: bool, mut warnings: Vec<String>) -> MeshRe
     }
     let (mut overlaps, mut covered) = (0u64, 0u64);
     for m in 0..mesh.materials.len() {
-        let g = UvGBuffer::new(mesh, m, REPORT_RESOLUTION, REPORT_RESOLUTION);
+        let g = build_uv_gbuffer(mesh, m, REPORT_RESOLUTION, REPORT_RESOLUTION)?;
         overlaps += g.overlaps as u64;
         covered += g.covered_count() as u64;
     }
@@ -715,7 +715,7 @@ fn report(mesh: &Mesh, uvs_generated: bool, mut warnings: Vec<String>) -> MeshRe
     if zero_area > 0 {
         warnings.push(format!("{zero_area} triangles have zero UV area and cannot be painted"));
     }
-    MeshReport {
+    Ok(MeshReport {
         triangles: mesh.triangle_count(),
         vertices: mesh.vertex_count(),
         uv_sets: mesh.uv_set_count(),
@@ -725,5 +725,5 @@ fn report(mesh: &Mesh, uvs_generated: bool, mut warnings: Vec<String>) -> MeshRe
         overlap_ratio,
         zero_area_uv_triangles: zero_area,
         warnings,
-    }
+    })
 }

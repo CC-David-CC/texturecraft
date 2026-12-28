@@ -10,7 +10,7 @@ use std::collections::{HashMap, VecDeque};
 
 use glam::{Vec2, Vec3};
 
-use crate::{GeomError, Mesh, Result};
+use crate::{GeomError, MAX_NUMBERED_TRIANGLES, Mesh, Result};
 
 /// Faces of a chart stay within this angle of the seed face normal (cos 60°).
 const CHART_COS: f32 = 0.5;
@@ -73,7 +73,7 @@ impl Chart {
 /// the borders at `resolution`. Vertices are split at chart borders; tangents are recomputed.
 /// Returns the number of charts.
 pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Result<usize> {
-    mesh.validate_indices()?;
+    validate_indices(mesh)?;
     if all_triangles_degenerate(mesh) {
         return Err(GeomError::Invalid("every triangle of the mesh is degenerate".into()));
     }
@@ -249,7 +249,7 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
     mesh.colors = colors;
     mesh.indices = indices;
     mesh.compute_tangents();
-    mesh.validate()?;
+    mesh.validate_with_limit(MAX_NUMBERED_TRIANGLES)?;
     Ok(charts.len())
 }
 
@@ -310,16 +310,14 @@ fn pack(sizes: &[Vec2], mut res: f32, pad: f32) -> Result<(f32, f32, Vec<Vec2>)>
     Ok((lo, res, place(lo, res).unwrap_or_default()))
 }
 
-impl Mesh {
-    /// Index-range checks only (attribute arrays may be incomplete before unwrapping).
-    fn validate_indices(&self) -> Result<()> {
-        let n = self.positions.len();
-        if !self.indices.len().is_multiple_of(3) || self.indices.iter().any(|i| *i as usize >= n) {
-            return Err(GeomError::Invalid("mesh indices are out of range".into()));
-        }
-
-        Ok(())
+/// Index-range checks only (attribute arrays may be incomplete before unwrapping).
+fn validate_indices(mesh: &Mesh) -> Result<()> {
+    let n = mesh.positions.len();
+    if !mesh.indices.len().is_multiple_of(3) || mesh.indices.iter().any(|i| *i as usize >= n) {
+        return Err(GeomError::Invalid("mesh indices are out of range".into()));
     }
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -333,7 +331,7 @@ mod tests {
         assert!(charts >= 1);
         m.validate().unwrap();
         assert!(m.uvs.iter().all(|uv| (0.0..=1.0).contains(&uv.x) && (0.0..=1.0).contains(&uv.y)));
-        let g = UvGBuffer::new(&m, 0, 512, 512);
+        let g = UvGBuffer::new(&m, 0, 512, 512).unwrap();
         let covered = g.covered_count() as f32;
         let coverage = covered / (512.0 * 512.0);
         assert!(coverage > min_coverage, "coverage {coverage} with {charts} charts");
@@ -347,17 +345,17 @@ mod tests {
 
     #[test]
     fn cube_unwraps_without_overlaps() {
-        check(primitives::cube(2.0), 0.3);
+        check(primitives::cube(2.0).unwrap(), 0.3);
     }
 
     #[test]
     fn torus_and_material_ball_unwrap() {
         check(primitives::torus(1.0, 0.3, 48, 24), 0.2);
-        let mut ball = primitives::material_ball();
+        let mut ball = primitives::material_ball().unwrap();
         ball.uvs.clear();
         auto_unwrap(&mut ball, 2.0, 1024).unwrap();
         for m in 0..ball.materials.len() {
-            let g = UvGBuffer::new(&ball, m, 512, 512);
+            let g = UvGBuffer::new(&ball, m, 512, 512).unwrap();
             assert!((g.overlaps as f32) < g.covered_count() as f32 * 0.005 + 1.0, "material {m}: {} overlaps", g.overlaps);
         }
     }

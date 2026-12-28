@@ -33,7 +33,7 @@ fn curvature_from_the_normal_map_sees_the_bump() {
 #[test]
 fn flat_faces_of_a_smooth_shaded_low_poly_stay_mid_grey() {
     let low = smooth_shaded_box();
-    let curvature = covered_values(&low, &transfer(&low, &primitives::cube(2.0), None, &normal_map_settings(256)).unwrap(), BakedMap::Curvature);
+    let curvature = covered_values(&low, &transfer(&low, &primitives::cube(2.0).unwrap(), None, &normal_map_settings(256)).unwrap(), BakedMap::Curvature);
     let faces: Vec<f32> = curvature.iter().filter(|(position, _)| coordinates_beyond(*position, 0.7) == 1).map(|(_, value)| *value).collect();
 
     assert!(!faces.is_empty());
@@ -44,8 +44,11 @@ fn flat_faces_of_a_smooth_shaded_low_poly_stay_mid_grey() {
 fn a_rounded_edge_is_one_convex_band() {
     let bevel = 0.1;
     let low = smooth_shaded_box();
-    let curvature =
-        covered_values(&low, &transfer(&low, &primitives::rounded_box(Vec3::ONE, bevel), None, &normal_map_settings(512)).unwrap(), BakedMap::Curvature);
+    let curvature = covered_values(
+        &low,
+        &transfer(&low, &primitives::rounded_box(Vec3::ONE, bevel).unwrap(), None, &normal_map_settings(512)).unwrap(),
+        BakedMap::Curvature,
+    );
     let across_one_edge = |from: f32, to: f32| {
         curvature
             .iter()
@@ -75,7 +78,7 @@ fn a_small_bump_has_no_ring_beyond_its_skirt() {
 
 #[test]
 fn island_borders_of_flat_faces_do_not_streak() {
-    let cube = primitives::cube(2.0);
+    let cube = primitives::cube(2.0).unwrap();
     let curvature = covered_values(&cube, &transfer(&cube, &cube, None, &normal_map_settings(128)).unwrap(), BakedMap::Curvature);
     let faces: Vec<f32> = curvature.iter().filter(|(position, _)| coordinates_beyond(*position, 0.97) == 1).map(|(_, value)| *value).collect();
 

@@ -9,7 +9,7 @@ use texturecraft_engine::{Session, execute};
 
 /// The material ball: texture sets "Ball" and "Base"
 fn session() -> Session {
-    Session::new_project("t", primitives::material_ball(), "builtin:material_ball", None, 128).unwrap()
+    Session::new_project("t", primitives::material_ball().unwrap(), "builtin:material_ball", None, 128).unwrap()
 }
 
 /// A folder of 4×4 gray PNGs named `files`, each with its own gray level
@@ -121,7 +121,7 @@ fn an_undecodable_file_imports_nothing() {
 
 /// The UV tile plane: one texture set "Plane" on tiles 1001 and 1002
 fn tiled_session() -> Session {
-    Session::new_project("t", primitives::udim_plane(), "builtin:udim_plane", None, 128).unwrap()
+    Session::new_project("t", primitives::udim_plane().unwrap(), "builtin:udim_plane", None, 128).unwrap()
 }
 
 #[test]
@@ -212,7 +212,7 @@ fn benchmark_baked_map_import() {
         let params = json!({"files": files});
         let mut milliseconds = Vec::new();
         for iteration in 0..6 {
-            let mesh = if tiled { primitives::udim_plane() } else { primitives::cube(2.0) };
+            let mesh = if tiled { primitives::udim_plane().unwrap() } else { primitives::cube(2.0).unwrap() };
             let mut session = Session::new_project("benchmark", mesh, "builtin:cube", None, 128).unwrap();
             session.doc.project.texture_sets[0].bake.common.resolution = BakeResolution::from_pixels(size).unwrap();
             let started = Instant::now();

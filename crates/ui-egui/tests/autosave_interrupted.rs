@@ -15,7 +15,7 @@ use texturecraft_engine::{Session, execute};
 use texturecraft_ui_egui::TextureCraftApp;
 
 fn project(name: &str) -> Session {
-    Session::new_project(name, primitives::cube(1.0), "builtin:cube", None, 128).unwrap()
+    Session::new_project(name, primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap()
 }
 
 /// An app that has looked for interrupted runs, as the desktop app does at startup

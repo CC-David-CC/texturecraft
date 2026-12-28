@@ -5,7 +5,7 @@ use serde_json::json;
 use texturecraft_engine::{EngineError, Session, Tool, check_enabled, command_specs, execute, find};
 
 fn open_project() -> Session {
-    Session::new_project("Open", texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap()
+    Session::new_project("Open", texturecraft_engine::geom::primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap()
 }
 
 #[test]

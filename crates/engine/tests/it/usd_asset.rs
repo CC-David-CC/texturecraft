@@ -32,7 +32,7 @@ fn temp(tag: &str) -> Scratch {
 }
 
 fn ball() -> Session {
-    Session::new_project("t", primitives::material_ball(), "builtin:material_ball", None, 128).unwrap()
+    Session::new_project("t", primitives::material_ball().unwrap(), "builtin:material_ball", None, 128).unwrap()
 }
 
 fn files(r: &Value) -> Vec<String> {
@@ -269,7 +269,7 @@ fn a_bad_usd_asset_value_is_an_error_before_anything_is_written() {
 
 #[test]
 fn the_tiles_of_a_uv_tiled_set_are_read_through_one_udim_name() {
-    let mut s = Session::new_project("t", primitives::udim_plane(), "builtin:udim_plane", None, 128).unwrap();
+    let mut s = Session::new_project("t", primitives::udim_plane().unwrap(), "builtin:udim_plane", None, 128).unwrap();
     let dir = temp("udim");
     export(&mut s, &dir, json!({"usdAsset": true}));
 
@@ -320,13 +320,13 @@ fn a_material_without_a_texture_set_has_no_textures() {
 
 /// Two two-tile planes, a material each: the first covers tiles 1001 and 1002, the second starts `shift_tiles` tiles to the right
 fn two_udim_sets(shift_tiles: f32) -> Session {
-    let mut mesh = primitives::udim_plane();
-    let mut second = primitives::udim_plane();
+    let mut mesh = primitives::udim_plane().unwrap();
+    let mut second = primitives::udim_plane().unwrap();
     second.materials[0] = "Other".into();
     for uv in &mut second.uvs {
         uv.x += shift_tiles;
     }
-    mesh.append(&second);
+    mesh.append(&second).unwrap();
     Session::new_project("t", mesh, "builtin:udim_plane", None, 128).unwrap()
 }
 

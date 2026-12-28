@@ -9,7 +9,7 @@ use texturecraft_engine::{Session, execute};
 
 /// Two texture sets (ball and base) at 256².
 fn session() -> Session {
-    let mut s = Session::new_project("t", primitives::material_ball(), "builtin:material_ball", None, 256).unwrap();
+    let mut s = Session::new_project("t", primitives::material_ball().unwrap(), "builtin:material_ball", None, 256).unwrap();
     s.viewport = Vec2::new(400.0, 400.0);
     s.update();
     s

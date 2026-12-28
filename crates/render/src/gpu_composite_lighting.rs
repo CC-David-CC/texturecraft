@@ -881,7 +881,7 @@ mod tests {
         };
         let (pixels, images) = (PixelStore::default(), ImageStore::default());
         for size in [2048u32, 4096] {
-            let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, size, size));
+            let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, size, size).unwrap());
             gpu.renderer.set_texture_sets(&gpu.device, &gpu.queue, &[((size, size), 0)], 1);
             for (name, filters) in &filters {
                 let effects: Vec<LitEffect> = filters.iter().map(|filter| (filter.clone(), 1.0, BlendMode::Normal, true)).collect();

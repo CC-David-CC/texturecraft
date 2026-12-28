@@ -19,7 +19,7 @@ const PROJECT_CONFIG_TITLE: &str = "Project Configuration";
 const PREFIX_FIELD: &str = "Prefix";
 
 fn app() -> Harness<'static, TextureCraftApp> {
-    let session = Session::new_project("Test", texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+    let session = Session::new_project("Test", texturecraft_engine::geom::primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap();
     let mut h = Harness::builder()
         .with_size(egui::vec2(1600.0, 960.0))
         .with_context_setup(texturecraft_ui_egui::framework::install_headless)
@@ -381,7 +381,7 @@ fn a_drop_can_queue_images_after_opening_a_project() {
     let rejected = png(&dir, "rejected.png");
     let accepted = png(&dir, "accepted.png");
     let project_path = dir.join("opened.tcraft");
-    let project = Session::new_project("Opened", texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+    let project = Session::new_project("Opened", texturecraft_engine::geom::primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap();
     std::fs::write(&project_path, project.to_project_bytes().unwrap()).unwrap();
     let mut h = app();
     h.state_mut().run("file.close", serde_json::json!({})).unwrap();
@@ -404,7 +404,7 @@ fn a_drop_of_two_projects_and_an_image_opens_both_in_order_and_queues_the_image_
     let mut paths = Vec::new();
     for name in ["First", "Second"] {
         let path = dir.join(format!("{name}.tcraft"));
-        let project = Session::new_project(name, texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+        let project = Session::new_project(name, texturecraft_engine::geom::primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap();
         std::fs::write(&path, project.to_project_bytes().unwrap()).unwrap();
         paths.push(path);
     }
@@ -426,14 +426,14 @@ fn a_drop_waiting_for_discard_confirmation_keeps_its_image_with_the_open_request
     let dir = TempDir::new("import-resources-drop-confirm");
     let image = png(&dir, "next.png");
     let path = dir.join("Next.tcraft");
-    let project = Session::new_project("Next", texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+    let project = Session::new_project("Next", texturecraft_engine::geom::primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap();
     std::fs::write(&path, project.to_project_bytes().unwrap()).unwrap();
     let mut h = app();
     h.state_mut().session.modified = true;
     let original = h.state().session.project_id;
 
     h.input_mut().dropped_files = [path, image].map(dropped_path::handle).into();
-    h.run_steps(3);
+    h.run_steps(5);
 
     assert_eq!(h.state().session.project_id, original);
     assert!(h.state().ui.windows.import_resources.is_none());
@@ -451,7 +451,7 @@ fn a_project_dropped_with_an_image_waits_for_the_running_bake_decision() {
     let dir = TempDir::new("drop-project-during-bake");
     let image = png(&dir, "after-bake.png");
     let path = dir.join("Next.tcraft");
-    let project = Session::new_project("Next", texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+    let project = Session::new_project("Next", texturecraft_engine::geom::primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap();
     std::fs::write(&path, project.to_project_bytes().unwrap()).unwrap();
     let mut h = app();
     h.state_mut().session.modified = false;
@@ -459,7 +459,7 @@ fn a_project_dropped_with_an_image_waits_for_the_running_bake_decision() {
     super::close_unsaved::start_a_long_bake(&mut h);
 
     h.input_mut().dropped_files = [path, image].map(dropped_path::handle).into();
-    h.run_steps(3);
+    h.run_steps(5);
 
     assert!(!h.state().loading(), "the dropped project must wait for the bake decision");
     assert_eq!(h.state().session.project_id, original);
@@ -467,12 +467,36 @@ fn a_project_dropped_with_an_image_waits_for_the_running_bake_decision() {
     assert!(h.get_by_label("Keep Baking").is_focused());
 
     h.get_by_label("Stop Bake and Open").click();
-    h.step();
+    h.run_steps(3);
     super::project_loading::settle(&mut h);
 
     assert_eq!(h.state().session.doc.project.name, "Next");
     assert!(h.state().bake.is_none());
     assert!(row(&h, "after-bake.png").is_some(), "the rest of the drop waits for the new project");
+}
+
+/// Files held over the window show what a drop does, wherever the pointer is, and the drop goes to the import list
+#[test]
+fn files_held_over_the_window_show_the_veil_until_they_drop() {
+    const VEIL: &str = "Drop files to open or import them";
+    let dir = TempDir::new("import-resources-hover");
+    let image = png(&dir, "held.png");
+    let mut h = app();
+    h.hover_at(egui::pos2(800.0, 480.0));
+    h.run_steps(1);
+    let before = h.query_all_by_label(VEIL).count();
+
+    for _ in 0..4 {
+        h.input_mut().hovered_files = vec![egui::HoveredFile { path: Some(image.clone()), ..Default::default() }];
+        h.step();
+    }
+    assert!(h.query_all_by_label(VEIL).count() > before, "the veil's card names the drop");
+
+    h.input_mut().hovered_files.clear();
+    h.input_mut().dropped_files = vec![dropped_path::handle(image)];
+    h.run_steps(3);
+    assert!(row(&h, "held.png").is_some(), "the drop lists the image");
+    assert_eq!(h.query_all_by_label(VEIL).count(), before, "the veil is gone");
 }
 
 #[test]
@@ -481,7 +505,7 @@ fn dropped_images_belong_to_the_project_open_at_their_position_in_the_drop() {
     let first = png(&dir, "previous.png");
     let second = png(&dir, "current.png");
     let replacement_path = dir.join("replacement.tcraft");
-    let replacement = Session::new_project("Replacement", texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+    let replacement = Session::new_project("Replacement", texturecraft_engine::geom::primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap();
     std::fs::write(&replacement_path, replacement.to_project_bytes().unwrap()).unwrap();
     let mut h = app();
     h.state_mut().session.modified = false;
@@ -580,7 +604,7 @@ fn choosing_a_usage_updates_the_selected_images() {
 fn the_engine_command_still_imports_a_path_with_an_optional_prefix() {
     let dir = TempDir::new("import-resources-command");
     let file = png(&dir, "tile.png");
-    let mut session = Session::new_project("Test", texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+    let mut session = Session::new_project("Test", texturecraft_engine::geom::primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap();
 
     let plain = texturecraft_engine::execute(&mut session, "resource.import", &serde_json::json!({"path": file.display().to_string()})).unwrap();
     let prefixed =

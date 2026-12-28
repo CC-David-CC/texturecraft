@@ -1,9 +1,10 @@
 use rayon::prelude::*;
 use texturecraft_core::NormalMapCurvatureSettings;
 use texturecraft_geom::glam::{Vec2, Vec3};
-use texturecraft_geom::{Mesh, NO_TRI, UvGBuffer};
+use texturecraft_geom::{Mesh, NO_TRI};
 
-use super::TexelGrid;
+use super::{TexelGrid, uv_gbuffer};
+use crate::BakeError;
 
 /// Output slope per unit of normal turn per texel at a 2048-texel tile and Details 0.5, set by eye on a hard-surface bake
 const SLOPE_AT_2K: f32 = 3.0;
@@ -16,9 +17,9 @@ pub(crate) fn curvature_from_normal(
     grid: &TexelGrid,
     settings: NormalMapCurvatureSettings,
     output: &mut [f32],
-) {
+) -> Result<(), BakeError> {
     let TexelGrid { covered, size, tile_size } = *grid;
-    let triangle_of_texel = triangle_of_each_texel(mesh, material, grid);
+    let triangle_of_texel = triangle_of_each_texel(mesh, material, grid)?;
     let surface_directions = surface_direction_of_each_triangle(mesh, size);
     let normal_at = |index: usize| {
         let encoded = world_normal.get(index * 3..index * 3 + 3).and_then(|components| <[f32; 3]>::try_from(components).ok()).unwrap_or([0.5, 0.5, 1.0]);
@@ -66,6 +67,7 @@ pub(crate) fn curvature_from_normal(
             *value = 0.5 + 0.5 * (2.0 * slope * curvature).tanh();
         }
     });
+    Ok(())
 }
 
 /// Unit surface directions of a texel step in x and in y on each triangle of the low poly
@@ -99,9 +101,9 @@ fn surface_direction_of_each_triangle(mesh: &Mesh, size: (usize, usize)) -> Vec<
 }
 
 /// Low-poly triangle under each covered texel; edge texels covered only by antialiasing borrow a neighbour's
-fn triangle_of_each_texel(mesh: &Mesh, material: usize, grid: &TexelGrid) -> Vec<u32> {
-    let centres = UvGBuffer::new(mesh, material, grid.size.0 as u32, grid.size.1 as u32).tri;
-    (0..centres.len())
+fn triangle_of_each_texel(mesh: &Mesh, material: usize, grid: &TexelGrid) -> Result<Vec<u32>, BakeError> {
+    let centres = uv_gbuffer(mesh, material, grid.size)?.tri;
+    let triangles = (0..centres.len())
         .into_par_iter()
         .map(|index| {
             let own = centres.get(index).copied().unwrap_or(NO_TRI);
@@ -116,5 +118,6 @@ fn triangle_of_each_texel(mesh: &Mesh, material: usize, grid: &TexelGrid) -> Vec
                 .find(|triangle| *triangle != NO_TRI)
                 .unwrap_or(NO_TRI)
         })
-        .collect()
+        .collect();
+    Ok(triangles)
 }

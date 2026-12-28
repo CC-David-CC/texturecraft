@@ -177,6 +177,9 @@ pub enum EngineError {
     BadParams { cmd: String, msg: String },
     #[error(transparent)]
     Core(#[from] texturecraft_core::CoreError),
+    /// A geometry operation failed.
+    #[error(transparent)]
+    Geom(#[from] texturecraft_geom::GeomError),
     #[error("bake failed: bake cancelled")]
     BakeCancelled,
     #[error("{0}")]

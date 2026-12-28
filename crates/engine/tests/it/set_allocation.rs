@@ -4,7 +4,7 @@ use texturecraft_engine::Session;
 
 #[test]
 fn a_set_size_that_cannot_be_allocated_fails_the_edit_and_keeps_the_old_set() {
-    let mut session = Session::new_project("Huge", texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+    let mut session = Session::new_project("Huge", texturecraft_engine::geom::primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap();
     let old_size = session.doc.project.texture_sets[0].size();
 
     // The UV buffers of this size need more bytes than any allocation can hold, so nothing is allocated

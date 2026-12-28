@@ -34,7 +34,7 @@ fn assert_cage_matches_the_ray_origins(request: &BakeRequest) {
 
 #[test]
 fn the_cage_corners_are_the_bake_ray_origins() {
-    let low = primitives::cube(1.0);
+    let low = primitives::cube(1.0).unwrap();
     let high_mesh = primitives::sphere(0.8, 16, 8);
     let (low_bvh, high_bvh) = (Bvh::new(&low), Bvh::new(&high_mesh));
     let high = HighPoly { file_ids: &[], mesh: &high_mesh, bvh: &high_bvh, base_color: &[] };
@@ -73,7 +73,7 @@ fn the_cage_corners_are_the_bake_ray_origins() {
 
 #[test]
 fn the_cage_follows_the_frontal_distance_and_a_cage_mesh() {
-    let low = primitives::cube(1.0);
+    let low = primitives::cube(1.0).unwrap();
     let low_bvh = Bvh::new(&low);
     let high = HighPoly { file_ids: &[], mesh: &low, bvh: &low_bvh, base_color: &[] };
     let mut bake_settings = settings(16, &[BakedMap::Normal]);
@@ -170,8 +170,8 @@ fn the_cage_lists_its_hard_edges_without_a_uv_seam() {
 
 #[test]
 fn shared_edges_select_the_requested_material() {
-    let mut mesh = primitives::cube(1.0);
-    mesh.append(&primitives::cube(1.0));
+    let mut mesh = primitives::cube(1.0).unwrap();
+    mesh.append(&primitives::cube(1.0).unwrap()).unwrap();
     let bvh = Bvh::new(&mesh);
     let bake_settings = settings(16, &[BakedMap::Normal]);
     let wire_edges = mesh.wire_edges();

@@ -514,7 +514,7 @@ mod tests {
 
     #[test]
     fn visible_only_skips_the_back_of_a_cube() {
-        let mut session = fill_session(primitives::cube(1.0));
+        let mut session = fill_session(primitives::cube(1.0).unwrap());
         session.camera.yaw = 0.6;
         session.camera.pitch = 0.4;
         let (low, high) = (Vec2::ZERO, session.viewport);
@@ -529,7 +529,7 @@ mod tests {
 
     #[test]
     fn visible_only_depth_copy_keeps_extra_uv_sets_on_the_source() {
-        let mut mesh = primitives::material_ball();
+        let mut mesh = primitives::material_ball().unwrap();
         mesh.extra_uvs.push(mesh.uvs.iter().map(|uv| *uv * 0.5).collect());
         let mut session = fill_session(mesh);
         assert!(matches!(session.shown_mesh(), std::borrow::Cow::Borrowed(_)));
@@ -544,7 +544,7 @@ mod tests {
 
     #[test]
     fn visible_only_sees_through_a_hidden_texture_set() {
-        let mut session = fill_session(primitives::material_ball());
+        let mut session = fill_session(primitives::material_ball().unwrap());
         let base = session.doc.project.texture_sets.iter().position(|set| set.name == "Base").unwrap();
         session.active_set = base;
         let (low, high) = (Vec2::ZERO, session.viewport);
@@ -614,7 +614,7 @@ mod tests {
 
     #[test]
     fn a_uv_box_over_the_second_uv_tile_fills_that_tile_only() {
-        let mut session = fill_session(primitives::udim_plane());
+        let mut session = fill_session(primitives::udim_plane().unwrap());
         assert_eq!(session.doc.project.texture_sets[0].uv_tiles, [1001, 1002]);
         session.tool.fill_hit_test = FillHitTest::ContainedCenter;
 
@@ -667,7 +667,7 @@ mod tests {
 
     #[test]
     fn a_zero_size_box_on_whole_pixels_selects_what_is_under_it() {
-        let mut session = fill_session(primitives::cube(1.0));
+        let mut session = fill_session(primitives::cube(1.0).unwrap());
         let center = (session.viewport * 0.5).floor();
 
         assert!(session.polygon_fill_box(center, center, session.viewport).unwrap() > 0);
@@ -675,7 +675,7 @@ mod tests {
 
     #[test]
     fn a_camera_move_mid_drag_keeps_one_drag() {
-        let mut session = fill_session(primitives::cube(1.0));
+        let mut session = fill_session(primitives::cube(1.0).unwrap());
         let viewport = session.viewport;
         let history = session.history_labels().len();
 

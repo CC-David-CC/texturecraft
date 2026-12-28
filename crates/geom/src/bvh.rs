@@ -555,7 +555,7 @@ mod tests {
 
     #[test]
     fn a_thickness_ray_exits_the_closed_ball_at_a_shared_triangle_edge() {
-        let mesh = primitives::material_ball();
+        let mesh = primitives::material_ball().unwrap();
         let bvh = Bvh::new(&mesh);
         let (lo, hi) = mesh.bounds();
 
@@ -643,7 +643,7 @@ mod tests {
 
     #[test]
     fn matches_brute_force() {
-        let m = primitives::material_ball();
+        let m = primitives::material_ball().unwrap();
         let bvh = Bvh::new(&m);
         for i in 0..200 {
             let a = i as f32 * 0.731;

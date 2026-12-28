@@ -149,7 +149,7 @@ fn a_soloed_layer_is_the_only_one_listed_and_picked() {
 
 #[test]
 fn a_folder_instance_is_listed_once_and_picks_its_own_row() {
-    let mut s = Session::new_project("t", primitives::material_ball(), "builtin:material_ball", None, 128).unwrap();
+    let mut s = Session::new_project("t", primitives::material_ball().unwrap(), "builtin:material_ball", None, 128).unwrap();
     s.viewport = Vec2::splat(400.0);
     let folder = id(execute(&mut s, "layer.add.group", &Value::Null).unwrap());
     id(execute(&mut s, "layer.add.fill", &json!({"color": [0.5, 0.1, 0.1]})).unwrap());
@@ -186,7 +186,7 @@ fn a_layer_pick_passes_through_hidden_texture_sets() {
         position.z += 2.5;
     }
 
-    mesh.append(&rear);
+    mesh.append(&rear).unwrap();
     let mut s = Session::new_project("t", mesh, "builtin:sphere", None, 128).unwrap();
     s.viewport = Vec2::splat(400.0);
     s.camera.yaw = 0.0;

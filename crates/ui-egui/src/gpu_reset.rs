@@ -208,7 +208,7 @@ mod tests {
     fn a_driver_reset_saves_the_changed_project_to_a_copy_and_asks_to_reopen_it() {
         let folder = tempfile::tempdir().unwrap();
         let own = folder.path().join("own.tcraft");
-        let mut app = app(Session::new_project("hero", primitives::cube(1.0), "builtin:cube", None, 128).unwrap());
+        let mut app = app(Session::new_project("hero", primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap());
         app.session.path = Some(own.display().to_string());
         app.session.modified = true;
         let autosave = folder.path().join("autosave");
@@ -235,7 +235,7 @@ mod tests {
     #[test]
     fn a_driver_reset_reopens_the_copy_even_when_its_record_fails() {
         let folder = tempfile::tempdir().unwrap();
-        let mut app = app(Session::new_project("latest", primitives::cube(1.0), "builtin:cube", None, 128).unwrap());
+        let mut app = app(Session::new_project("latest", primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap());
         let copy = app.autosave_path(folder.path()).unwrap();
         std::fs::create_dir(copy.with_extension("origin.json")).unwrap();
 
@@ -253,7 +253,7 @@ mod tests {
         let own = folder.path().join("own.tcraft");
         let path = own.to_str().unwrap();
         let open = texturecraft_engine::file_cmds::open_path;
-        let original = Session::new_project("Original", primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+        let original = Session::new_project("Original", primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap();
         original.save_task(path, false).run(None).unwrap();
         let mut app = app(open(path).unwrap());
         std::fs::remove_file(&own).unwrap();
@@ -275,10 +275,10 @@ mod tests {
         let path = folder.path().join("own.tcraft");
         let path_text = path.to_str().unwrap();
         let open = texturecraft_engine::file_cmds::open_path;
-        let original = Session::new_project("Original", primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+        let original = Session::new_project("Original", primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap();
         original.save_task(path_text, false).run(None).unwrap();
         let mut app = app(open(path_text).unwrap());
-        let replacement = Session::new_project("Replacement", primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+        let replacement = Session::new_project("Replacement", primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap();
         replacement.save_task(path_text, false).run(None).unwrap();
         assert!(!app.session.modified);
         let autosave = folder.path().join("autosave");
@@ -297,7 +297,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let previous = folder.path().join("own.tcraft");
         let path = previous.to_str().unwrap();
-        let original = Session::new_project("Original", primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+        let original = Session::new_project("Original", primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap();
         original.save_task(path, false).run(None).unwrap();
         let mut app = app(texturecraft_engine::file_cmds::open_path(path).unwrap());
         let blocked = folder.path().join("autosave");
@@ -317,7 +317,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let blocked = folder.path().join("blocked.tcraft");
         std::fs::create_dir(&blocked).unwrap();
-        let mut app = app(Session::new_project("hero", primitives::cube(1.0), "builtin:cube", None, 128).unwrap());
+        let mut app = app(Session::new_project("hero", primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap());
         let autosave = folder.path().join("autosave");
 
         assert!(app.start_save(blocked.to_str().unwrap(), true, false, false));
@@ -335,7 +335,7 @@ mod tests {
     fn a_driver_reset_finishes_a_save_as_before_reopening_the_recovery_copy() {
         let folder = tempfile::tempdir().unwrap();
         let (old, new) = (folder.path().join("old.tcraft"), folder.path().join("new.tcraft"));
-        let mut app = app(Session::new_project("hero", primitives::cube(1.0), "builtin:cube", None, 128).unwrap());
+        let mut app = app(Session::new_project("hero", primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap());
         app.session.path = Some(old.display().to_string());
         app.session.modified = false;
         assert!(app.start_save(&new.display().to_string(), true, false, false));
@@ -356,7 +356,7 @@ mod tests {
     fn a_driver_reset_waits_for_a_save_as_started_before_the_project_was_closed() {
         let folder = tempfile::tempdir().unwrap();
         let new = folder.path().join("new.tcraft");
-        let mut app = app(Session::new_project("hero", primitives::cube(1.0), "builtin:cube", None, 128).unwrap());
+        let mut app = app(Session::new_project("hero", primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap());
         app.session.modified = false;
         assert!(app.start_save(&new.display().to_string(), true, false, false));
         app.session.project_open = false;
@@ -377,7 +377,7 @@ mod tests {
         }
 
         let folder = tempfile::tempdir().unwrap();
-        let mut app = app(Session::new_project("hero", primitives::cube(1.0), "builtin:cube", None, 128).unwrap());
+        let mut app = app(Session::new_project("hero", primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap());
         let interface = serde_json::from_value(serde_json::json!({"name": "cooked", "graph": "", "parameters": [], "inputs": [], "presets": []})).unwrap();
         let layer = texturecraft_engine::core::LayerId(0);
         app.link_cooks.push(crate::LinkCook {
@@ -405,7 +405,7 @@ mod tests {
     #[test]
     fn a_device_the_app_destroys_is_no_reset() {
         let folder = tempfile::tempdir().unwrap();
-        let mut app = app(Session::new_project("hero", primitives::cube(1.0), "builtin:cube", None, 128).unwrap());
+        let mut app = app(Session::new_project("hero", primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap());
         app.session.modified = true;
 
         lose_device(&app, texturecraft_render::wgpu::DeviceLostReason::Destroyed);

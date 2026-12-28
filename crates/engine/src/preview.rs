@@ -184,7 +184,7 @@ fn render_filter_preview(
     }
 
     let mesh = Arc::new(texturecraft_geom::primitives::plane(2.0, 2));
-    let gbuf = Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, res, res));
+    let gbuf = Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, res, res).map_err(|error| error.to_string())?);
     let (pixels, baked, images) = (Default::default(), Default::default(), Default::default());
     let side = res as usize;
     let texels = (0..side * side).map(|index| ((index % side) as u32, (index / side) as u32));

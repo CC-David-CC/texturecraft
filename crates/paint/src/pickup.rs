@@ -828,7 +828,7 @@ mod tests {
     /// A 64² plane (fully covered) whose roughness is `f(x)`.
     fn setup(f: impl Fn(u32) -> f32) -> (Composite, Arc<UvGBuffer>) {
         let m = primitives::plane(2.0, 4);
-        let g = Arc::new(UvGBuffer::new(&m, 0, TILE, TILE));
+        let g = Arc::new(UvGBuffer::new(&m, 0, TILE, TILE).unwrap());
         let mut c = Composite::new(&[Channel::Roughness], TILE);
         if let Some(img) = c.channels.get_mut(&Channel::Roughness) {
             for y in 0..TILE {
@@ -858,7 +858,7 @@ mod tests {
 
         let size = 4 * TILE;
         let mesh = Arc::new(primitives::plane(2.0, 4));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, size, size));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, size, size).unwrap());
         let mut project = Project::new("test", "builtin:plane");
         project.texture_sets.push(TextureSet::new("Set", 0, size));
         let id = project.alloc_id();

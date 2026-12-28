@@ -4,10 +4,8 @@
 use serde_json::{Value, json};
 use texturecraft_engine::core::{Channel, EffectKind, LayerId};
 use texturecraft_engine::geom::glam::Vec2;
-use texturecraft_engine::geom::primitives;
+use texturecraft_engine::geom::{primitives, texel_at};
 use texturecraft_engine::{Session, StackTarget, execute};
-
-const RES: f32 = 256.0;
 
 fn session() -> Session {
     let mut s = Session::new_project("t", primitives::sphere(1.0, 48, 24), "builtin:sphere", None, 256).unwrap();
@@ -22,7 +20,8 @@ fn session() -> Session {
 fn color_at(s: &mut Session, x: f32, y: f32) -> [f32; 3] {
     s.update();
     let hit = s.pick(Vec2::new(x, y), s.viewport).unwrap();
-    s.caches[0].composite.value(Channel::BaseColor, (hit.uv.x * RES) as u32, (hit.uv.y * RES) as u32)
+    let (x, y) = texel_at(hit.uv, s.caches[0].size);
+    s.caches[0].composite.value(Channel::BaseColor, x, y)
 }
 
 fn brush(s: &mut Session, color: [f32; 3]) {

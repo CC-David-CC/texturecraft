@@ -35,7 +35,7 @@ fn matching_skips_a_closer_unrelated_high_mesh_and_backfaces() {
     let mut unrelated = quad();
     unrelated.submeshes[0].name = "Other_high".into();
     unrelated.positions.iter_mut().for_each(|position| position.y = 0.04);
-    high.append(&unrelated);
+    high.append(&unrelated).unwrap();
     let mut parameters = settings(16, &[BakedMap::Height]);
     parameters.cage.max_frontal = 0.1;
     parameters.cage.relative_to_bounding_box = false;
@@ -63,7 +63,7 @@ fn occlusion_honors_minimum_distance_units_attenuation_and_named_backfaces() {
     let mut ceiling = quad();
     ceiling.positions.iter_mut().for_each(|position| position.y = 0.1);
     ceiling.submeshes[0].name = "Roof_ignorebf".into();
-    mesh.append(&ceiling);
+    mesh.append(&ceiling).unwrap();
     let mut parameters = settings(16, &[BakedMap::AmbientOcclusion]);
     parameters.maps.ao.parameters.rays =
         RaySettings { rays: 1, spread: 0.0, min_distance: 0.0, max_distance: 1.0, relative_to_bounding_box: false, ..Default::default() };
@@ -90,7 +90,7 @@ fn occlusion_honors_minimum_distance_units_attenuation_and_named_backfaces() {
 
 #[test]
 fn bent_normal_settings_are_independent_of_ambient_occlusion() {
-    let mesh = primitives::material_ball();
+    let mesh = primitives::material_ball().unwrap();
     let mut parameters = settings(32, &[BakedMap::BentNormal, BakedMap::AmbientOcclusion]);
     let original = run(&mesh, &parameters).unwrap();
     parameters.maps.ao.parameters.ignore_backface = BackfaceMode::Always;
@@ -161,7 +161,7 @@ fn position_axis_and_material_bounds_change_only_the_requested_space() {
     let mut mesh = quad();
     let mut distant = quad();
     distant.positions.iter_mut().for_each(|position| position.x += 10.0);
-    mesh.append(&distant);
+    mesh.append(&distant).unwrap();
     let mut parameters = settings(16, &[BakedMap::Position]);
     parameters.maps.position.parameters.axis = PositionAxis::X;
 
@@ -176,7 +176,7 @@ fn position_axis_and_material_bounds_change_only_the_requested_space() {
 
 #[test]
 fn curvature_radius_and_manual_bounds_control_edge_response() {
-    let mesh = primitives::cube(2.0);
+    let mesh = primitives::cube(2.0).unwrap();
     let mut parameters = settings(64, &[BakedMap::Curvature]);
     let narrow = run(&mesh, &parameters).unwrap();
     parameters.maps.curvature.parameters.mesh.sampling_radius *= 4.0;
@@ -191,7 +191,7 @@ fn curvature_radius_and_manual_bounds_control_edge_response() {
 
 #[test]
 fn thickness_can_preserve_distance_or_normalize_each_tile() {
-    let mesh = primitives::rounded_box(Vec3::new(1.0, 0.05, 1.0), 0.0);
+    let mesh = primitives::rounded_box(Vec3::new(1.0, 0.05, 1.0), 0.0).unwrap();
     let mut parameters = settings(32, &[BakedMap::Thickness]);
     parameters.maps.thickness.parameters.normalization = ThicknessNormalization::None;
     parameters.maps.thickness.parameters.rays.relative_to_bounding_box = false;

@@ -9,8 +9,5 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+craft = { workspace = true, features = ["mesh-ops"] }
 glam = { workspace = true }
-rayon = { workspace = true }
-serde = { workspace = true }
-thiserror = { workspace = true }
-mikktspace = { workspace = true }

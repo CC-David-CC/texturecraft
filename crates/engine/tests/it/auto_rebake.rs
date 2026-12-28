@@ -84,7 +84,7 @@ fn a_new_output_size_rebakes_every_checked_map_so_none_is_lost() {
 
 #[test]
 fn an_unchanged_uv_atlas_size_rebakes_only_the_auto_rebake_map() {
-    let mut session = Session::new_project("t", primitives::udim_plane(), "builtin:udim_plane", None, 128).unwrap();
+    let mut session = Session::new_project("t", primitives::udim_plane().unwrap(), "builtin:udim_plane", None, 128).unwrap();
     execute(&mut session, "bake.run", &json!({ "resolution": 64, "maps": ["position", "id"], "dilation": 0 })).unwrap();
     let id_before = session.baked(0).unwrap().maps[&BakedMap::Id].clone();
     execute(&mut session, "bake.autoRebake", &json!({ "map": "position" })).unwrap();

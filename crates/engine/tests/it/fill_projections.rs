@@ -109,7 +109,7 @@ fn a_negative_projector_scale_keeps_its_mirror() {
 /// Fill (Match per UV Tile) shows the same pattern on both UDIM tiles, where UV runs on across them
 #[test]
 fn match_per_uv_tile_repeats_the_source_once_per_tile() {
-    let mut s = Session::new_project("t", primitives::udim_plane(), "builtin:udim_plane", None, 128).unwrap();
+    let mut s = Session::new_project("t", primitives::udim_plane().unwrap(), "builtin:udim_plane", None, 128).unwrap();
     let layer = LayerId(execute(&mut s, "layer.add.fill", &Value::Null).unwrap()["layer"].as_u64().unwrap());
     execute(
         &mut s,

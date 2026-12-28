@@ -189,7 +189,8 @@ impl Headless {
 
     /// The session a fresh server starts with: the material ball at 1024.
     pub fn default_session() -> Result<Session, AutomationError> {
-        Ok(Session::new_project("Untitled", primitives::material_ball(), "builtin:material_ball", None, 1024)?)
+        let mesh = primitives::material_ball().map_err(texturecraft_engine::EngineError::from)?;
+        Ok(Session::new_project("Untitled", mesh, "builtin:material_ball", None, 1024)?)
     }
 
     fn trusted(&self) -> bool {

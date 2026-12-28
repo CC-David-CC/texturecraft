@@ -15,7 +15,7 @@ const LAYER: &str = "Masked layer";
 /// A project with a layer named [`LAYER`], whose mask is 0.5 where the mesh covers the texture
 /// when `mask` is set, and a harness showing it.
 fn harness(mask: bool) -> Harness<'static, TextureCraftApp> {
-    let mut session = Session::new_project("t", primitives::material_ball(), "builtin:material_ball", None, RESOLUTION).unwrap();
+    let mut session = Session::new_project("t", primitives::material_ball().unwrap(), "builtin:material_ball", None, RESOLUTION).unwrap();
     execute(&mut session, "layer.add.fill", &json!({"name": LAYER})).unwrap();
     if mask {
         execute(&mut session, "mask.add.black", &Value::Null).unwrap();

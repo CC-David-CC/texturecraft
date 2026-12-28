@@ -162,7 +162,7 @@ fn a_udim_image_gives_each_uv_tile_its_own_file() {
 </materialx>"#;
     let mtlx = dir.join("m.mtlx");
     std::fs::write(&mtlx, doc).unwrap();
-    let mut s = Session::new_project("t", primitives::udim_plane(), "builtin:udim_plane", None, 128).unwrap();
+    let mut s = Session::new_project("t", primitives::udim_plane().unwrap(), "builtin:udim_plane", None, 128).unwrap();
 
     let r = execute(&mut s, "file.importMaterialX", &json!({ "path": mtlx.display().to_string() })).unwrap();
     s.update();
@@ -207,7 +207,7 @@ fn a_uv_tile_without_its_udim_file_keeps_the_layers_below() {
 </materialx>"#;
     let mtlx = dir.join("m.mtlx");
     std::fs::write(&mtlx, doc).unwrap();
-    let mut s = Session::new_project("t", primitives::udim_plane(), "builtin:udim_plane", None, 128).unwrap();
+    let mut s = Session::new_project("t", primitives::udim_plane().unwrap(), "builtin:udim_plane", None, 128).unwrap();
     execute(&mut s, "layer.add.fill", &json!({ "color": [1.0, 0.0, 0.0] })).unwrap();
 
     execute(&mut s, "file.importMaterialX", &json!({ "path": mtlx.display().to_string() })).unwrap();
