@@ -2729,13 +2729,13 @@ mod procedural_tests {
 
     /// The ball with the second material's padding across UV seams, and a padding texel that
     /// continues from far across a seam
-    fn ball_padded_across_seams() -> Option<(Arc<texturecraft_geom::Mesh>, texturecraft_compose::PaddingMaps, u32)> {
+    fn ball_padded_across_seams() -> Result<(Arc<texturecraft_geom::Mesh>, texturecraft_compose::PaddingMaps, u32), String> {
         use texturecraft_compose::{PaddingMaps, SeamPaddingInput};
         use texturecraft_core::UvPaddingMode;
         use texturecraft_geom::UvSeam;
 
-        let mesh = Arc::new(primitives::material_ball().unwrap());
-        let gbuf = UvGBuffer::new(&mesh, SEAM_MATERIAL, SEAM_SIZE, SEAM_SIZE).unwrap();
+        let mesh = Arc::new(primitives::material_ball().map_err(|error| error.to_string())?);
+        let gbuf = UvGBuffer::new(&mesh, SEAM_MATERIAL, SEAM_SIZE, SEAM_SIZE).map_err(|error| error.to_string())?;
         let seams = UvSeam::of_material(&mesh, SEAM_MATERIAL);
         let input = SeamPaddingInput::with_material_seams(&mesh, SEAM_MATERIAL, &gbuf.tri, &seams);
         let covered = gbuf.coverage_mask();
@@ -2749,8 +2749,8 @@ mod procedural_tests {
                 && y % 4 == 0
                 && flat.source(false, x, y).is_some_and(|(flat_x, flat_y)| flat_x.abs_diff(source % SEAM_SIZE) + flat_y.abs_diff(source / SEAM_SIZE) > TILE)
         });
-        let &(texel, _) = far_across?;
-        Some((mesh, across, texel))
+        let &(texel, _) = far_across.ok_or("no padding texel continues from far across a seam")?;
+        Ok((mesh, across, texel))
     }
 
     /// The ball's second material painted with values that change at every texel, so the two sides of a seam differ

@@ -40,7 +40,7 @@ fn projected_programs(size: u32, color: [f32; 3]) -> Result<[CompositeProgram; 2
         image.set(x, 0, &[16_384, u16::MAX]);
     }
     let mesh = Arc::new(primitives::plane(1.0, 1));
-    let grid = Arc::new(UvGBuffer::new(&mesh, 0, size, size).unwrap());
+    let grid = Arc::new(UvGBuffer::new(&mesh, 0, size, size).map_err(|error| error.to_string())?);
     let mut programs = [
         CompositeProgram::try_compile_region(&project, &pixels, 0, None)?,
         CompositeProgram::try_compile_mask_preview(&project, &pixels, 0, owner, None, None)?,
