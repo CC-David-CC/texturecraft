@@ -3,6 +3,7 @@
 use serde_json::{Value, json};
 use texturecraft_core::project::{ENVIRONMENTS, MAX_INDEX_OF_REFRACTION, MIN_INDEX_OF_REFRACTION};
 use texturecraft_core::{BakedMap, Channel, EnvAlignment, ShadowMode, ToneMapping};
+use texturecraft_geom::{OrbitCamera, glam::Vec3};
 
 use crate::commands::{CommandSpec, always, bad, boolp, can_redo, can_undo, color_param, f32p, strp, u64p, vec3};
 use crate::frame_target::FrameTarget;
@@ -142,7 +143,14 @@ fn frame_target(s: &mut Session, target: FrameTarget) -> Result<Value> {
         FrameTarget::All => None,
     };
     let (lo, hi) = selection.unwrap_or_else(|| s.mesh.bounds());
-    s.camera.frame(lo, hi);
+    let camera = s.camera;
+    frame_camera(s, camera, (lo, hi))
+}
+
+/// Frame a bounding box with `camera` and make it the session's camera; the session keeps its camera when no finite view frames the box
+pub(crate) fn frame_camera(s: &mut Session, mut camera: OrbitCamera, (lo, hi): (Vec3, Vec3)) -> Result<Value> {
+    camera.frame_with_aspect(lo, hi, 1.0)?;
+    s.camera = camera;
     s.revision = s.revision.wrapping_add(1);
     Ok(camera_json(s))
 }
@@ -251,37 +259,64 @@ fn camera_set(session: &mut Session, params: &Value) -> Result<Value> {
         return Err(bad("camera.set", "`target` must be an array of three finite numbers"));
     }
 
-    let camera = &mut session.camera;
-    match strp(params, "rotation") {
-        Some("free") => camera.set_free(true),
-        Some("constrained") => camera.set_free(false),
-        Some(other) => return Err(bad("camera.set", format!("unknown rotation `{other}`: constrained or free"))),
-        None => {}
-    }
+    let number = |key| {
+        let parsed = f32p(params, key);
+        if parsed.is_none() && params.get(key).is_some_and(|value| !value.is_null()) {
+            return Err(bad("camera.set", format!("`{key}` must be a finite number")));
+        }
 
-    let yaw_degrees = f32p(params, "yaw");
-    let pitch_degrees = f32p(params, "pitch");
-    if yaw_degrees.is_some() || pitch_degrees.is_some() {
-        // Setting either angle levels a free camera
-        let yaw = yaw_degrees.map_or(camera.yaw, f32::to_radians);
-        let pitch = pitch_degrees.map_or(camera.pitch, |degrees| degrees.clamp(-MAX_PITCH_DEGREES, MAX_PITCH_DEGREES).to_radians());
-        camera.set_angles(yaw, pitch);
-    }
-    if let Some(distance) = f32p(params, "distance") {
-        camera.distance = distance.clamp(camera.scene_radius * MIN_DISTANCE_RADII, camera.scene_radius * MAX_DISTANCE_RADII);
-    }
-    if let Some(fov_degrees) = f32p(params, "fov") {
-        camera.fov = fov_degrees.clamp(MIN_FOV_DEGREES, MAX_FOV_DEGREES);
-    }
+        Ok(parsed)
+    };
+    let yaw_degrees = number("yaw")?;
+    let pitch_degrees = number("pitch")?;
+    let mut camera = session.camera;
     if let Some(target) = target {
         camera.target = target;
     }
+    if let Some(distance) = number("distance")? {
+        let radius = camera.scene_radius;
+        camera.distance = distance.clamp(radius * MIN_DISTANCE_RADII, radius * MAX_DISTANCE_RADII);
+    }
+    if let Some(fov_degrees) = number("fov")? {
+        camera.fov = fov_degrees.clamp(MIN_FOV_DEGREES, MAX_FOV_DEGREES);
+    }
     if let Some(ortho) = boolp(params, "ortho") {
         camera.ortho = ortho;
+    } else if params.get("ortho").is_some_and(|value| !value.is_null()) {
+        return Err(bad("camera.set", "`ortho` must be a boolean"));
     }
 
+    let free = match strp(params, "rotation") {
+        Some("free") => true,
+        Some("constrained") => false,
+        _ if params.get("rotation").is_none_or(Value::is_null) => camera.free,
+        _ => return Err(bad("camera.set", "`rotation` must be constrained or free")),
+    };
+    camera.set_free(free);
+    if yaw_degrees.is_some() || pitch_degrees.is_some() {
+        // Explicit angles level the camera and can make a rejected mode switch valid
+        camera.free = free;
+        let yaw = yaw_degrees.map_or(camera.yaw, f32::to_radians);
+        let pitch_limit = MAX_PITCH_DEGREES.to_radians();
+        let pitch = pitch_degrees.map_or(camera.pitch, f32::to_radians).clamp(-pitch_limit, pitch_limit);
+        camera.set_angles(yaw, pitch);
+        if camera.yaw != yaw || camera.pitch != pitch || camera.orient != OrbitCamera::orientation_from_angles(yaw, pitch) {
+            return Err(bad("camera.set", "the requested camera does not produce a finite view"));
+        }
+    }
+
+    if camera.free != free || !finite_camera_view(&camera) {
+        return Err(bad("camera.set", "the requested camera does not produce a finite view"));
+    }
+
+    session.camera = camera;
     session.revision = session.revision.wrapping_add(1);
     Ok(camera_json(session))
+}
+
+/// Whether the camera's eye and target differ and its view-projection is finite
+pub(crate) fn finite_camera_view(camera: &OrbitCamera) -> bool {
+    camera.eye() != camera.target && camera.view_proj(1.0).is_finite()
 }
 
 fn orbit(s: &mut Session, p: &Value) -> Result<Value> {
@@ -527,6 +562,24 @@ mod tests {
             assert_eq!(session.camera, before);
             assert_eq!(session.revision, revision);
         }
+    }
+
+    #[test]
+    fn camera_set_rejects_a_collapsed_view_and_can_replace_its_target_and_yaw() {
+        let mut session = sphere_session();
+        let before = session.camera;
+        let far_target = [1e10, 1e10, 1e10];
+        assert!(execute(&mut session, "camera.set", &json!({"target": far_target})).is_err());
+        assert_eq!(session.camera, before);
+
+        // A collapsed starting view can come from an older session
+        session.camera.target = Vec3::from_array(far_target);
+        let target = [0.25, 0.5, 0.75];
+        execute(&mut session, "camera.set", &json!({"target": target, "yaw": 30.0})).unwrap();
+
+        assert_eq!(session.camera.target.to_array(), target);
+        assert!((session.camera.yaw.to_degrees() - 30.0).abs() < 1e-4);
+        assert!(finite_camera_view(&session.camera));
     }
 
     #[test]

@@ -216,6 +216,8 @@ fn square(image: ThumbImage, side: u32) -> ThumbImage {
 #[derive(Default)]
 pub struct GbufCache {
     map: HashMap<(u64, usize), Arc<UvGBuffer>>,
+    #[cfg(test)]
+    fail_next_build: bool,
 }
 
 impl GbufCache {
@@ -225,10 +227,16 @@ impl GbufCache {
             return Some(built.clone());
         }
 
-        let gbuf = Arc::new(UvGBuffer::with_limits(mesh, material, THUMB_TEXELS, THUMB_TEXELS, GBufferLimits::UNLIMITED).ok()?);
         if self.map.len() > 16 {
             self.map.clear();
         }
+
+        #[cfg(test)]
+        if std::mem::take(&mut self.fail_next_build) {
+            return None;
+        }
+
+        let gbuf = Arc::new(UvGBuffer::with_limits(mesh, material, THUMB_TEXELS, THUMB_TEXELS, GBufferLimits::UNLIMITED).ok()?);
         self.map.insert((mesh_id, material), gbuf.clone());
         Some(gbuf)
     }
@@ -417,6 +425,46 @@ mod tests {
 
     fn generation(snapshots: &ThumbSnapshots) -> Option<u64> {
         snapshots.current().map(|(_, generation)| generation)
+    }
+
+    #[test]
+    fn a_failed_gbuffer_build_clears_a_full_cache_and_retries_after_debounce() {
+        let session = test_session().unwrap();
+        let mut snapshots = ThumbSnapshots::default();
+        let latest = snapshots.latest();
+        let cached = Arc::clone(&session.caches[0].gbuf);
+        for material in 1..=17 {
+            snapshots.gbufs.map.insert((session.mesh_id, material), Arc::clone(&cached));
+        }
+        snapshots.gbufs.fail_next_build = true;
+
+        snapshots.refresh(&session, 0.0, None);
+        assert!(snapshots.gbufs.map.is_empty());
+        assert!(snapshots.out_of_memory);
+        assert!(latest.get().is_none());
+
+        snapshots.refresh(&session, DEBOUNCE / 2.0, None);
+        assert!(snapshots.current().is_none());
+        assert!(latest.get().is_none());
+
+        snapshots.refresh(&session, 2.0 * DEBOUNCE, None);
+        let (current, _) = snapshots.current().unwrap();
+        assert!(Arc::ptr_eq(current, &latest.get().unwrap()));
+        assert!(!snapshots.out_of_memory);
+    }
+
+    #[test]
+    fn a_missing_texture_set_does_not_count_as_out_of_memory() {
+        let mut session = test_session().unwrap();
+        session.doc.project.texture_sets.clear();
+        let mut snapshots = ThumbSnapshots::default();
+        snapshots.gbufs.fail_next_build = true;
+
+        snapshots.refresh(&session, 0.0, None);
+
+        assert!(snapshots.latest().get().is_none());
+        assert!(!snapshots.out_of_memory);
+        assert!(snapshots.gbufs.fail_next_build);
     }
 
     #[test]

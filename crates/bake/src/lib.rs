@@ -272,7 +272,7 @@ fn bake_prepared(
     let mut strip_mesh = Mesh { indices: request.mesh.indices.clone(), submeshes: request.mesh.submeshes.clone(), ..Mesh::default() };
     let mut strip_start = 0;
     while strip_start < height {
-        // Dividing by a power of two does not round, so every strip height sees a UV edge at the same place
+        // Dividing by a power of two does not round, so a UV edge on a row of texel centers stays on it
         let rows = 1 << rows_per_strip.min(height - strip_start).ilog2();
         let (sample_start_y, strip_sample_height) = (strip_start * samples_per_axis, rows * samples_per_axis);
         strip_mesh.uvs.clear();

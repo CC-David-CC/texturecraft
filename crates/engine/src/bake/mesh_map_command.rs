@@ -1448,6 +1448,23 @@ mod bake_task_tests {
     use texturecraft_core::BakedMap;
 
     #[test]
+    fn a_mixed_resolution_bake_falls_back_to_the_working_mesh_for_a_missing_material() {
+        let mesh = texturecraft_geom::primitives::plane(1.0, 1);
+        let missing = mesh.materials.len().max(1);
+        let mut session = crate::Session::new_project("Bake tiles", mesh, "builtin:plane", None, 128).unwrap();
+        let set = &mut session.doc.project.texture_sets[0];
+        set.uv_tiles = vec![1001, 1002];
+        set.tile_resolutions.insert(1002, 64);
+
+        let mapped = session.bake_task_only(0, BakedMap::Normal).unwrap();
+        assert!(!Arc::ptr_eq(&mapped.mesh, &session.mesh));
+
+        session.doc.project.texture_sets[0].material = missing;
+        let task = session.bake_task_only(0, BakedMap::Normal).unwrap();
+        assert!(Arc::ptr_eq(&task.mesh, &session.mesh));
+    }
+
+    #[test]
     fn a_map_baked_alone_while_unchecked_still_reads_the_low_polys_colours() {
         let mut session = crate::sample_session(128, 64).unwrap();
         session.doc.project.texture_sets[0].bake.maps.select([BakedMap::Normal]);

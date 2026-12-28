@@ -9,7 +9,7 @@ use texturecraft_compose::tile_length::MeshSize;
 use texturecraft_compose::{BakedMaps, BelowCache, Composite, PaintTarget, PixelStore, SeamPaddingInput, StackKey, StrokePreview, covered_tiles};
 use texturecraft_core::{Channel, ChannelFormat, Layer, LayerId, LayerKind, Project, TextureSet, TileGrid, UvPaddingMode};
 use texturecraft_geom::glam::{Vec2, Vec3};
-use texturecraft_geom::{Bvh, GBufferLimits, MAX_NUMBERED_TRIANGLES, Mesh, OrbitCamera, UvGBuffer, UvMapOptions};
+use texturecraft_geom::{Bvh, GeomError, MAX_NUMBERED_TRIANGLES, Mesh, OrbitCamera, UvGBuffer, UvMapOptions, build_uv_gbuffer};
 use texturecraft_paint::{BrushSettings, EyeDepth, Stroke, StrokeCanvas};
 use texturecraft_texel::TILE;
 
@@ -80,7 +80,7 @@ pub struct SetCache {
 }
 
 impl SetCache {
-    /// Fails with a plain message when the set's UV buffers do not fit in memory
+    /// Builds the set's UV buffers, reporting invalid dimensions or insufficient memory.
     pub(crate) fn new(mesh: &Arc<Mesh>, ts: &TextureSet) -> Result<SetCache> {
         #[cfg(test)]
         if failing_caches::fails_now() {
@@ -88,9 +88,10 @@ impl SetCache {
         }
 
         let (w, h) = ts.size();
-        // Without size limits, the only error is a buffer that memory cannot hold
-        let gbuf = UvGBuffer::with_limits(mesh, ts.material, w, h, GBufferLimits::UNLIMITED)
-            .map_err(|_| EngineError::Other(format!("Not enough memory for a {w} x {h} texture set")))?;
+        let gbuf = build_uv_gbuffer(mesh, ts.material, w, h).map_err(|error| match error {
+            GeomError::OutOfMemory(_) => EngineError::Other(format!("Not enough memory for a {w} x {h} texture set")),
+            other => other.into(),
+        })?;
         let gbuf = Arc::new(gbuf);
         let covered = covered_tiles(&gbuf);
         let dilation = DisplayPadding::new(mesh, ts, &gbuf, !covered.is_empty(), ts.block_size());
@@ -732,8 +733,10 @@ impl Session {
         let mesh = tiled_mesh(&source, &doc.project)?;
 
         let bvh = Bvh::new(&mesh);
-        let mut camera = OrbitCamera { yaw: 0.6, pitch: 0.25, ..OrbitCamera::default() };
+        let mut camera = OrbitCamera::default();
+        camera.set_angles(0.6, 0.25);
         let (bounds_min, bounds_max) = mesh.bounds();
+        // Bounds that no finite view can frame keep the default view, so the project still opens
         camera.frame(bounds_min, bounds_max);
         let caches = doc.project.texture_sets.iter().map(|texture_set| SetCache::new(&mesh, texture_set)).collect::<Result<_>>()?;
         let selected = doc.project.texture_sets.iter().enumerate().filter_map(|(index, texture_set)| texture_set.stack.last().map(|id| (index, *id))).collect();

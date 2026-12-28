@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use rayon::prelude::*;
 
-use texturecraft_geom::glam::{Vec2, Vec3};
+use texturecraft_geom::glam::{DVec2, Vec2, Vec3};
 use texturecraft_geom::{Bvh, Mesh, NO_TRI, Surface, UvGBuffer, surface_at};
 use texturecraft_texel::{TILE, TileImage, from_u16, to_u16};
 
@@ -356,9 +356,14 @@ mod nearest;
 use nearest::Nearest;
 
 /// A texel-space triangle with less double area than this (texels squared) has no usable barycentrics.
-const MIN_UV_TRIANGLE_AREA: f32 = 1e-12;
-/// How far outside an edge a texel center may sit and still count as on it, as a share of the double area.
-const UV_EDGE_SLACK: f32 = 1e-6;
+const MIN_UV_TRIANGLE_AREA: f64 = 1e-12;
+/// Barycentric tolerance for identifying an indexed edge shared with the owner.
+const SHARED_EDGE_WEIGHT_SLACK: f32 = 1e-6;
+
+/// The G-buffer's edge slack in texels, with room for rounding at the atlas size.
+fn uv_edge_slack(max_side: u32) -> f64 {
+    1e-6 + 8.0 * f64::EPSILON * f64::from(max_side)
+}
 
 fn scan_triangle<T>(
     context: &RasterCtx,
@@ -391,8 +396,9 @@ fn scan_triangle<T>(
 
     // Layouts without UV overlaps only scan texels owned by this triangle
     let shared_uvs = context.gbuf.shared_surfaces;
-    let texel_size = Vec2::new(width as f32, height as f32);
-    let uv_texels = [*uv_a * texel_size, *uv_b * texel_size, *uv_c * texel_size];
+    let texel_size = DVec2::new(f64::from(width), f64::from(height));
+    let uv_texels = [*uv_a, *uv_b, *uv_c].map(|uv| uv.as_dvec2() * texel_size);
+    let edge_slack = uv_edge_slack(width.max(height));
 
     let mut texels = Vec::new();
     let mut center = Nearest::new();
@@ -407,7 +413,7 @@ fn scan_triangle<T>(
 
                 bary
             } else if owner != NO_TRI && shared_uvs {
-                let Some(bary) = uv_bary(uv_texels, [x as f32 + 0.5, y as f32 + 0.5]) else { continue };
+                let Some(bary) = uv_bary(uv_texels, (x, y), edge_slack) else { continue };
 
                 // An indexed edge belongs to one continuous surface
                 if shares_texel_edge(context.mesh, owner, [first, second, third], bary) {
@@ -472,37 +478,62 @@ fn shares_texel_edge(mesh: &Mesh, owner: u32, vertices: [usize; 3], [second_weig
 
     let weights = [1.0 - second_weight - third_weight, second_weight, third_weight];
     let mut unshared_weights = vertices.into_iter().zip(weights).filter_map(|(vertex, weight)| (!owner_vertices.contains(&vertex)).then_some(weight));
-    matches!((unshared_weights.next(), unshared_weights.next()), (Some(weight), None) if weight.abs() <= UV_EDGE_SLACK)
+    matches!((unshared_weights.next(), unshared_weights.next()), (Some(weight), None) if weight.abs() <= SHARED_EDGE_WEIGHT_SLACK)
 }
 
-/// Barycentric weights (of vertices 1 and 2) of texel point `p` in the texel-space triangle
-/// `uv`, edges included as in the G-buffer; None outside or for a degenerate triangle.
-fn uv_bary([first, second, third]: [Vec2; 3], center: [f32; 2]) -> Option<[f32; 2]> {
-    let edge = |start: Vec2, end: Vec2, point: Vec2| (end.x - start.x) * (point.y - start.y) - (end.y - start.y) * (point.x - start.x);
-    let signed_double_area = edge(first, second, third);
-    let double_area = signed_double_area.abs();
-    if double_area < MIN_UV_TRIANGLE_AREA {
+/// Barycentric weights of vertices 1 and 2, with the G-buffer's texel-space coverage rule.
+fn uv_bary([first, second, third]: [DVec2; 3], (x, y): (u32, u32), max_slack: f64) -> Option<[f32; 2]> {
+    let area = (second - first).perp_dot(third - first);
+    if !area.is_finite() || area.abs() < MIN_UV_TRIANGLE_AREA {
         return None;
     }
 
-    let center = Vec2::from(center);
-    let sign = signed_double_area.signum();
-    let first_weight = edge(second, third, center) * sign;
-    let second_weight = edge(third, first, center) * sign;
-    let third_weight = edge(first, second, center) * sign;
-    let outside_limit = -UV_EDGE_SLACK * double_area;
-    if first_weight < outside_limit || second_weight < outside_limit || third_weight < outside_limit {
+    let center = DVec2::new(f64::from(x) + 0.5, f64::from(y) + 0.5);
+    let edges = [(second, third), (third, first), (first, second)];
+    let weights = edges.map(|(start, end)| (end - start).perp_dot(center - start) * area.signum());
+    if weights.iter().all(|&weight| weight >= 0.0) {
+        return Some([(weights[1] / area.abs()) as f32, (weights[2] / area.abs()) as f32]);
+    }
+
+    let lengths = edges.map(|(start, end)| (end - start).length());
+    let longest_edge = lengths.into_iter().fold(0.0, f64::max);
+    // Limit the slack to a thousandth of the smallest height of a thin triangle
+    let slack = max_slack.min(1e-3 * (area.abs() / longest_edge));
+    if weights.into_iter().zip(lengths).any(|(weight, length)| weight < -slack * length) {
         return None;
     }
 
-    let inverse_area = double_area.recip();
-    Some([second_weight * inverse_area, third_weight * inverse_area])
+    // Slack follows the edge segments and stops at their ends
+    let mut nearest = None;
+    let mut nearest_distance = slack;
+    for (index, (start, end)) in edges.into_iter().enumerate() {
+        let edge = end - start;
+        let length = lengths[index];
+        let along = (center - start).dot(edge);
+        let (fraction, distance) = if along <= 0.0 {
+            (0.0, (center - start).length())
+        } else if (center - end).dot(edge) >= 0.0 {
+            (1.0, (center - end).length())
+        } else {
+            (along / (length * length), weights[index].abs() / length)
+        };
+        if distance <= nearest_distance {
+            let mut bary = [0.0; 3];
+            bary[(index + 1) % 3] = (1.0 - fraction) as f32;
+            bary[(index + 2) % 3] = fraction as f32;
+            nearest = Some([bary[1], bary[2]]);
+            nearest_distance = distance;
+        }
+    }
+
+    nearest
 }
 
 fn uv_texel_bounds([a, b, c]: [Vec2; 3], (width, height): (u32, u32)) -> (u32, u32, u32, u32) {
-    let size = Vec2::new(width as f32, height as f32);
-    let low = (a.min(b).min(c) * size).floor().max(Vec2::ZERO).as_uvec2();
-    let high = (a.max(b).max(c) * size).ceil().max(Vec2::ZERO).min(size).as_uvec2();
+    let size = DVec2::new(f64::from(width), f64::from(height));
+    let reach = 2.0 * uv_edge_slack(width.max(height));
+    let low = (a.min(b).min(c).as_dvec2() * size - 0.5 - reach).ceil().max(DVec2::ZERO).as_uvec2();
+    let high = ((a.max(b).max(c).as_dvec2() * size - 0.5 + reach).floor() + 1.0).clamp(DVec2::ZERO, size).as_uvec2();
     (low.x, low.y, high.x, high.y)
 }
 
@@ -581,6 +612,7 @@ fn fill_overlapping_texels(
     }
 
     canvas.fit(gbuf);
+    let edge_slack = uv_edge_slack(gbuf.width.max(gbuf.height));
     canvas.texels = gbuf
         .tri
         .par_chunks(band_texels)
@@ -605,7 +637,7 @@ fn fill_overlapping_texels(
                             continue;
                         }
 
-                        let Some(bary) = uv_bary(triangle.texel_uvs, [x as f32 + 0.5, y as f32 + 0.5]) else { continue };
+                        let Some(bary) = uv_bary(triangle.texel_uvs, (x, y), edge_slack) else { continue };
 
                         let alpha = coverage(first_texel + local, triangle.index, Some(bary)).min(1.0);
                         alphas[local] = alphas[local].max(alpha);
@@ -629,6 +661,7 @@ pub fn non_owner_covers(mesh: &Mesh, material: usize, gbuf: &UvGBuffer, max_entr
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
     let triangles: Vec<_> = mesh.triangles_of(material).filter_map(|index| FillTriangle::new(mesh, index as u32, gbuf.width, gbuf.height)).collect();
+    let edge_slack = uv_edge_slack(gbuf.width.max(gbuf.height));
     let entry_count = AtomicUsize::new(0);
     let batches = triangles
         .par_iter()
@@ -649,7 +682,7 @@ pub fn non_owner_covers(mesh: &Mesh, material: usize, gbuf: &UvGBuffer, max_entr
                         continue;
                     }
 
-                    let Some(bary) = uv_bary(triangle.texel_uvs, [x as f32 + 0.5, y as f32 + 0.5]) else { continue };
+                    let Some(bary) = uv_bary(triangle.texel_uvs, (x, y), edge_slack) else { continue };
 
                     if !shares_texel_edge(mesh, owner, vertices, bary) {
                         covers.push((texel, triangle.index, bary));
@@ -1731,18 +1764,50 @@ mod tests {
         assert!(!covers.is_empty(), "the UV-sharing triangles cover texels the other part owns");
 
         // The distant copy adds covers only in the UV footprint of triangle zero
-        let size = Vec2::new(gbuf.width as f32, gbuf.height as f32);
-        let shared_uv = [plane.uvs[a] * size, plane.uvs[b] * size, plane.uvs[c] * size];
+        let size = DVec2::new(f64::from(gbuf.width), f64::from(gbuf.height));
+        let shared_uv = [plane.uvs[a], plane.uvs[b], plane.uvs[c]].map(|uv| uv.as_dvec2() * size);
+        let edge_slack = uv_edge_slack(gbuf.width.max(gbuf.height));
         let outside: Vec<usize> = covers
             .iter()
             .filter(|&&(texel, _, _)| {
                 let x = (texel as u32) % gbuf.width;
                 let y = (texel as u32) / gbuf.width;
-                uv_bary(shared_uv, [x as f32 + 0.5, y as f32 + 0.5]).is_none()
+                uv_bary(shared_uv, (x, y), edge_slack).is_none()
             })
             .map(|&(texel, _, _)| texel)
             .collect();
         assert!(outside.is_empty(), "no cover outside the shared UV island (triangle {plane_triangles} is the far one): {outside:?}");
+    }
+
+    #[test]
+    fn non_owner_coverage_keeps_centers_on_edges_and_rejects_nearby_outside_centers() {
+        let (width, height) = (256, 32);
+        let y = height / 4;
+        let x = y;
+        let texel = (y * width + x) as usize;
+        let positions = vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z, Vec3::X + Vec3::Z, Vec3::Y + Vec3::Z];
+        for (offset, covered) in [(0.0, true), (1.4e-5, false)] {
+            // The diagonal crosses the center at zero offset
+            let uvs = vec![
+                Vec2::new(offset / width as f32, 0.0),
+                Vec2::X,
+                Vec2::new((height as f32 + offset) / width as f32, 1.0),
+                Vec2::splat(-1.0),
+                Vec2::new(2.0, -1.0),
+                Vec2::new(-1.0, 2.0),
+            ];
+            let mesh = Mesh::from_parts(positions.clone(), None, uvs, vec![0, 1, 2, 3, 4, 5], "shared UV triangles").unwrap();
+            let gbuf = UvGBuffer::new(&mesh, 0, width, height).unwrap();
+            assert!(gbuf.shared_surfaces);
+            assert_eq!(gbuf.tri[texel], 1);
+
+            let mut canvas = StrokeCanvas::new(width, height);
+            fill_triangle_surfaces(&mut canvas, &mesh, 0, &gbuf, &BTreeSet::from([0]));
+            assert_eq!(filled_texels(&canvas).contains(&(x, y)), covered);
+
+            let covers = non_owner_covers(&mesh, 0, &gbuf, usize::MAX).unwrap();
+            assert_eq!(covers.iter().any(|&(index, triangle, _)| index == texel && triangle == 0), covered);
+        }
     }
 
     #[test]

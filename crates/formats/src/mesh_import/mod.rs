@@ -26,7 +26,7 @@ use std::collections::{HashMap, HashSet};
 
 use texturecraft_geom::glam::{Mat4, Vec2, Vec3, Vec4};
 use texturecraft_geom::unwrap::{all_triangles_degenerate, auto_unwrap};
-use texturecraft_geom::{BaseColor, GBufferLimits, MAX_NUMBERED_TRIANGLES, Mesh, SubMesh, UvGBuffer};
+use texturecraft_geom::{BaseColor, MAX_NUMBERED_TRIANGLES, Mesh, SubMesh, build_uv_gbuffer};
 
 use crate::{FormatError, Result};
 
@@ -701,7 +701,7 @@ fn report(mesh: &Mesh, uvs_generated: bool, mut warnings: Vec<String>) -> Result
     }
     let (mut overlaps, mut covered) = (0u64, 0u64);
     for m in 0..mesh.materials.len() {
-        let g = UvGBuffer::with_limits(mesh, m, REPORT_RESOLUTION, REPORT_RESOLUTION, GBufferLimits::UNLIMITED)?;
+        let g = build_uv_gbuffer(mesh, m, REPORT_RESOLUTION, REPORT_RESOLUTION)?;
         overlaps += g.overlaps as u64;
         covered += g.covered_count() as u64;
     }
