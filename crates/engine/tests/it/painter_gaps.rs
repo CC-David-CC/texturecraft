@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use texturecraft_engine::core::{Channel, Decal, EffectKind, Filter, LayerId, LayerKind, Projection, Projector, Source};
 use texturecraft_engine::geom::NO_TRI;
 use texturecraft_engine::geom::glam::Vec2;
-use texturecraft_engine::geom::primitives;
+use texturecraft_engine::geom::{primitives, texel_at};
 use texturecraft_engine::{Session, execute};
 
 fn session() -> Session {
@@ -26,8 +26,8 @@ fn id(v: Value, key: &str) -> LayerId {
 fn at(s: &mut Session, c: Channel, x: f32, y: f32) -> [f32; 3] {
     s.update();
     let hit = s.pick(Vec2::new(x, y), s.viewport).unwrap();
-    let (w, h) = s.caches[0].size;
-    s.caches[0].composite.value(c, (hit.uv.x * w as f32) as u32, (hit.uv.y * h as f32) as u32)
+    let (x, y) = texel_at(hit.uv, s.caches[0].size);
+    s.caches[0].composite.value(c, x, y)
 }
 
 fn red(v: [f32; 3]) -> bool {

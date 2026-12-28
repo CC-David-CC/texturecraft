@@ -240,7 +240,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use craft::host::queue::{JobQueue, Priority};
-use craft::ui::contract::{Show as _, Tracked};
+use craft::ui::contract::{Show as _, ShowContainer as _, Tracked};
 use serde_json::Value;
 use texturecraft_engine::Session;
 use texturecraft_engine::bake::Progress;
@@ -1920,47 +1920,49 @@ impl eframe::App for TextureCraftApp {
 
         self.ui.sync_mode_dock();
         let banner_shown = self.banner.is_some();
-        // The window takes dropped files; Project Configuration holds it, and only images reach through
+        let window = ui.max_rect();
+        craft::ui::shell::AppShell::new(craft::ui::runtime::env::WindowKey::main())
+            .window_title(os_window::name())
+            .title_bar(
+                |_| None,
+                |ui, _cx, app: &mut TextureCraftApp| {
+                    // While a project loads, the document and its controls wait; the status bar keeps Cancel live
+                    ui.add_enabled_ui(!app.project_loading(), |ui| titlebar::show(app, ui));
+                },
+            )
+            .top(
+                craft::ui::shell::Slot::new("banner").visible(banner_shown),
+                |_| None,
+                |ui, _cx, app: &mut TextureCraftApp| {
+                    let Some(banner) = app.banner else { return };
+                    let shown = ui.add_enabled_ui(!app.project_loading(), |ui| {
+                        craft::ui::notices::Notice::new(craft::theme::variant::Tone::Info, banner.text())
+                            .layout(craft::ui::notices::NoticeLayout::Bar)
+                            .dismiss()
+                            .show(ui)
+                    });
+                    if shown.inner.dismissed {
+                        app.banner = None;
+                    }
+                },
+            )
+            .status(true, |_| None, toolbar::status_bar)
+            .body(|ui, cx, app: &mut TextureCraftApp| {
+                let chrome_hidden = cx.shell().is_some_and(|shell| shell.chrome_hidden());
+                ui.add_enabled_ui(!app.project_loading(), |ui| docking::show(app, ui, chrome_hidden));
+            })
+            .show(ui, &mut *self);
+
+        // The window takes dropped files; Project Configuration holds it, and only images reach through. The shell takes
+        // them too, and of two window targets the one shown last gets the drop, so the veil follows the shell
         let policy = web_files::DropPolicy::of(self);
-        craft::ui::popover::DropVeil::new(i18n::tr("Drop files to open or import them"))
+        let veil = craft::ui::popover::DropVeil::new(i18n::tr("Drop files to open or import them"))
             .under_modal(policy.under_modal())
             .accepting(move |file| policy.takes(file))
-            .show_with_files(ui, |ui, files| {
-                craft::ui::shell::AppShell::new(craft::ui::runtime::env::WindowKey::main())
-                    .window_title(os_window::name())
-                    .title_bar(
-                        |_| None,
-                        |ui, _cx, app: &mut TextureCraftApp| {
-                            // While a project loads, the document and its controls wait; the status bar keeps Cancel live
-                            ui.add_enabled_ui(!app.project_loading(), |ui| titlebar::show(app, ui));
-                        },
-                    )
-                    .top(
-                        craft::ui::shell::Slot::new("banner").visible(banner_shown),
-                        |_| None,
-                        |ui, _cx, app: &mut TextureCraftApp| {
-                            let Some(banner) = app.banner else { return };
-                            let shown = ui.add_enabled_ui(!app.project_loading(), |ui| {
-                                craft::ui::notices::Notice::new(craft::theme::variant::Tone::Info, banner.text())
-                                    .layout(craft::ui::notices::NoticeLayout::Bar)
-                                    .dismiss()
-                                    .show(ui)
-                            });
-                            if shown.inner.dismissed {
-                                app.banner = None;
-                            }
-                        },
-                    )
-                    .status(true, |_| None, toolbar::status_bar)
-                    .body(|ui, cx, app: &mut TextureCraftApp| {
-                        let chrome_hidden = cx.shell().is_some_and(|shell| shell.chrome_hidden());
-                        ui.add_enabled_ui(!app.project_loading(), |ui| docking::show(app, ui, chrome_hidden));
-                    })
-                    .show(ui, &mut *self);
-                if let Some(files) = files {
-                    web_files::dropped_files(self, policy, files);
-                }
-            });
+            .show_at(ui, window, |_, _| ());
+        if let Some(files) = veil.output.dropped {
+            web_files::dropped_files(self, policy, &files);
+        }
 
         let hovered_texture_set = self.next_hovered_texture_set.take();
         if self.hovered_texture_set != hovered_texture_set {

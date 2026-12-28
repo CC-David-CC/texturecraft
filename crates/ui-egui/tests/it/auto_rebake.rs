@@ -151,10 +151,8 @@ fn the_rows_icon_turns_auto_rebake_on_for_its_map_and_off_again() {
     let auto_rebake = |harness: &Harness<'static, TextureCraftApp>| harness.state().session.doc.project.texture_sets[0].auto_rebake;
     assert_eq!(auto_rebake(&harness), Some(BakedMap::Position));
 
-    assert!(harness.query_by_label("Auto-rebake Normal").is_none(), "off: shown only on a hovered, focused or selected row");
-    harness.get_by_role_and_label(egui::Role::ListItem, "Normal").hover();
-    harness.run_steps(2);
-    harness.get_by_label("Auto-rebake Normal");
+    // Every row offers its icon to a screen reader; it is painted on a hovered, focused or selected row
+    harness.get_by_role_and_label(egui::Role::Switch, "Auto-rebake Normal");
 
     // ID is the selected row (the first checked map), which shows its icons; the hovered icon's tooltip carries its name too
     harness.get_by_role_and_label(egui::Role::Switch, "Auto-rebake ID").click();

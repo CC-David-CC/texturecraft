@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 use texturecraft_engine::core::{EffectKind, LayerId};
 use texturecraft_engine::geom::glam::Vec2;
-use texturecraft_engine::geom::primitives;
+use texturecraft_engine::geom::{primitives, texel_at};
 use texturecraft_engine::{Session, execute};
 
 const TOP_LEFT_ID: [u8; 3] = [200, 30, 10];
@@ -69,8 +69,7 @@ fn a_color_picked_on_the_mesh_is_selected_where_it_was_picked() {
     let (layer, effect) = masked_layer(&mut session, true);
     let center = Vec2::new(200.0, 200.0);
     let hit = session.pick(center, session.viewport).unwrap();
-    let (width, height) = session.caches[0].size;
-    let texel = ((hit.uv.x * width as f32) as u32, (hit.uv.y * height as f32) as u32);
+    let texel = texel_at(hit.uv, session.caches[0].size);
     assert_eq!(session.mask_at(layer, &[texel]).unwrap(), vec![0.0], "nothing selected before the pick");
 
     let picked = execute(&mut session, "effect.colorSelection.pick", &json!({"effect": effect.0, "x": center.x, "y": center.y})).unwrap();

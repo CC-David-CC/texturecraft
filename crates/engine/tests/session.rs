@@ -44,8 +44,7 @@ fn scripted_stroke_paints_and_undo_restores() {
     assert!(r["stamps"].as_u64().unwrap() > 1);
     // The texel under the screen center is now red.
     let hit = s.pick(texturecraft_engine::geom::glam::Vec2::new(200.0, 200.0), s.viewport).unwrap();
-    let res = 256.0;
-    let (x, y) = ((hit.uv.x * res) as u32, (hit.uv.y * res) as u32);
+    let (x, y) = texturecraft_engine::geom::texel_at(hit.uv, s.caches[0].size);
     let v = s.caches[0].composite.value(Channel::BaseColor, x, y);
     assert!(v[0] > 0.9 && v[1] < 0.1, "{v:?}");
     execute(&mut s, "edit.undo", &Value::Null).unwrap();
@@ -561,7 +560,7 @@ fn a_failed_or_panicking_edit_recomposites_the_restored_document() {
     for panics in [false, true] {
         let mut s = session();
         let hit = s.pick(texturecraft_engine::geom::glam::Vec2::new(200.0, 200.0), s.viewport).unwrap();
-        let (x, y) = ((hit.uv.x * 256.0) as u32, (hit.uv.y * 256.0) as u32);
+        let (x, y) = texturecraft_engine::geom::texel_at(hit.uv, s.caches[0].size);
         let red_at = |s: &mut Session| {
             s.update();
             s.caches[0].composite.value(Channel::BaseColor, x, y)[0]

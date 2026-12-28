@@ -371,7 +371,7 @@ fn hovering_a_channel_swatch_shows_the_file_its_output_writes() {
     let library = TemplateLibrary::new("map-preview");
     let mut h = harness(&library);
     let swatch =
-        h.get_all_by_role(egui::Role::ColorWell).find(|b| b.accesskit_node().label().is_some_and(|l| l.starts_with("B: Metallic"))).unwrap().rect().center();
+        h.get_all_by_role(egui::Role::ColorWell).find(|b| b.accesskit_node().label().is_some_and(|l| l.starts_with("B, Metallic"))).unwrap().rect().center();
     let pictures = h.query_all_by_role(egui::Role::Image).count();
     let roughness_lines = h.query_all_by_label("Roughness, gray value").count();
     let file_names = h.query_all_by_label_contains("OcclusionRoughnessMetallic.png").count();

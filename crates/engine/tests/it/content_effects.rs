@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 use texturecraft_engine::core::{Channel, EffectKind, LayerId, Projection, Source};
-use texturecraft_engine::geom::primitives;
+use texturecraft_engine::geom::{primitives, texel_at};
 use texturecraft_engine::{Session, StackTarget, execute};
 
 fn session() -> Session {
@@ -18,7 +18,8 @@ fn session() -> Session {
 fn center(s: &mut Session, c: Channel) -> [f32; 3] {
     s.update();
     let hit = s.pick(texturecraft_engine::geom::glam::Vec2::new(200.0, 200.0), s.viewport).unwrap();
-    s.caches[0].composite.value(c, (hit.uv.x * 256.0) as u32, (hit.uv.y * 256.0) as u32)
+    let (x, y) = texel_at(hit.uv, s.caches[0].size);
+    s.caches[0].composite.value(c, x, y)
 }
 
 fn close(color: [f32; 3], expected: [f32; 3]) -> bool {

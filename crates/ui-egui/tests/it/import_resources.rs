@@ -433,7 +433,7 @@ fn a_drop_waiting_for_discard_confirmation_keeps_its_image_with_the_open_request
     let original = h.state().session.project_id;
 
     h.input_mut().dropped_files = [path, image].map(dropped_path::handle).into();
-    h.run_steps(3);
+    h.run_steps(5);
 
     assert_eq!(h.state().session.project_id, original);
     assert!(h.state().ui.windows.import_resources.is_none());
@@ -459,7 +459,7 @@ fn a_project_dropped_with_an_image_waits_for_the_running_bake_decision() {
     super::close_unsaved::start_a_long_bake(&mut h);
 
     h.input_mut().dropped_files = [path, image].map(dropped_path::handle).into();
-    h.run_steps(3);
+    h.run_steps(5);
 
     assert!(!h.state().loading(), "the dropped project must wait for the bake decision");
     assert_eq!(h.state().session.project_id, original);
@@ -467,12 +467,36 @@ fn a_project_dropped_with_an_image_waits_for_the_running_bake_decision() {
     assert!(h.get_by_label("Keep Baking").is_focused());
 
     h.get_by_label("Stop Bake and Open").click();
-    h.step();
+    h.run_steps(3);
     super::project_loading::settle(&mut h);
 
     assert_eq!(h.state().session.doc.project.name, "Next");
     assert!(h.state().bake.is_none());
     assert!(row(&h, "after-bake.png").is_some(), "the rest of the drop waits for the new project");
+}
+
+/// Files held over the window show what a drop does, wherever the pointer is, and the drop goes to the import list
+#[test]
+fn files_held_over_the_window_show_the_veil_until_they_drop() {
+    const VEIL: &str = "Drop files to open or import them";
+    let dir = TempDir::new("import-resources-hover");
+    let image = png(&dir, "held.png");
+    let mut h = app();
+    h.hover_at(egui::pos2(800.0, 480.0));
+    h.run_steps(1);
+    let before = h.query_all_by_label(VEIL).count();
+
+    for _ in 0..4 {
+        h.input_mut().hovered_files = vec![egui::HoveredFile { path: Some(image.clone()), ..Default::default() }];
+        h.step();
+    }
+    assert!(h.query_all_by_label(VEIL).count() > before, "the veil's card names the drop");
+
+    h.input_mut().hovered_files.clear();
+    h.input_mut().dropped_files = vec![dropped_path::handle(image)];
+    h.run_steps(3);
+    assert!(row(&h, "held.png").is_some(), "the drop lists the image");
+    assert_eq!(h.query_all_by_label(VEIL).count(), before, "the veil is gone");
 }
 
 #[test]

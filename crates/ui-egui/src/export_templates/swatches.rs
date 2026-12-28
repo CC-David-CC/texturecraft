@@ -167,8 +167,7 @@ fn swatch(ui: &mut Ui, shown: &SwatchCx<'_, '_>, run: &mut StripRun) {
     let label = target_label(target);
     let inverted = inverted(map, target);
     let tooltip = swatch_tooltip(map, source, target, inverted);
-    // Tests find a swatch by this "<channel>: <tooltip>" prefix; the inverted state is its mark's description.
-    let name = trf("{channel}: {tooltip}", &[("channel", &label), ("tooltip", &tooltip)]);
+    // The caption leads the accessible name ("R, Roughness, gray value"), and the inverted state is its mark's description
     let constant = matches!(source, SourceRef::Constant(_));
     // A constant has no map colour: its well is empty, and its value is the tip's.
     let fill = source_color(source).map_or(SwatchFill::Empty, SwatchFill::from);
@@ -181,7 +180,7 @@ fn swatch(ui: &mut Ui, shown: &SwatchCx<'_, '_>, run: &mut StripRun) {
     let actions = &mut run.actions;
     let slot_shown = DropAction::<SourceRef>::new(|_| true).id_salt(("export_swatch_slot", slot)).show(ui, |ui, _| {
         let mut well =
-            Swatch::with_fill(name.clone(), fill.clone()).caption(label).marks(CellMarks::default().inverted(inverted)).id_salt(("export_swatch", slot));
+            Swatch::with_fill(tooltip.clone(), fill.clone()).caption(label).marks(CellMarks::default().inverted(inverted)).id_salt(("export_swatch", slot));
         if let Some(channel) = bar {
             well = well.bar(channel);
         }

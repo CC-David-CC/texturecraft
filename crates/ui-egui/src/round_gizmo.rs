@@ -696,12 +696,17 @@ pub(crate) mod tests {
         let slid = projection(&harness, layer);
         let camera = harness.state().session.camera;
 
-        harness.event_modifiers(egui::Event::PointerMoved(to + vec2(20.0, 0.0)), Modifiers::ALT);
-        harness.run_steps(1);
+        // Alt stays down: the camera takes the press over one pass after the gizmo lets it go
+        harness.event(egui::Event::ModifiersChanged(Modifiers::ALT));
+        for step in 1..=3 {
+            harness.event(egui::Event::PointerMoved(to + vec2(20.0, 0.0) * step as f32));
+            harness.run_steps(1);
+        }
 
         assert_ne!(harness.state().session.camera, camera, "Alt turns the camera");
         assert!(!round_dragging(&harness), "and ends the projector drag");
 
+        harness.event(egui::Event::ModifiersChanged(Modifiers::NONE));
         for step in 2..=4 {
             harness.event(egui::Event::PointerMoved(to + vec2(20.0, 5.0) * step as f32));
             harness.run_steps(1);

@@ -84,7 +84,8 @@ fn reset_ui_ok_resets_everything_as_before() {
 
     invoke(&mut h, "ui.resetUi");
     h.get_by_role_and_label(Role::Button, "Reset").click();
-    h.run_steps(2);
+    // The 2D view frames its texture in the frame after the reset
+    h.run_steps(4);
 
     assert!(!prompt_open(&h));
     everything_reset(&h);

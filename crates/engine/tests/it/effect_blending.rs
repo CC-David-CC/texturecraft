@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 use texturecraft_engine::core::{Channel, LayerId};
 use texturecraft_engine::geom::glam::Vec2;
-use texturecraft_engine::geom::primitives;
+use texturecraft_engine::geom::{primitives, texel_at};
 use texturecraft_engine::{Session, execute};
 
 const SIZE: u32 = 128;
@@ -21,7 +21,8 @@ fn session() -> Session {
 fn center(s: &mut Session, channel: Channel) -> [f32; 3] {
     s.update();
     let hit = s.pick(Vec2::new(200.0, 200.0), s.viewport).unwrap();
-    s.caches[0].composite.value(channel, (hit.uv.x * SIZE as f32) as u32, (hit.uv.y * SIZE as f32) as u32)
+    let (x, y) = texel_at(hit.uv, s.caches[0].size);
+    s.caches[0].composite.value(channel, x, y)
 }
 
 fn assert_close(actual: [f32; 3], expected: [f32; 3], what: &str) {

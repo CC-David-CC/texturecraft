@@ -805,7 +805,8 @@ const CLICK_APART_FRAMES: usize = 40;
 
 /// Click the eye of the layer row `name` with `modifiers` held
 fn click_eye(h: &mut Harness<'_, TextureCraftApp>, name: &str, modifiers: egui::Modifiers) {
-    let eye = h.get_by_label(&eye_name(name)).rect().center();
+    // The tooltip of a hovered eye carries the same name
+    let eye = h.get_by_role_and_label(egui::Role::Switch, &eye_name(name)).rect().center();
     click_with(h, eye, modifiers);
     h.run_steps(CLICK_APART_FRAMES);
 }

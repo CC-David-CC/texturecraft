@@ -179,8 +179,11 @@ mod tests {
     }
 
     fn agents(dir: &Path, switch: AgentSwitch) -> Agents {
-        Agents::new(Some(dir.to_path_buf()), "TextureCraft test".into(), switch, AgentSettings::default(), false, Box::new(|_, _| Ok(())))
-            .with_default_folder(Some(dir.join("Agents")))
+        let mut agents = Agents::new(Some(dir.to_path_buf()), "TextureCraft test".into(), switch, AgentSettings::default(), false, Box::new(|_, _| Ok(())))
+            .with_default_folder(Some(dir.join("Agents")));
+        // The link's file work runs inside `sync`, so its result can be read right after
+        agents.link = agents.link.map(|link| link.jobs(Arc::new(craft::host::InlineJobs)));
+        agents
     }
 
     type Conn = (std::io::BufReader<std::net::TcpStream>, std::net::TcpStream);

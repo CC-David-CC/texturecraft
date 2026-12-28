@@ -2,8 +2,8 @@
 
 use serde_json::json;
 use texturecraft_engine::core::Channel;
-use texturecraft_engine::geom::Mesh;
 use texturecraft_engine::geom::glam::Vec2;
+use texturecraft_engine::geom::{Mesh, texel_at};
 use texturecraft_engine::{Session, execute};
 
 pub const RES: f32 = 256.0;
@@ -25,7 +25,8 @@ pub fn set_red(s: &mut Session) {
 }
 
 pub fn red_uv(s: &Session, u: f32, v: f32) -> bool {
-    let c = s.caches[0].composite.value(Channel::BaseColor, (u * RES) as u32, (v * RES) as u32);
+    let (x, y) = texel_at(Vec2::new(u, v), s.caches[0].size);
+    let c = s.caches[0].composite.value(Channel::BaseColor, x, y);
     c[0] > 0.85 && c[1] < 0.15
 }
 

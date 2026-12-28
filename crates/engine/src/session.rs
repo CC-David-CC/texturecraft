@@ -9,7 +9,7 @@ use texturecraft_compose::tile_length::MeshSize;
 use texturecraft_compose::{BakedMaps, BelowCache, Composite, PaintTarget, PixelStore, SeamPaddingInput, StackKey, StrokePreview, covered_tiles};
 use texturecraft_core::{Channel, ChannelFormat, Layer, LayerId, LayerKind, Project, TextureSet, TileGrid, UvPaddingMode};
 use texturecraft_geom::glam::{Vec2, Vec3};
-use texturecraft_geom::{Bvh, GeomError, MAX_NUMBERED_TRIANGLES, Mesh, OrbitCamera, UvGBuffer, UvMapOptions, build_uv_gbuffer};
+use texturecraft_geom::{Bvh, MAX_NUMBERED_TRIANGLES, Mesh, OrbitCamera, UvGBuffer, UvMapOptions, build_uv_gbuffer};
 use texturecraft_paint::{BrushSettings, EyeDepth, Stroke, StrokeCanvas};
 use texturecraft_texel::TILE;
 
@@ -80,7 +80,7 @@ pub struct SetCache {
 }
 
 impl SetCache {
-    /// Builds the set's UV buffers, reporting invalid dimensions or insufficient memory.
+    /// Fails with a plain message when the set's UV buffers do not fit in memory
     pub(crate) fn new(mesh: &Arc<Mesh>, ts: &TextureSet) -> Result<SetCache> {
         #[cfg(test)]
         if failing_caches::fails_now() {
@@ -88,9 +88,10 @@ impl SetCache {
         }
 
         let (w, h) = ts.size();
-        let gbuf = build_uv_gbuffer(mesh, ts.material, w, h).map_err(|error| match error {
-            GeomError::OutOfMemory(_) => EngineError::Other(format!("Not enough memory for a {w} x {h} texture set")),
-            other => other.into(),
+        // A side past the library's own limit counts as too large for memory; an empty side is invalid
+        let gbuf = build_uv_gbuffer(mesh, ts.material, w, h).map_err(|error| match (w, h) {
+            (0, _) | (_, 0) => error.into(),
+            _ => EngineError::Other(format!("Not enough memory for a {w} x {h} texture set")),
         })?;
         let gbuf = Arc::new(gbuf);
         let covered = covered_tiles(&gbuf);

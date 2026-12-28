@@ -73,6 +73,14 @@ fn err(e: impl std::fmt::Display) -> Value {
     json!({ "ok": false, "error": e.to_string() })
 }
 
+/// The limits of the `--control` server. Requests may be up to 8 MiB (a `ui.set` dock or a large batch). One that
+/// arrives while a project loads waits for the load ([`poll`]), as long as a reply may take: the framework's own limit
+/// for a request no frame picks up is far shorter than a large project's load.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn server_limits() -> craft::automation::server::ServerLimits {
+    craft::automation::server::ServerLimits::default().max_request(8 << 20).pickup_deadline(craft::automation::REPLY_DEADLINE)
+}
+
 /// Once per pass: runs the requests of the person's channel and of the agent link, each with what
 /// its channel may reach, then answers what waited on input, access trees, held dialog OKs and
 /// screenshots. Requests are drained from their queues, so a second pass in one frame runs only
@@ -945,7 +953,7 @@ pub fn handle(app: &mut TextureCraftApp, ctx: &egui::Context, method: &str, para
     }
 }
 
-/// Agents in the open window: where the link stands (`port`, `launchFlags`, `error`), the suite's
+/// Agents in the open window: where the link stands (`port`, `starting`, `launchFlags`, `error`), the suite's
 /// `AI-MCP` flag and whether the launcher's switch lets agents in now; `null` without a link.
 #[cfg(not(target_arch = "wasm32"))]
 fn agents_state(app: &TextureCraftApp) -> Value {
