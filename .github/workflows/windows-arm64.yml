@@ -31,3 +31,5 @@ jobs:
     with:
       app-name: texturecraft
       app-dir: "TextureCraft"
+      install-relative-path: Programs/ArtCraft/TextureCraft
+      install-scope: perUser

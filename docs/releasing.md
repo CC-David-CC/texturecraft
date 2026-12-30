@@ -121,6 +121,10 @@ staged binary. The FreeBSD aarch64 release cross-build skips that check. The Lin
 the AppImage with `--version` as a non-blocking check. Both binaries must print their version and
 exit without opening a window.
 
+For the dual-scope MSI policy (new installs default to the current account, machine
+installs remain available, and existing installs retain their folders), see
+[`packaging/windows/INSTALLATION.md`](../packaging/windows/INSTALLATION.md).
+
 ## TextureCraft-specific values
 
 | What | Value |
