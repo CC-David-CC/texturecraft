@@ -716,7 +716,7 @@ mod tests {
         let Some(mut gpu) = Headless::for_required_tests() else { return };
         let mesh = Arc::new(primitives::plane(2.0, 4));
         let bvh = Arc::new(Bvh::new(&mesh));
-        let uv = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let uv = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let settings = BrushSettings { alpha: BrushAlpha::Round, backface_culling: false, ..Default::default() };
         let copy = |x: f32| Some(StampSource { origin: Vec3::ZERO, to_source: Mat3::from_diagonal(Vec3::new(x, 1.0, 1.0)) });
 
@@ -803,7 +803,16 @@ mod tests {
             } else {
                 let stamps: Vec<UvStamp> = centers
                     .iter()
-                    .map(|(center, source)| UvStamp { center: *center, radius: 0.04, angle: 0.0, flow: 0.9, hardness: 0.6, seed: 0, source: *source })
+                    .map(|(center, source)| UvStamp {
+                        clip: None,
+                        center: *center,
+                        radius: 0.04,
+                        angle: 0.0,
+                        flow: 0.9,
+                        hardness: 0.6,
+                        seed: 0,
+                        source: *source,
+                    })
                     .collect();
                 for batch in stamps.chunks(stamps.len() / 2 + 1) {
                     rasterize_uv(&mut cpu, &uv, shape, batch);
@@ -844,7 +853,7 @@ mod tests {
         let Some(mut gpu) = Headless::for_required_tests() else { return };
         let mesh = Arc::new(primitives::plane(2.0, 4));
         let bvh = Arc::new(Bvh::new(&mesh));
-        let uv = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let uv = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let settings = BrushSettings { alpha: BrushAlpha::Round, backface_culling: false, ..Default::default() };
         let channels = [Channel::Roughness, Channel::Metallic, Channel::BaseColor];
 
@@ -898,7 +907,7 @@ mod tests {
                 .flat_map(|center| {
                     sources.iter().map(move |source| {
                         let center = if *source == copy(-1.0) { Vec2::new(1.0 - center.x, center.y) } else { *center };
-                        UvStamp { center, radius: 0.05, angle: 0.0, flow: 0.9, hardness: 0.6, seed: 0, source: *source }
+                        UvStamp { clip: None, center, radius: 0.05, angle: 0.0, flow: 0.9, hardness: 0.6, seed: 0, source: *source }
                     })
                 })
                 .collect();
@@ -969,7 +978,7 @@ mod tests {
         .unwrap();
         let mesh = Arc::new(mesh);
         let bvh = Arc::new(Bvh::new(&mesh));
-        let uv = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let uv = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         assert!(uv.shared_surfaces);
         let settings = BrushSettings { alpha: BrushAlpha::Round, backface_culling: false, ..Default::default() };
         let shape = Shape::new(settings.alpha, None, None, settings.alpha_params);

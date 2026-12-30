@@ -9,6 +9,4 @@ pub struct PendingDrop {
     pub map: usize,
     pub target: ChannelTarget,
     pub source: SourceRef,
-    /// Where the popup opens.
-    pub position: egui::Pos2,
 }

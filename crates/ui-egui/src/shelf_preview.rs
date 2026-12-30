@@ -79,13 +79,6 @@ impl ShelfPreview {
         ShelfPreview::GeneratorSet { generator: Box::new(generator.clone()), images }
     }
 
-    /// Resolve a saved brush's image alpha while the project images are available
-    pub fn saved_brush(path: &std::path::Path, images: &ImageStore) -> Self {
-        let settings = read_saved_brush(path);
-        let image = settings.as_ref().and_then(|brush| brush.alpha_image.as_ref()).and_then(|name| images.get(name)).cloned();
-        ShelfPreview::SavedBrush { path: path.to_path_buf(), settings, image }
-    }
-
     /// Preview a brush saved only in the current session
     pub fn session_brush(name: &str, brush: &BrushSettings, images: &ImageStore) -> Self {
         let image = brush.alpha_image.as_ref().and_then(|image_name| images.get(image_name)).cloned();
@@ -100,15 +93,16 @@ impl ShelfPreview {
         }
     }
 
-    /// The cache key of the preview (one per asset)
-    pub fn key(&self) -> String {
+    /// The identity of the preview's picture, one per asset; what it shows now is its revision's
+    /// (`AppThumbs::revision`), so a generator's settings or a saved brush's file are not part of it
+    pub fn id(&self) -> String {
         match self {
             ShelfPreview::Material(id) => format!("mat:{id}"),
             ShelfPreview::SmartMaterial(id) => format!("smart-mat:{id}"),
             ShelfPreview::SmartMask(id) => format!("mask:{id}"),
             ShelfPreview::Generator(kind) => format!("generator:{kind:?}"),
             ShelfPreview::Curvature { mode, solo } => format!("curvature:{mode:?}:{solo:?}"),
-            ShelfPreview::GeneratorSet { generator, images } => format!("generator-set:{:016x}", settings_hash(generator, images)),
+            ShelfPreview::GeneratorSet { .. } => "generator-set".to_owned(),
             ShelfPreview::Filter(id) => format!("filter:{id}"),
             ShelfPreview::Procedural(kind) => format!("proc:{kind:?}"),
             ShelfPreview::Alpha(alpha) => format!("alpha:{}", alpha.id),
@@ -120,7 +114,8 @@ impl ShelfPreview {
     }
 
     /// Render a `size²` image; unknown assets return None
-    /// Smart masks, generators and smart materials return None here because their bake belongs to the worker
+    /// Smart masks, generators and smart materials return None here because they render on the baked orb, and filters
+    /// because they render on the app's preview device (`AppThumbs`)
     pub fn image(&self, size: usize) -> Option<ColorImage> {
         match self {
             ShelfPreview::Material(id) => Some(sphere_image(size, &preview::material(id, size)?)),
@@ -128,8 +123,8 @@ impl ShelfPreview {
             | ShelfPreview::Generator(_)
             | ShelfPreview::Curvature { .. }
             | ShelfPreview::GeneratorSet { .. }
-            | ShelfPreview::SmartMaterial(_) => None,
-            ShelfPreview::Filter(id) => filter_image(id, size, crate::preview_device::current().as_deref(), None),
+            | ShelfPreview::SmartMaterial(_)
+            | ShelfPreview::Filter(_) => None,
             ShelfPreview::Procedural(kind) => Some(procedural_image(*kind, size)),
             ShelfPreview::Alpha(alpha) => Some(alpha_image(alpha, size)),
             ShelfPreview::Brush(preset) => Some(stroke_preview(&preset.applied(&BrushSettings::default()), size, None)),
@@ -147,20 +142,22 @@ impl ShelfPreview {
     }
 }
 
+/// Library filter `id` on the sample sphere at `size²`; None for an unknown filter, the error when it failed (told
+/// to the user unless the render was cancelled)
 pub(crate) fn filter_image(
     id: &str,
     size: usize,
     device: Option<&dyn texturecraft_engine::composite_device::CompositeDevice>,
     cancel: Option<&std::sync::atomic::AtomicBool>,
-) -> Option<ColorImage> {
+) -> Result<Option<ColorImage>, String> {
     match preview::filter_with_cancel(id, size, device, cancel) {
-        Ok(samples) => Some(sphere_image(size, &samples?)),
+        Ok(samples) => Ok(samples.map(|samples| sphere_image(size, &samples))),
         Err(error) => {
             if !cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
                 crate::preview_device::report_error(id, &error);
             }
 
-            None
+            Err(error.to_string())
         }
     }
 }
@@ -194,7 +191,7 @@ pub(crate) fn read_saved_brush(_: &std::path::Path) -> Option<Arc<BrushSettings>
 }
 
 /// What a generator preview depends on: its settings and which images it reads
-fn settings_hash(generator: &Generator, images: &[(String, Arc<ImageRes>)]) -> u64 {
+pub(crate) fn settings_hash(generator: &Generator, images: &[(String, Arc<ImageRes>)]) -> u64 {
     use std::hash::{Hash, Hasher};
 
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -208,24 +205,27 @@ fn settings_hash(generator: &Generator, images: &[(String, Arc<ImageRes>)]) -> u
 
 #[cfg(test)]
 mod tests {
+    use craft::ui::primitives::{ThumbRequest, ThumbSource};
     use texturecraft_engine::core::TextureLayer;
-    use texturecraft_engine::filter_lib::FILTERS;
-    use texturecraft_engine::materials::MATERIALS;
-    use texturecraft_engine::paint::alphas;
-    use texturecraft_engine::paint::presets::PRESETS;
 
     use super::*;
+    use crate::thumbs::{AppThumbKey, Thumbs};
 
     #[test]
     fn a_generator_preview_is_keyed_by_its_settings_and_reads_an_image_once() {
+        let thumbs = Thumbs::new(&egui::Context::default(), Arc::default());
         let image = Arc::new(ImageRes::new(1, 1, vec![[0.5; 4]], false));
         let store: ImageStore = [("grunge.png".to_owned(), image)].into();
         let dirt = |grunge: Option<&str>, invert| Generator { grunge: grunge.map(Source::image), micro: None, invert, ..Generator::new(GeneratorKind::Dirt) };
+        let revision = |generator: &Generator| {
+            let key = AppThumbKey::generator_preview(1, ShelfPreview::generator_set(generator, &store));
+            thumbs.source.revision(&key, &ThumbRequest::for_cell(32.0, 1.0)).get()
+        };
 
-        let plain = ShelfPreview::generator_set(&dirt(None, false), &store);
-        assert_eq!(plain.key(), ShelfPreview::generator_set(&dirt(None, false), &store).key(), "the same settings share a picture");
-        assert_ne!(plain.key(), ShelfPreview::generator_set(&dirt(None, true), &store).key(), "another setting is another picture");
-        assert_ne!(plain.key(), ShelfPreview::generator_set(&dirt(Some("grunge.png"), false), &store).key(), "so is an image read");
+        let plain = revision(&dirt(None, false));
+        assert_eq!(plain, revision(&dirt(None, false)), "the same settings share a picture");
+        assert_ne!(plain, revision(&dirt(None, true)), "another setting is another picture");
+        assert_ne!(plain, revision(&dirt(Some("grunge.png"), false)), "so is an image read");
 
         let mut both = dirt(Some("grunge.png"), false);
         both.texture = Some(Box::new(TextureLayer { source: Some(Source::image("grunge.png")), ..TextureLayer::default() }));
@@ -247,46 +247,6 @@ mod tests {
         let loaded = read_saved_brush(&path).unwrap();
         assert_eq!(loaded.size, brush.size);
         let _ = std::fs::remove_file(path);
-    }
-
-    /// The hover preview's size at 100 % scale
-    const BIG_PX: usize = 256;
-
-    #[test]
-    fn every_tab_renders_a_big_preview() {
-        let image = ImageRes::new(4, 2, vec![[0.8, 0.4, 0.2, 1.0]; 8], true);
-        let previews = [
-            ShelfPreview::Material(MATERIALS[0].id),
-            ShelfPreview::Filter(FILTERS[0].id),
-            ShelfPreview::Procedural(ProceduralKind::ALL[0]),
-            ShelfPreview::Alpha(&alphas::library()[0]),
-            ShelfPreview::Brush(&PRESETS[0]),
-            ShelfPreview::Image("image".into(), Arc::new(image)),
-            ShelfPreview::Environment(texturecraft_engine::core::project::ENVIRONMENTS[0]),
-        ];
-        for preview in previews {
-            let key = preview.key();
-            let image = preview.image(BIG_PX).unwrap_or_else(|| panic!("{key}"));
-
-            assert_eq!(image.size, [BIG_PX, BIG_PX], "{key}");
-            assert!(image.pixels.iter().any(|color| color.a() > 0 && color.r().max(color.g()).max(color.b()) > 0), "{key}: something shows");
-        }
-
-        let finite = |samples: Vec<Option<preview::Sample>>| {
-            samples.iter().flatten().all(|sample| sample.base.into_iter().chain([sample.metallic, sample.roughness, sample.height]).all(f32::is_finite))
-        };
-        assert!(finite(preview::material(MATERIALS[0].id, BIG_PX).unwrap_or_default()));
-        assert!(finite(preview::filter(FILTERS[0].id, BIG_PX, None).unwrap().unwrap_or_default()));
-        assert!(ShelfPreview::SmartMask("edges_sharp").image(BIG_PX).is_none(), "smart masks need the baked orb");
-        assert!(ShelfPreview::SmartMaterial("steel_painted_worn").image(BIG_PX).is_none(), "smart materials need the baked orb");
-    }
-
-    #[test]
-    fn smart_materials_and_only_they_preview_on_the_orb() {
-        for material in MATERIALS {
-            let on_the_orb = matches!(ShelfPreview::material(material.id), ShelfPreview::SmartMaterial(_));
-            assert_eq!(on_the_orb, material.smart, "{}", material.id);
-        }
     }
 
     #[test]

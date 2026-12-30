@@ -210,6 +210,41 @@ fn unbaked_sets_show_neutral_and_the_control_command_reports() {
 }
 
 #[test]
+fn kept_view_is_not_written() {
+    let mut session = session();
+    session.view = ViewMode::Channel(Channel::Roughness);
+    let before = session.view;
+    let maps = order(&session);
+
+    session.bake_preview_begin_with(vec![(0, maps.clone())], true);
+    session.bake_preview_set_current(0);
+    assert_eq!(session.view, before, "starting the bake leaves the view alone");
+    assert!(!session.bake_preview_takes_view());
+
+    let task = task(&session);
+    let mut shown = Vec::new();
+    let output = task
+        .run_streaming(&Progress::new(), &mut |map| {
+            session.bake_preview_map(0, map);
+            shown.push(session.view);
+        })
+        .unwrap();
+    assert!(shown.iter().all(|view| *view == before), "finished maps do not take the view: {shown:?}");
+    assert!(session.bake_preview_baked(0).is_some_and(|baked| maps.iter().all(|map| baked.maps.contains_key(map))), "the maps still stream in");
+    assert!(session.painting_blocked().is_some(), "painting still pauses");
+    assert!(execute(&mut session, "bake.preview", &json!({ "show": "material" })).is_err(), "there is no preview to pick");
+
+    // The person's own pick, even a mesh map, is the view and stays after the bake
+    execute(&mut session, "viewport.view", &json!({ "mode": "map:height" })).unwrap();
+    assert_eq!(session.view, ViewMode::MeshMap(BakedMap::Height));
+    session.apply_streamed_bake(0, output).unwrap();
+    session.bake_preview_end();
+
+    assert_eq!(session.view, ViewMode::MeshMap(BakedMap::Height));
+    assert!(!session.bake_preview_active());
+}
+
+#[test]
 fn painting_is_refused_while_a_bake_shows() {
     let mut session = session();
     session.bake_preview_begin(vec![(0, order(&session))]);
@@ -317,7 +352,7 @@ fn a_resized_partial_streamed_bake_keeps_unchecked_maps() {
     use texturecraft_engine::compose::BakedMaps;
     use texturecraft_engine::geom::primitives;
 
-    let mut session = Session::new_project("Partial bake", primitives::udim_plane(), "builtin:udim_plane", None, 128).unwrap();
+    let mut session = Session::new_project("Partial bake", primitives::udim_plane().unwrap(), "builtin:udim_plane", None, 128).unwrap();
     session.doc.baked.insert(
         0,
         BakedMaps {

@@ -31,7 +31,7 @@ fn the_new_file_types_dithering_and_diffusion_export() {
 #[test]
 fn in_memory_psd_export_only_renders_the_first_plan_for_each_name() {
     const SMALL_SIDE: u32 = 128;
-    let mesh = texturecraft_engine::geom::primitives::udim_plane();
+    let mesh = texturecraft_engine::geom::primitives::udim_plane().unwrap();
     let mut session = texturecraft_engine::Session::new_project("test", mesh, "builtin:udim_plane", None, SMALL_SIDE).unwrap();
     let preset =
         json!({"name": "Roughness", "maps": [{"file": "rough", "format": "Psd", "bit_depth": 8, "channels": [["L", {"Channel": {"channel": "Roughness"}}]]}]});

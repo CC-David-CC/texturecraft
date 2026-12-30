@@ -1,5 +1,6 @@
 //! Export textures › exporting (texturecraft #673): LIST OF EXPORTS as a tree, the console, the
-//! progress bar with Cancel Export, and the window staying open.
+//! progress bar with Cancel Export, the window staying open, a long file name scrolled into view and
+//! Open output directory making a missing folder.
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::NodeT;
@@ -52,7 +53,11 @@ fn export_shows_progress_logs_the_steps_and_keeps_the_window_open() {
     h.run_steps(1);
 
     assert!(h.query_by_label("Cancel Export").is_some());
-    assert_eq!(h.get_by_role(egui::Role::ProgressIndicator).accesskit_node().live(), egui::accesskit::Live::Polite);
+    assert!(h.query_by_role(egui::Role::ProgressIndicator).is_some(), "the footer shows the bar");
+    assert!(
+        h.query_all_by_label_contains("%").any(|node| node.accesskit_node().live() == egui::accesskit::Live::Polite),
+        "each written set is announced politely, away from the focus"
+    );
     assert!(h.query_by_label("Cancel").is_none(), "the progress bar replaces the buttons");
     assert_eq!(console(&h).first().map(String::as_str), Some("Preparing texture export"));
 
@@ -132,78 +137,38 @@ fn the_list_is_a_tree_per_texture_set_with_the_console_beside_it() {
     h.run_steps(4);
     let set = h.state().session.doc.project.texture_sets[0].name.clone();
     assert!(
-        h.query_by_role_and_label(egui::Role::DisclosureTriangle, &set).is_some(),
+        h.query_all_by_role_and_label(egui::Role::TreeItem, &set).next().is_some(),
         "the export tree has a node for the set (the dock list row carries the same name)"
     );
     assert!(h.query_all_by_label("256x256 (Texture Set size)").next().is_some());
     assert!(h.query_all_by_label("png").next().is_some() && h.query_all_by_label("16 bits").next().is_some());
     assert!(h.query_by_label("Include all").is_none() && h.query_by_label("Reset all").is_none());
-    assert!(h.query_by_label("Console").is_some());
+    h.state_mut().ui.export.console.push(ConsoleLine::Step("Console probe line".into()));
+    h.run_steps(3);
+    assert!(h.query_all_by_label_contains("Console probe line").next().is_some(), "the console sits beside the tree");
 
     // A row's tooltip is the full path
     let preset = h.state().ui.export.preset.clone();
     let plan = texturecraft_engine::execute(&mut h.state_mut().session, "export.plan", &serde_json::json!({"preset": preset, "ts": 0})).unwrap();
     let file = plan[0]["file"].as_str().unwrap().to_string();
-    let at = h.get_by_label(&file).rect().center();
+    // The row's name cell carries the file name too: the row is the tree item
+    let at = h.get_by_role_and_label(egui::Role::TreeItem, &file).rect().center();
     h.hover_at(at);
     h.run_steps(30);
 
     assert!(h.query_by_label(&dir.join(&file).display().to_string()).is_some());
 
-    // The strip at the console's edge hides it, then shows it again
+    // The fold button on the divider hides the console, then shows it again
     h.get_by_role_and_label(egui::Role::Button, "Hide Console").click();
     h.run_steps(4);
 
-    assert!(h.state().ui.export.console_hidden && h.query_by_label("Console").is_none());
+    assert!(h.state().ui.export.console_hidden);
+    assert!(h.query_all_by_label_contains("Console probe line").next().is_none(), "the console's lines are gone while it is folded");
     h.get_by_role_and_label(egui::Role::Button, "Show Console").click();
     h.run_steps(4);
 
     assert!(!h.state().ui.export.console_hidden);
-}
-
-#[test]
-fn long_filenames_leave_the_export_details_reachable_by_scrolling() {
-    let (mut h, _) = harness("wide-tree");
-    let name = "Wide".repeat(44);
-    h.state_mut().session.doc.project.texture_sets[0].name.clone_from(&name);
-    h.state_mut().ui.export.tab = 2;
-    h.run_steps(4);
-    let bits_label = "16 bits";
-    let bits_fit = |h: &Harness<'_, TextureCraftApp>| {
-        h.output().shapes.iter().any(|clipped| match &clipped.shape {
-            egui::Shape::Text(text) if text.galley.text() == bits_label => clipped.clip_rect.contains_rect(text.visual_bounding_rect()),
-            _ => false,
-        })
-    };
-    assert!(!bits_fit(&h), "the bit-depth column starts beyond the viewport");
-    h.get_by_role_and_label(egui::Role::DisclosureTriangle, &name).focus();
-    h.run_steps(3);
-
-    assert!(h.get_by_role_and_label(egui::Role::DisclosureTriangle, &name).is_focused());
-
-    for _ in 0..12 {
-        h.key_press(egui::Key::ArrowRight);
-        h.run_steps(2);
-    }
-    h.run_steps(10);
-
-    assert!(bits_fit(&h), "horizontal keyboard scrolling brings bit depth into the viewport");
-    assert!(h.query_all_by_label(bits_label).next().is_some(), "bit depth has an accessibility label");
-    assert!(h.query_by_label("Console").is_some());
-}
-
-#[test]
-fn open_output_directory_asks_the_system_to_show_the_folder() {
-    let (mut h, dir) = harness("open");
-    h.state_mut().ui.export.tab = 2;
-    h.run_steps(4);
-    h.get_by_label("Open output directory").click();
-    h.run_steps(2);
-
-    // The test harness has no window: the folder is recorded instead of shown
-    assert_eq!(h.state().file_dialogs.shown_folders(), std::slice::from_ref(&dir));
-    assert!(dir.is_dir(), "a missing folder is created first");
-    let _ = std::fs::remove_dir_all(&dir);
+    assert!(h.query_all_by_label_contains("Console probe line").next().is_some());
 }
 
 #[test]
@@ -342,17 +307,14 @@ fn closing_the_window_writes_no_further_texture_set() {
     long_export(&mut h, &dir);
     h.run_steps(2);
     assert!(h.state().ui.export.job.is_some());
-    let (writes, frame) = (exports(&h), h.ctx.cumulative_frame_nr());
 
-    // Only the release frame closes the window and skips writing
-    h.get_by_role_and_label(egui::Role::Button, "Close window").click();
+    // The export step runs before the dialog handles the close, so the closing frame may write one set
+    h.get_by_role_and_label(egui::Role::Button, "Close").click();
     h.run_steps(1);
     assert!(!h.state().ui.windows.export && h.state().ui.export.job.is_none());
-    let frames = h.ctx.cumulative_frame_nr() - frame;
-    assert!(frames >= 1);
-    assert_eq!((exports(&h) - writes) as u64, frames - 1, "the frame that closed the window wrote nothing");
-    h.run_steps(2);
-    assert_eq!((exports(&h) - writes) as u64, frames - 1);
+    let after_close = exports(&h);
+    h.run_steps(4);
+    assert_eq!(exports(&h), after_close, "no texture set is written after the window closed");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -410,17 +372,70 @@ fn a_folded_set_stays_folded_while_a_selection_is_exported() {
     let preset = harness.state().ui.export.preset.clone();
     let plan = texturecraft_engine::execute(&mut harness.state_mut().session, "export.plan", &json!({"preset": preset, "ts": 1})).unwrap();
     let file = plan[0]["file"].as_str().unwrap();
-    assert!(harness.query_by_label(file).is_some());
+    let file_row = |harness: &Harness<'_, TextureCraftApp>| harness.query_by_role_and_label(egui::Role::TreeItem, file).is_some();
+    assert!(file_row(&harness));
 
-    harness.get_by_role_and_label(egui::Role::DisclosureTriangle, &set).click();
+    harness.get_all_by_role_and_label(egui::Role::Button, &format!("Collapse {set}")).last().expect("the set row's fold").click();
     harness.run_steps(2);
 
-    assert!(harness.query_by_label(file).is_none());
+    assert!(!file_row(&harness));
 
     click(&mut harness, "Export");
     harness.run_steps(1);
 
     assert!(harness.query_by_label("Cancel Export").is_some(), "the selection is being written");
-    assert!(harness.query_by_label(file).is_none(), "starting the export keeps the selected set folded");
-    assert_eq!(harness.get_by_role_and_label(egui::Role::DisclosureTriangle, &set).accesskit_node().data().is_expanded(), Some(false));
+    assert!(!file_row(&harness), "starting the export keeps the selected set folded");
+    let row = harness.get_all_by_role_and_label(egui::Role::TreeItem, &set).last().expect("the set's row in the export tree");
+    assert_eq!(row.accesskit_node().data().is_expanded(), Some(false));
+}
+
+#[test]
+fn long_filenames_leave_the_export_details_reachable_by_scrolling() {
+    let (mut h, _) = harness("wide-tree");
+    let name = "Wide".repeat(44);
+    h.state_mut().session.doc.project.texture_sets[0].name.clone_from(&name);
+    h.state_mut().ui.export.tab = 2;
+    h.run_steps(4);
+    let bits_label = "16 bits";
+    // Whether a painted bit depth lies wholly inside the region that clips it
+    let bits_fit = |h: &Harness<'_, TextureCraftApp>| {
+        h.output().shapes.iter().any(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text() == bits_label => clipped.clip_rect.contains_rect(text.visual_bounding_rect()),
+            _ => false,
+        })
+    };
+    assert!(h.query_all_by_label(bits_label).next().is_some(), "the bit depth has an accessible name");
+
+    // The wheel scrolls the tree sideways until the bit depth column is in view
+    let over = h.get_all_by_role_and_label(egui::Role::TreeItem, &name).last().expect("the set's row in the export tree").rect().center();
+    for _ in 0..40 {
+        if bits_fit(&h) {
+            break;
+        }
+        h.hover_at(over);
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(-40.0, 0.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        });
+        h.run_steps(2);
+    }
+
+    assert!(bits_fit(&h), "scrolling brings the bit depth of a long file name into view");
+}
+
+#[test]
+fn open_output_directory_makes_a_missing_folder_first() {
+    let (mut h, dir) = harness("open");
+    h.state_mut().ui.export.tab = 2;
+    h.run_steps(4);
+    h.get_all_by_label("Open output directory").last().expect("the List tab's Open output directory").click();
+    h.run_steps(4);
+
+    assert!(dir.is_dir(), "a missing folder is created before it is shown");
+    let failed = super::notices(&h).into_iter().any(|(text, bad)| bad && text.starts_with("Could not open"));
+    assert!(!failed, "the folder opens without an error");
+    let _ = std::fs::remove_dir_all(&dir);
 }

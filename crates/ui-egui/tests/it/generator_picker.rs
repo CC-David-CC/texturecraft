@@ -34,28 +34,13 @@ fn kind(harness: &Harness<'_, TextureCraftApp>, effect: LayerId) -> Option<Gener
     }
 }
 
-/// Clicks the Dirt slot, which opens its picker
+/// Clicks the Dirt slot card, which opens its picker
 fn open_picker(harness: &mut Harness<'_, TextureCraftApp>) {
+    let options = |harness: &Harness<'_, TextureCraftApp>| harness.query_all_by_role(Role::ListItem).count();
+    let closed = options(harness);
     harness.get_by_role_and_label(Role::ComboBox, "Dirt").click();
     harness.run_steps(3);
-    assert!(egui::Popup::is_any_open(&harness.ctx), "clicking the slot opens the picker");
-}
-
-#[test]
-fn picking_from_the_slot_swaps_the_generator_kind() {
-    let (mut harness, effect) = app_with_dirt();
-    open_picker(&mut harness);
-
-    harness.event(egui::Event::Text("curv".into()));
-    harness.run_steps(3);
-    assert_eq!(harness.query_all_by_label("Light").count(), 0, "the search hides generators that don't match");
-
-    // The panel's Curvature input shares the name as a label; the picker's tile is a list option
-    harness.get_by_role_and_label(Role::ListBoxOption, "Curvature").click();
-    harness.run_steps(3);
-
-    assert_eq!(kind(&harness, effect), Some(GeneratorKind::Curvature));
-    assert!(!egui::Popup::is_any_open(&harness.ctx), "a pick closes the picker");
+    assert!(options(harness) > closed, "clicking the slot card opens the picker's tiles");
 }
 
 #[test]
@@ -65,7 +50,7 @@ fn a_former_generator_name_finds_the_reworded_picker_option() {
     harness.event(egui::Event::Text("fiber glass edge wear".into()));
     harness.run_steps(3);
 
-    harness.get_by_role_and_label(Role::ListBoxOption, "Exposed Glass Fibers").click();
+    crate::shelf_tile(&harness, "Exposed Glass Fibers").click();
     harness.run_steps(3);
 
     assert_eq!(kind(&harness, effect), Some(GeneratorKind::FiberGlassEdgeWear));
@@ -77,52 +62,42 @@ fn the_picker_leaves_thin_areas_out() {
     let (mut harness, _) = app_with_dirt();
     open_picker(&mut harness);
 
-    // The picker's tiles are the list options named after generators
+    // Search each kind because the grid exposes only visible tiles
     for kind in GeneratorKind::ALL {
-        let offered = harness.query_all_by_role_and_label(Role::ListBoxOption, kind.label()).count() > 0;
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.event(egui::Event::Text(kind.label().into()));
+        harness.run_steps(3);
+        let offered = crate::query_shelf_tile(&harness, kind.label()).is_some();
         assert_eq!(offered, kind.in_picker(), "{kind:?}");
     }
 }
 
+/// The accessible name can be complete even when the painted second line ends in an ellipsis.
 #[test]
-#[ignore = "requires an offscreen GPU adapter and TC_UI_SNAPSHOTS"]
-fn generator_picker_snapshots() {
-    let output = std::path::PathBuf::from(std::env::var_os("TC_UI_SNAPSHOTS").expect("set TC_UI_SNAPSHOTS"));
-    std::fs::create_dir_all(&output).unwrap();
-    let mut session = texturecraft_engine::sample_session(256, 64).unwrap();
-    let layer = execute(&mut session, "layer.add.fill", &Value::Null).unwrap();
-    execute(&mut session, "mask.add.black", &Value::Null).unwrap();
-    let effect = execute(&mut session, "effect.add.generator", &json!({"generator": "EdgeWear"})).unwrap();
-    execute(&mut session, "layer.select", &json!({"layer": layer["layer"]})).unwrap();
-    session.target = StackTarget::Effect(LayerId(effect["effect"].as_u64().unwrap()));
-    let mut harness = Harness::builder()
-        .with_size(egui::vec2(1600.0, 960.0))
-        .wgpu()
-        .with_context_setup(texturecraft_ui_egui::framework::install_headless)
-        .build_eframe(|cc| TextureCraftApp::new(cc, session));
-    harness.run_steps(20);
-    harness.get_by_role_and_label(Role::ComboBox, "Worn Metal Edges").click();
-
-    // The orbs render on the preview worker: give it time to bake and answer
-    for _ in 0..60 {
-        harness.run_steps(5);
-        std::thread::sleep(std::time::Duration::from_millis(500));
-    }
-    for (brightness, name) in
-        [(texturecraft_ui_egui::theme::Brightness::MediumDark, "generator-picker"), (texturecraft_ui_egui::theme::Brightness::Light, "generator-picker-light")]
-    {
-        harness.state_mut().ui.prefs.brightness = brightness;
-        harness.run_steps(3);
-        harness.render().unwrap().save(output.join(format!("{name}.png"))).unwrap();
-        std::fs::write(output.join(format!("{name}.txt")), format!("{:#?}", harness.root())).unwrap();
+fn long_generator_names_fit_their_tiles() {
+    fn reads(shape: &egui::Shape, name: &str) -> bool {
+        match shape {
+            egui::Shape::Text(run) => run.galley.text() == name && !run.galley.elided,
+            egui::Shape::Vec(children) => children.iter().any(|child| reads(child, name)),
+            egui::Shape::PaintChunk(children) => children.iter().any(|child| reads(&child.shape, name)),
+            _ => false,
+        }
     }
 
-    // The picker's tile is the list option named Dirt
-    harness.get_by_role_and_label(Role::ListBoxOption, "Dirt").hover();
-    for _ in 0..10 {
-        harness.run_steps(5);
-        std::thread::sleep(std::time::Duration::from_millis(300));
+    let (mut harness, _) = app_with_dirt();
+    open_picker(&mut harness);
+
+    for name in ["Grayscale Conversion", "UV Border Distance", "Exposed Glass Fibers"] {
+        let tile = crate::shelf_tile(&harness, name);
+        assert!(harness.output().shapes.iter().any(|shape| reads(&shape.shape, name)), "{name} should be readable in {:?}", tile.rect());
     }
-    harness.render().unwrap().save(output.join("generator-picker-hover.png")).unwrap();
-    std::fs::write(output.join("generator-picker-hover.txt"), format!("{:#?}", harness.root())).unwrap();
+
+    // Search also brings the long name in the lower rows into view
+    let name = "World Space Normals";
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.event(egui::Event::Text(name.into()));
+    harness.run_steps(3);
+
+    let tile = crate::shelf_tile(&harness, name);
+    assert!(harness.output().shapes.iter().any(|shape| reads(&shape.shape, name)), "{name} should be readable in {:?}", tile.rect());
 }

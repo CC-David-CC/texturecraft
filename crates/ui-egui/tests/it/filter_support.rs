@@ -2,7 +2,7 @@
 
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 use texturecraft_engine::core::{EffectKind, Filter, LayerId};
 use texturecraft_engine::{StackTarget, execute};
@@ -56,12 +56,13 @@ pub(crate) fn click_at(harness: &mut Harness<'_, TextureCraftApp>, pos: egui::Po
     harness.run_steps(3);
 }
 
-/// Pick `option` of a setting shown as a boxed switch where its words fit, or as a dropdown showing `current` where they don't
+/// Pick `option` of a setting shown as segments, one per option, or as a select whose value is `current`
 pub(crate) fn pick(harness: &mut Harness<'_, TextureCraftApp>, current: &str, option: &str) {
     if let Some(segment) = harness.query_by_role_and_label(Role::RadioButton, option).map(|node| node.rect()) {
         click_at(harness, segment.center());
     } else {
-        let list = harness.get_by_role_and_label(Role::ComboBox, current).rect();
+        // A select is named by its row and reports the option it holds as its value
+        let list = harness.query_all_by_role(Role::ComboBox).find(|node| node.accesskit_node().value().as_deref() == Some(current)).unwrap().rect();
         click_at(harness, list.center());
         let choice = harness.get_by_label(option).rect();
         click_at(harness, choice.center());
@@ -119,4 +120,15 @@ pub(crate) fn undo_depth(harness: &Harness<'_, TextureCraftApp>) -> usize {
 pub(crate) fn undo(harness: &mut Harness<'_, TextureCraftApp>) {
     harness.state_mut().session.undo().unwrap();
     harness.run_steps(2);
+}
+
+/// The rect of the filter card of the selected filter effect, named after its filter ("Filter effect" while empty); `None` while Properties does not show it
+pub(crate) fn filter_card_rect(harness: &Harness<'_, TextureCraftApp>) -> Option<egui::Rect> {
+    let texturecraft_engine::StackTarget::Effect(effect) = harness.state().session.target else { return None };
+    let name = match filter_of(harness, effect) {
+        Filter::Empty => "Filter effect".to_owned(),
+        filter => filter.label().to_owned(),
+    };
+    // The card is a picker field: the effect's row in the Layers panel carries the same name
+    harness.query_all_by_role_and_label(Role::ComboBox, &name).map(|node| node.rect()).min_by(|a, b| a.top().total_cmp(&b.top()))
 }

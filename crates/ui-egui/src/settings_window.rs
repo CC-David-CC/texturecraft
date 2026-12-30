@@ -1,28 +1,42 @@
-//! Edit > Settings: the General, Shortcuts and Libraries pages chosen in the left column. Changes
-//! wait in a working copy until OK applies and keeps them; Cancel or closing the window drops them.
+//! Edit > Settings: the framework preferences window over the General, Shortcuts, Libraries and AI Agents pages.
+//! Changes wait in a working copy until OK or Apply applies and keeps them; Cancel or closing the window drops them.
 
-use egui::{Color32, Response, RichText, Ui, vec2};
-use egui_phosphor::regular as ic;
+use craft::behavior::IconId;
+use craft::color_ui::ui::{ColorPopover, PickedColor, ScreenPickGesture};
+#[cfg(not(target_arch = "wasm32"))]
+use craft::host::PickRequest;
+use craft::theme::Srgba;
+use craft::theme::variant::Tone;
+use craft::ui::buttons::{Button, IconButton};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing, TooltipSpec, clicked};
+use craft::ui::layout_components::Row;
+use craft::ui::notices::{Notice, NoticeLayout};
+#[cfg(not(target_arch = "wasm32"))]
+use craft::ui::patterns::form_dialogs::{BrowseLook, PathRow};
+use craft::ui::patterns::preferences::{GroupSpec, PrefValue, PreferencesMode, PreferencesWindow, RowKind, RowSpec};
+use craft::ui::runtime::env::Label;
+#[cfg(not(target_arch = "wasm32"))]
+use craft::ui::runtime::env::UnitKind;
+use craft::ui::text::{NumberField, TextField};
+use egui::Ui;
 
 use crate::TextureCraftApp;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::file_dialogs::{Bound, FileDialog};
+use crate::file_dialogs::Bound;
 use crate::i18n::{LANGUAGES, SYSTEM_LANGUAGE, n_, tr, trf};
-use crate::state::{CAMERA_SPEED_RANGE, LibraryLocation, Prefs};
-use crate::theme::{Tokens, caption};
-use crate::unavailable::NOT_AVAILABLE;
-use crate::widgets::icon_button;
+use crate::project_form::NOT_AVAILABLE;
+use crate::state::{CAMERA_SPEED_RANGE, Prefs};
+use crate::zoom_axis::ZoomAxis;
 
+mod libraries_page;
 mod settings_draft;
-#[cfg(not(target_arch = "wasm32"))]
-mod settings_folder;
 mod settings_page;
+pub(crate) mod shortcuts_page;
 
 #[cfg(not(target_arch = "wasm32"))]
 use settings_draft::AGENTS;
 pub use settings_draft::SettingsDraft;
-#[cfg(not(target_arch = "wasm32"))]
-use settings_folder::SettingsFolder;
+use settings_draft::SettingsHost;
 pub use settings_page::SettingsPage;
 
 /// The Libraries page's note on when locations can change.
@@ -34,166 +48,148 @@ pub const GPU_RAYTRACING_UNAVAILABLE: &str = n_("GPU raytracing not available fo
 /// The footer's text while two shortcuts share a key combination.
 pub const SHORTCUT_ERRORS: &str = n_("One or several errors have been found in Shortcuts settings");
 
-/// MiB per point of dragging the cache budget
-const CACHE_BUDGET_DRAG_SPEED: f64 = 8.0;
+/// The purpose the data folder's folder dialog is filed under.
+#[cfg(not(target_arch = "wasm32"))]
+const DATA_FOLDER_PICK: &str = "settings.dataFolder";
+/// The purpose the Libraries page's folder dialog is filed under.
+#[cfg(not(target_arch = "wasm32"))]
+const LIBRARY_PICK: &str = "settings.libraryPath";
 
-/// The width of the left column of a row and of a page's controls.
-const LABEL_WIDTH: f32 = 176.0;
-const CONTROL_WIDTH: f32 = 340.0;
-const PAGE_WIDTH: f32 = 560.0;
-const MAX_PAGE_HEIGHT_POINTS: f32 = 520.0;
-// Reserve room for the title bar, window margins, separator and footer buttons
-const WINDOW_CHROME_HEIGHT_POINTS: f32 = 112.0;
-// Leave room for the column gap, layout spacing and scroll bar
-const CONTENT_WIDTH_ALLOWANCE_POINTS: f32 = 32.0;
-/// The page buttons of the left column.
-const PAGE_BUTTON: egui::Vec2 = vec2(84.0, 80.0);
-const PAGE_ICON_SIZE: f32 = 44.0;
+/// The GPU memory budget in MB that unticking Auto starts from.
+const CHOSEN_GPU_MEMORY_START_MB: u32 = 4096;
 
-/// The Settings window, while `windows.settings` is set.
-pub(crate) fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
+/// The Background color row's two sides, top then bottom: the well's name, which also names its eyedropper.
+const BACKGROUND_SIDES: [&str; 2] = [n_("Top background"), n_("Bottom background")];
+
+/// The ids of the Layer compositing choice.
+const COMPOSITING_GPU: &str = "gpu";
+const COMPOSITING_CPU: &str = "cpu";
+/// The one Viewport Scaling the app has.
+const VIEWPORT_SCALING_AUTO: &str = "auto";
+
+/// The keys of the General page's rows: the row specs, the edits [`set_general`] takes and the custom rows
+/// [`general_row`] draws name each row by them.
+mod key {
+    pub(super) const LANGUAGE: &str = "general.language";
+    pub(super) const KEYBOARD_HELPER: &str = "general.keyboardHelper";
+    pub(super) const WORLD_AXES: &str = "general.worldAxes";
+    pub(super) const BACKGROUND: &str = "general.background";
+    pub(super) const ONLY_SELECTED: &str = "general.onlySelectedMaterial";
+    pub(super) const VIEWPORT_SCALING: &str = "general.viewportScaling";
+    pub(super) const COMPOSITING: &str = "general.layerCompositing";
+    pub(super) const GPU_BUDGET: &str = "general.gpuMemoryBudget";
+    pub(super) const START_PREVIEW: &str = "general.lowResolutionPreview";
+    pub(super) const UV_SCALE: &str = "general.defaultUvScale";
+    pub(super) const SIMPLIFIED_THUMBNAILS: &str = "general.simplifiedThumbnails";
+    pub(super) const ROTATION_SPEED: &str = "general.rotationSpeed";
+    pub(super) const ZOOM_SPEED: &str = "general.zoomSpeed";
+    pub(super) const ZOOM_INVERSE: &str = "general.zoomInverse";
+    pub(super) const WHEEL_SPEED: &str = "general.wheelSpeed";
+    pub(super) const WHEEL_INVERSE: &str = "general.wheelInverse";
+    pub(super) const ZOOM_AXIS: &str = "general.zoomAxis";
+    pub(super) const SAVE_PREPROCESSED: &str = "general.savePreprocessedScenes";
+    pub(super) const LIVE_PREVIEW_BAKING: &str = "general.livePreviewBaking";
+    pub(super) const GPU_RAYTRACING: &str = "general.gpuRaytracing";
+    pub(super) const GPU_RAYTRACING_NOTE: &str = "general.gpuRaytracingNote";
+    pub(super) const LOCAL_CACHE: &str = "general.localCacheDirectory";
+    pub(super) const CACHE_BUDGET: &str = "general.cacheBudget";
+    pub(super) const PREVIEW_SHADER: &str = "general.previewShader";
+    pub(super) const CACHE_DIRECTORY: &str = "general.cacheDirectory";
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) const DATA_FOLDER: &str = "general.dataFolder";
+    pub(super) const HARDWARE_ACCELERATION: &str = "general.hardwareAcceleration";
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) const WORK_THREADS: &str = "general.workThreads";
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) const RESERVED_CORES: &str = "general.reservedCores";
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) const SAVE_RAM: &str = "general.saveRamPercent";
+    pub(super) const PROJECT_OPEN_LIMIT: &str = "general.projectOpenLimit";
+    pub(super) const UNDO_STEPS: &str = "general.undoHistorySteps";
+    pub(super) const RECENT_PROJECTS: &str = "general.recentProjectsLimit";
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) const AUTOSAVE: &str = "general.autosaveMinutes";
+}
+
+/// The Settings window, while `windows.settings` is set. The working copy lives in `windows.settings_draft` between
+/// passes (the control channel merges its changes into it) and the page list's state in `windows.settings_state`.
+///
+/// A frame can run two passes: the window applies only its own pass's input, and a screen pick's answer is taken from
+/// the app once, by the pass that finds it, into the working copy both passes share.
+pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut Ui) {
     if !app.ui.windows.settings {
         app.ui.windows.settings_draft = None;
-        crate::keymap::stop_settings_capture(ctx);
         return;
     }
 
     let mut draft = app.ui.windows.settings_draft.take().unwrap_or_else(|| SettingsDraft::of(app));
-    let mut open = true;
-    let (mut ok, mut cancel) = (false, false);
-    #[cfg(not(target_arch = "wasm32"))]
-    let mut pick = None;
-    let project_open = app.session.project_open;
-
-    // A language whose script no font draws is listed by its English name and disabled
-    let drawable = LANGUAGES.each_ref().map(|l| crate::fonts::Script::of_language(l.code).is_none_or(|s| app.fonts.covers(s)));
-    #[cfg(not(target_arch = "wasm32"))]
-    let resources = settings_resources(ctx);
-
-    let viewport = ctx.content_rect();
-    let page_height = (viewport.height() - WINDOW_CHROME_HEIGHT_POINTS).clamp(0.0, MAX_PAGE_HEIGHT_POINTS);
-    let frame_width = egui::Frame::window(&ctx.global_style()).total_margin().sum().x;
-    let content_width = (viewport.width() - frame_width).clamp(0.0, PAGE_BUTTON.x + PAGE_WIDTH + CONTENT_WIDTH_ALLOWANCE_POINTS);
-
-    // The AI Agents page: on the desktop, where the window can take agents
-    let agents_page = agents_page_shown(app);
-    if draft.page == SettingsPage::Agents && !agents_page {
-        draft.page = SettingsPage::General;
+    for index in 0..BACKGROUND_SIDES.len() {
+        if let Some(linear) = crate::color_bar::take_picked(app, background_owner(index)) {
+            draft.prefs.background[index] = linear;
+        }
     }
 
-    // The shortcut checker follows the working copy, so the page icon and the footer know of a shared shortcut
-    crate::keymap::follow(&mut app.settings_bindings, &draft.keymap, ctx);
-    let shortcut_conflict = crate::keymap::has_conflict(&app.settings_bindings);
-
-    crate::windows::window("settings", tr("Settings"), &mut open)
-        .default_size(vec2(content_width + frame_width, page_height + WINDOW_CHROME_HEIGHT_POINTS))
-        .show(ctx, |ui| {
-            // Measure the footer through layout, then let the pages use only what remains
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                ui.horizontal(|ui| {
-                    if shortcut_conflict {
-                        let danger = Tokens::get(ui.ctx()).danger;
-                        ui.label(RichText::new(format!("{} {}", ic::WARNING, tr(SHORTCUT_ERRORS))).color(danger));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        cancel = ui.add(egui::Button::new(tr("Cancel")).min_size(vec2(100.0, 0.0))).clicked();
-                        ok = ui.add_enabled(!shortcut_conflict, egui::Button::new(tr("OK")).min_size(vec2(100.0, 0.0))).clicked();
-                    });
-                });
-                ui.separator();
-                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                    let page_height = ui.available_height().max(0.0);
-                    ui.horizontal_top(|ui| {
-                        egui::ScrollArea::vertical().id_salt("settings_navigation").min_scrolled_height(0.0).max_height(page_height).show(ui, |ui| {
-                            ui.vertical(|ui| {
-                                ui.set_width(PAGE_BUTTON.x);
-                                for page in SettingsPage::ALL.into_iter().chain(agents_page.then_some(SettingsPage::Agents)) {
-                                    let warn = page == SettingsPage::Shortcuts && shortcut_conflict;
-                                    if page_button(ui, page, draft.page == page, warn).clicked() {
-                                        draft.page = page;
-                                    }
-                                    ui.add_space(6.0);
-                                }
-                            });
-                        });
-                        ui.add_space(8.0);
-                        egui::ScrollArea::both()
-                            .id_salt(("settings_page", draft.page as u8))
-                            .content_margin(crate::windows::dialog_scroll_margin(ui))
-                            .auto_shrink([false, false])
-                            .min_scrolled_width(0.0)
-                            .min_scrolled_height(0.0)
-                            .max_height(page_height)
-                            .show(ui, |ui| {
-                                ui.vertical(|ui| {
-                                    ui.set_min_width(PAGE_WIDTH);
-                                    match draft.page {
-                                        SettingsPage::General => {
-                                            general(
-                                                ui,
-                                                &mut draft.prefs,
-                                                &drawable,
-                                                #[cfg(not(target_arch = "wasm32"))]
-                                                resources,
-                                                #[cfg(not(target_arch = "wasm32"))]
-                                                &mut pick,
-                                            );
-                                        }
-                                        SettingsPage::Shortcuts => {
-                                            crate::keymap::actions_page(
-                                                ui,
-                                                app.account_project(),
-                                                &mut draft.keymap,
-                                                &app.bindings,
-                                                &mut app.settings_bindings,
-                                            );
-                                        }
-                                        SettingsPage::Agents =>
-                                        {
-                                            #[cfg(not(target_arch = "wasm32"))]
-                                            if let Some(agents) = &app.agents {
-                                                let status = agents.status().clone();
-                                                let mcp_flag = agents.mcp_flag();
-                                                craft_automation::ui::agents::AgentsPage::new(AGENTS, &mut draft.agents, &status).mcp_flag(mcp_flag).show(ui);
-                                                if !mcp_flag {
-                                                    own_consent(ui, &mut draft.agents, &status);
-                                                }
-                                            }
-                                        }
-                                        SettingsPage::Libraries => {
-                                            libraries(
-                                                ui,
-                                                &mut draft,
-                                                project_open,
-                                                #[cfg(not(target_arch = "wasm32"))]
-                                                &mut pick,
-                                            );
-                                        }
-                                    }
-                                });
-                            });
-                    });
-                });
-            });
-        });
-
-    // The Shortcuts page can introduce a conflict after the footer was drawn
-    let ok = ok && !crate::keymap::has_conflict(&app.settings_bindings);
-    app.ui.windows.settings_page = draft.page;
-    if draft.page != SettingsPage::Shortcuts || ok || cancel || !open {
-        crate::keymap::stop_settings_capture(ctx);
+    let mut state = std::mem::take(&mut app.ui.windows.settings_state);
+    if SettingsPage::from_id(&state.selected) == Some(SettingsPage::Agents) && !agents_page_shown(app) {
+        state.selected = SettingsPage::General.id().to_owned();
     }
-    if ok {
-        apply(app, draft);
-    } else if !(cancel || !open) {
+
+    let shown = GeneralShown::of(app, &draft.prefs, ui.ctx());
+    // Cores kept for the UI holds this machine's count at most: a preference saved on a larger machine, or an edit
+    // past the count, comes down to it
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        draft.prefs.reserved_cores = draft.prefs.reserved_cores.min(shown.cores);
+    }
+    let mut host = SettingsHost {
+        app: &mut *app,
+        draft: &mut draft,
+        ctx: ui.ctx().clone(),
+        shown,
+        #[cfg(not(target_arch = "wasm32"))]
+        ask_data_folder: false,
+        #[cfg(not(target_arch = "wasm32"))]
+        ask_library_folder: false,
+    };
+    host.follow();
+    // In-app like production, with OK and Cancel only.
+    // PLAN: assumed `PreferencesWindow::hide_apply()` flag (chrome-w2, ruling #34)
+    let output =
+        PreferencesWindow::new(Bind::bound(&mut state)).mode(PreferencesMode::Staged).embedded().hide_apply().title(tr("Settings")).show(ui, &mut host);
+    #[cfg(not(target_arch = "wasm32"))]
+    let (ask_data_folder, ask_library_folder) = (host.ask_data_folder, host.ask_library_folder);
+
+    app.ui.windows.settings_state = state;
+    if output.closed.is_some() {
+        // OK has applied the working copy already (the window's apply); Cancel and the window's close drop it.
+        app.ui.windows.settings = false;
+        app.ui.windows.settings_draft = None;
+    } else {
         app.ui.windows.settings_draft = Some(draft);
     }
-    app.ui.windows.settings = !(ok || cancel || !open);
 
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(pick) = pick {
-        ask_folder(app, pick);
+    if ask_data_folder {
+        ask_folder(app);
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if ask_library_folder {
+        ask_library_folder_dialog(app);
+    }
+}
+
+/// The ids of the Settings pages, in page-list order, for the automation's page names.
+// PLAN: assumed `page_ids() -> Vec<&'static str>` for chrome-w18 (ruling #42)
+pub fn page_ids() -> Vec<&'static str> {
+    let pages = SettingsPage::ALL.into_iter().map(SettingsPage::id);
+    #[cfg(not(target_arch = "wasm32"))]
+    let pages = pages.chain([SettingsPage::Agents.id()]);
+    pages.collect()
+}
+
+/// The screen pick owner of the Background color row's side `index`.
+fn background_owner(index: usize) -> (&'static str, usize) {
+    ("settings_background", index)
 }
 
 /// Whether Edit > Settings shows the AI Agents page: on the desktop, where the window can take agents (not a Nightly
@@ -203,36 +199,70 @@ fn agents_page_shown(app: &TextureCraftApp) -> bool {
     app.agents.is_some()
 }
 
-/// Under the AI Agents page without the suite's `AI-MCP` flag: TextureCraft's own consent (`connectAgents`, off by
-/// default), what it does, and where the link stands (the shared page shows its status only with the flag).
-#[cfg(not(target_arch = "wasm32"))]
-fn own_consent(ui: &mut Ui, draft: &mut craft_ui::patterns::preferences::SettingsDraft, status: &craft_automation::agents::AgentLinkStatus) {
-    let key = format!("{AGENTS}.{}", texturecraft_automation::agents::CONNECT_AGENTS);
-    let mut on = draft.get::<bool>(&key).unwrap_or(false);
-    ui.add_space(6.0);
-    if ui.checkbox(&mut on, tr("Let AI agents use this window")).changed() {
-        draft.set(&key, &on);
-    }
-    ui.label(tr("AI apps on this computer then reach this window through texturecraft-cli mcp, which finds it by itself."));
-    let env = craft_ui::runtime::env::Env::of(ui);
-    let words = env.words::<craft_automation::ui::agents::AgentsWords>();
-    let line = if status.launch_flags {
-        words.managed.as_str().to_owned()
-    } else if let Some(problem) = &status.problem {
-        words.problem(problem, texturecraft_automation::agents::APP_NAME)
-    } else if let Some(port) = status.port {
-        words.listening.fill(&[("port", &port.to_string())])
-    } else {
-        tr("Agents can't connect now.").to_owned()
-    };
-    // The link's state changes on its own (a busy port retried, a switch elsewhere), so it is announced.
-    let response = ui.label(line);
-    ui.ctx().accesskit_node_builder(response.id, |node| node.set_live(egui::accesskit::Live::Polite));
-}
-
 #[cfg(target_arch = "wasm32")]
 fn agents_page_shown(_: &TextureCraftApp) -> bool {
     false
+}
+
+/// The AI Agents page: the shared page over the agent settings and, without the suite's `AI-MCP` flag, TextureCraft's
+/// own consent under it. Returns whether the working copy changed.
+#[cfg(not(target_arch = "wasm32"))]
+fn agents_page(app: &TextureCraftApp, draft: &mut SettingsDraft, ui: &mut Ui) -> bool {
+    let Some(agents) = &app.agents else { return false };
+    let status = agents.status().clone();
+    let mcp_flag = agents.mcp_flag();
+    let mut changed = craft::automation::ui::agents::AgentsPage::new(AGENTS, &mut draft.agents, &status).mcp_flag(mcp_flag).show(ui).changed;
+    if !mcp_flag {
+        changed |= own_consent(ui, &mut draft.agents, &status);
+    }
+    changed
+}
+
+#[cfg(target_arch = "wasm32")]
+fn agents_page(_: &TextureCraftApp, _: &mut SettingsDraft, _: &mut Ui) -> bool {
+    false
+}
+
+/// Under the AI Agents page without the suite's `AI-MCP` flag: TextureCraft's own consent (`connectAgents`, off by
+/// default), what it does, and where the link stands (the shared page shows its status only with the flag). Returns
+/// whether the consent changed.
+#[cfg(not(target_arch = "wasm32"))]
+fn own_consent(ui: &mut Ui, draft: &mut craft::ui::patterns::preferences::SettingsDraft, status: &craft::automation::agents::AgentLinkStatus) -> bool {
+    use craft::automation::ui::agents::AgentsWords;
+    use craft::ui::choice::Checkbox;
+    use craft::ui::contract::{FieldLayout, Politeness};
+    use craft::ui::display::Text;
+    use craft::ui::form::Field;
+    use craft::ui::runtime::env::Env;
+
+    let key = format!("{AGENTS}.{}", texturecraft_automation::agents::CONNECT_AGENTS);
+    let on = draft.get::<bool>(&key).unwrap_or(false);
+    let mut next = None;
+    Field::new(tr("Let AI agents use this window")).id_salt("connect_agents").layout(FieldLayout::After).show(ui, |ui, _| {
+        next = Checkbox::new(Bind::given(on)).show(ui).events.landed().copied();
+    });
+    let changed = next.is_some_and(|next| next != on);
+    if changed {
+        draft.set(&key, &!on);
+    }
+    Text::new(tr("AI apps on this computer then reach this window through texturecraft-cli mcp, which finds it by itself.")).show(ui);
+
+    let env = Env::of(ui);
+    let words = env.words::<AgentsWords>();
+    let (tone, line) = if status.launch_flags {
+        (Tone::Neutral, words.managed.as_str().to_owned())
+    } else if let Some(problem) = &status.problem {
+        (Tone::Neutral, words.problem(problem, texturecraft_automation::agents::APP_NAME))
+    } else if let Some(port) = status.port {
+        (Tone::Neutral, words.listening.fill(&[("port", &port.to_string())]))
+    } else if status.starting {
+        (Tone::Neutral, words.starting.as_str().to_owned())
+    } else {
+        (Tone::Neutral, tr("Agents can't connect now.").to_owned())
+    };
+    // The link's state changes on its own (a busy port retried, a switch elsewhere), so it is announced.
+    Notice::new(tone, Label::from(line)).layout(NoticeLayout::Inline).announce(Politeness::Polite).show(ui);
+    changed
 }
 
 /// OK on the AI Agents page: the agent settings saved where `texturecraft-cli mcp` reads them and applied to the
@@ -279,122 +309,34 @@ fn apply(app: &mut TextureCraftApp, draft: SettingsDraft) {
     }
 }
 
-/// The folder dialog of the data folder or of the Libraries page's Path, answered into the working copy.
+/// The data folder's folder dialog, answered into the working copy of the window that asked.
 #[cfg(not(target_arch = "wasm32"))]
-fn ask_folder(app: &mut TextureCraftApp, pick: SettingsFolder) {
+fn ask_folder(app: &mut TextureCraftApp) {
     let Some(draft) = &app.ui.windows.settings_draft else { return };
 
     let bound = Bound::Settings(draft.id);
-    match pick {
-        SettingsFolder::DataFolder => {
-            let start = crate::data_folder(&draft.prefs.data_folder);
-            app.ask_file(FileDialog::folder().directory(start), bound, |app, paths| {
-                if let (Some(dir), Some(draft)) = (paths.first(), app.ui.windows.settings_draft.as_mut()) {
-                    draft.prefs.data_folder = dir.display().to_string();
-                }
-            });
+    let start = crate::data_folder(&draft.prefs.data_folder);
+    app.ask_file(PickRequest::folder(DATA_FOLDER_PICK).directory(start), bound, |app, paths| {
+        if let (Some(dir), Some(draft)) = (paths.first(), app.ui.windows.settings_draft.as_mut()) {
+            draft.prefs.data_folder = dir.display().to_string();
         }
-        SettingsFolder::LibraryPath => {
-            let start = Some(std::path::PathBuf::from(draft.library_path.trim())).filter(|path| path.is_dir()).unwrap_or_else(crate::data_dir);
-            app.ask_file(FileDialog::folder().directory(start), bound, |app, paths| {
-                if let (Some(dir), Some(draft)) = (paths.first(), app.ui.windows.settings_draft.as_mut()) {
-                    draft.library_path = dir.display().to_string();
-                }
-            });
-        }
-    }
-}
-
-/// A page of the left column: a big icon over its caption, the caption highlighted when chosen.
-fn page_button(ui: &mut Ui, page: SettingsPage, selected: bool, warn: bool) -> Response {
-    let tk = Tokens::get(ui.ctx());
-    let label = tr(page.label());
-    let (rect, response) = ui.allocate_exact_size(PAGE_BUTTON, egui::Sense::click());
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, label));
-    let icon_color = if selected {
-        tk.accent
-    } else if response.hovered() {
-        tk.text_strong
-    } else {
-        tk.text
-    };
-    let painter = ui.painter();
-    painter.text(rect.center_top() + vec2(0.0, 4.0), egui::Align2::CENTER_TOP, page.icon(), egui::FontId::proportional(PAGE_ICON_SIZE), icon_color);
-    let text_color = if selected { tk.accent } else { tk.text };
-    let text = painter.text(rect.center_bottom() - vec2(0.0, 6.0), egui::Align2::CENTER_BOTTOM, label, egui::FontId::proportional(12.5), text_color);
-    if warn {
-        // The warning overlay on the icon
-        painter.text(rect.center_top() + vec2(PAGE_ICON_SIZE * 0.5, 4.0), egui::Align2::CENTER_TOP, ic::WARNING, egui::FontId::proportional(18.0), tk.danger);
-    }
-    if selected {
-        painter.rect_stroke(text.expand2(vec2(3.0, 1.0)), 2.0, egui::Stroke::new(1.0, tk.accent), egui::StrokeKind::Outside);
-    }
-    response
-}
-
-/// `response` of a disabled control says the function is not available yet.
-fn not_available(response: Response) -> Response {
-    response.on_disabled_hover_text(tr(NOT_AVAILABLE))
-}
-
-/// The GPU memory budget a user starts from when turning Auto off
-const CHOSEN_GPU_MEMORY_START_MB: u32 = 4096;
-
-/// A row of a section: `label` on the left, `control` beside it.
-fn row<R>(ui: &mut Ui, label: &str, control: impl FnOnce(&mut Ui, egui::Id) -> R) -> R {
-    ui.horizontal(|ui| {
-        ui.add_space(12.0);
-        let label = ui
-            .vertical(|ui| {
-                ui.set_width(LABEL_WIDTH);
-                ui.add(egui::Label::new(label).wrap())
-            })
-            .inner;
-        control(ui, label.id)
-    })
-    .inner
-}
-
-/// A section caption with the space above it.
-fn section(ui: &mut Ui, title: &str) {
-    ui.add_space(10.0);
-    ui.label(caption(tr(title)));
-    ui.add_space(2.0);
-}
-
-/// A check box in the right column of a row labelled `label`.
-fn check(ui: &mut Ui, label: egui::Id, checked: &mut bool) {
-    ui.add(egui::Checkbox::without_text(checked)).labelled_by(label);
-}
-
-/// A check box with its text.
-fn text_check(ui: &mut Ui, text: &str, checked: &mut bool) {
-    ui.horizontal(|ui| {
-        ui.add_space(12.0);
-        ui.checkbox(checked, tr(text));
     });
 }
 
-/// A disabled check box with its text.
-fn disabled_text_check(ui: &mut Ui, text: &str, mut checked: bool) {
-    ui.horizontal(|ui| {
-        ui.add_space(12.0);
-        not_available(ui.add_enabled(false, egui::Checkbox::new(&mut checked, tr(text))));
+/// The Libraries page's folder dialog, answered into the working copy of the window that asked, so a reopened window
+/// never takes an old answer. It starts in the typed folder, else the data folder.
+#[cfg(not(target_arch = "wasm32"))]
+fn ask_library_folder_dialog(app: &mut TextureCraftApp) {
+    let Some(draft) = &app.ui.windows.settings_draft else { return };
+
+    let bound = Bound::Settings(draft.id);
+    let typed = draft.library_path.trim();
+    let start = if typed.is_empty() { crate::data_dir() } else { std::path::PathBuf::from(typed) };
+    app.ask_file(PickRequest::folder(LIBRARY_PICK).directory(start), bound, |app, paths| {
+        if let (Some(dir), Some(draft)) = (paths.first(), app.ui.windows.settings_draft.as_mut()) {
+            draft.library_path = dir.display().to_string();
+        }
     });
-}
-
-/// A slider row: `label` and the value above the track, whole steps shown without decimals.
-fn speed_slider(ui: &mut Ui, label: &str, value: &mut f32, width: f32) -> Response {
-    ui.vertical(|ui| {
-        ui.set_width(width);
-        let decimals = if value.fract() == 0.0 { 0 } else { 1 };
-        let response = crate::widgets::slider(ui, label, value, CAMERA_SPEED_RANGE, decimals);
-
-        // Tenths: the shown value is the value used
-        *value = ((*value * 10.0).round() / 10.0).clamp(*CAMERA_SPEED_RANGE.start(), *CAMERA_SPEED_RANGE.end());
-        response
-    })
-    .inner
 }
 
 /// Whether the platform or a missing adapter name rules out GPU baking.
@@ -411,464 +353,460 @@ pub fn gpu_raytracing_check(adapter_supports_raytracing: bool, stored: bool) -> 
     (supported, supported && stored)
 }
 
-/// The Max CPU threads slider's position for a stored `work_threads`: 0 (every thread) is the
-/// slider's end, the core count.
+/// The Max CPU threads field's value for a stored `work_threads`: 0 (every thread) is the
+/// field's end, the core count.
 #[cfg(not(target_arch = "wasm32"))]
 fn work_threads_shown(work_threads: u32, cores: u32) -> u32 {
     if work_threads == 0 { cores } else { work_threads.min(cores).max(1) }
 }
 
-/// The stored `work_threads` for the slider at `threads`: its end keeps 0, so every thread works
+/// The stored `work_threads` for the field at `threads`: its end keeps 0, so every thread works
 /// on any machine.
 #[cfg(not(target_arch = "wasm32"))]
 fn work_threads_stored(threads: u32, cores: u32) -> u32 {
     if threads >= cores { 0 } else { threads }
 }
 
-/// The note right of a core slider: how many cores this machine has.
+/// The note after a core field: how many cores this machine has.
 #[cfg(not(target_arch = "wasm32"))]
-fn cores_in_total(ui: &mut Ui, cores: u32) {
-    let tk = Tokens::get(ui.ctx());
-    ui.label(RichText::new(trf("{count} cores in total", &[("count", &cores)])).color(tk.text_dim));
+fn cores_in_total(cores: u32) -> String {
+    trf("{count} cores in total", &[("count", &cores)])
 }
 
-/// The General page.
-fn general(
-    ui: &mut Ui,
-    prefs: &mut Prefs,
-    drawable: &[bool],
-    #[cfg(not(target_arch = "wasm32"))] (available_cores, available_ram_bytes): (u32, u64),
-    #[cfg(not(target_arch = "wasm32"))] pick: &mut Option<SettingsFolder>,
-) {
-    let tokens = Tokens::get(ui.ctx());
-    section(ui, n_("INTERFACE OPTIONS"));
-    row(ui, tr("Language"), |ui, label| {
-        let selected = if prefs.language == SYSTEM_LANGUAGE {
-            tr("Default (System Language)")
-        } else {
-            LANGUAGES.iter().find(|l| l.code == prefs.language).map_or(tr("Default (System Language)"), |l| l.name)
-        };
-        egui::ComboBox::from_id_salt("settings_language")
-            .width(CONTROL_WIDTH)
-            .height(320.0)
-            .selected_text(selected)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut prefs.language, SYSTEM_LANGUAGE.to_owned(), tr("Default (System Language)"));
-                for (l, ok) in LANGUAGES.iter().zip(drawable).filter(|(l, _)| crate::i18n::available(l.code)) {
-                    let item = egui::Button::selectable(l.code == prefs.language, if *ok { l.name } else { l.english });
-                    if ui.add_enabled(*ok, item).on_disabled_hover_text(tr("No font on this system can show this language")).clicked() {
-                        prefs.language = l.code.to_owned();
-                    }
-                }
-            })
-            .response
-            .labelled_by(label);
-    });
-    row(ui, tr("Show keyboard helper"), |ui, label| check(ui, label, &mut prefs.show_keyboard_helper));
-    row(ui, tr("Show world axes"), |ui, label| check(ui, label, &mut prefs.show_world_axes));
-    row(ui, tr("Background color"), |ui, _| {
-        for (index, side, name) in [(0, "top", "Top background"), (1, "bottom", "Bottom background")] {
-            let id = format!("settings_background_{side}");
-            crate::widgets::color_swatch(ui, &id, &mut prefs.background[index], 38.0);
+/// A budget in MiB as a whole-number field gives it: empty is Auto (`None`), a typed size is held to
+/// `1..=u32::MAX`.
+fn budget_mib(value: Option<f64>) -> Option<u32> {
+    value.filter(|value| value.is_finite()).map(|value| value.round().clamp(1.0, f64::from(u32::MAX)) as u32)
+}
 
-            // Give the eyedropper an accessible name without adding a tooltip
-            let label = trf("Pick the {overlay} Color from the Screen", &[("overlay", &name)]);
-            crate::screen_color_pick::eyedropper_without_tooltip(ui, ui.make_persistent_id(&id), &mut prefs.background[index], &label, 18.0);
-            ui.add_space(10.0);
-        }
-    });
-    row(ui, tr("Only display the selected material when painting"), |ui, label| check(ui, label, &mut prefs.only_selected_material_when_painting));
-    ui.small(tr("The keyboard helper and selected-material view preferences are saved for future use."));
-    row(ui, tr("Viewport Scaling"), |ui, label| {
-        egui::ComboBox::from_id_salt("settings_viewport_scaling")
-            .width(CONTROL_WIDTH)
-            .selected_text(tr("Auto"))
-            .show_ui(ui, |ui| {
-                ui.add(egui::Button::selectable(true, tr("Auto")));
-            })
-            .response
-            .labelled_by(label);
-    });
+/// "−" on the local cache budget: half the cap, and Auto once it goes below 1 MB. A saved 0 is Auto too.
+fn smaller_cache_budget(budget: Option<u32>) -> Option<u32> {
+    budget.map(|mib| mib / 2).filter(|&mib| mib > 0)
+}
 
-    section(ui, n_("LAYER STACK OPTIONS"));
-    row(ui, tr("Layer compositing"), |ui, label| {
-        egui::ComboBox::from_id_salt("layer_compositor")
-            .width(CONTROL_WIDTH)
-            .selected_text(if prefs.gpu_compositing { tr("GPU (Automatic)") } else { tr("CPU") })
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut prefs.gpu_compositing, true, tr("GPU (Automatic)"));
-                ui.selectable_value(&mut prefs.gpu_compositing, false, tr("CPU"));
-            })
-            .response
-            .labelled_by(label)
-            .on_hover_text(tr("GPU uses the CPU on unsupported devices or layer stacks. CPU forces software composition."));
-    });
+/// "+" on the local cache budget: twice the cap, or from Auto (a saved 0 too) a cap at what the caches hold now,
+/// `held_mib`.
+fn larger_cache_budget(budget: Option<u32>, held_mib: u32) -> Option<u32> {
+    Some(budget.filter(|&mib| mib > 0).map_or(held_mib, |mib| mib.saturating_mul(2)))
+}
 
-    row(ui, tr("GPU memory budget"), |ui, label| {
-        let mut automatic = prefs.gpu_memory_budget_mb == 0;
-        let toggle = ui.checkbox(&mut automatic, tr("Auto"));
-        toggle.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, toggle.enabled(), automatic, tr("Auto GPU memory budget")));
-        toggle.on_hover_text(tr(
-            "This session uses the graphics driver's allocation limits. Auto frees cached layer inputs and retries when a GPU allocation fails. The budget in megabytes applies only to cached layer inputs. When the cache exceeds the budget, TextureCraft frees inputs from other texture sets, least recently used first. The active texture set keeps its inputs even if they exceed the budget.",
-        ));
-        prefs.gpu_memory_budget_mb = match (automatic, prefs.gpu_memory_budget_mb) {
-            (true, _) => 0,
-            (false, 0) => CHOSEN_GPU_MEMORY_START_MB,
-            (false, chosen) => chosen,
-        };
-        if !automatic {
-            ui.add(egui::DragValue::new(&mut prefs.gpu_memory_budget_mb).range(1..=u32::MAX).suffix(" MB")).labelled_by(label);
-        }
-    });
+/// A camera speed as the window keeps it: tenths, so the value shown is the value used, inside the speed range.
+fn camera_speed(value: f64) -> f32 {
+    ((value as f32 * 10.0).round() / 10.0).clamp(*CAMERA_SPEED_RANGE.start(), *CAMERA_SPEED_RANGE.end())
+}
 
-    row(ui, tr("Low-resolution material preview"), |ui, label| {
-        ui.checkbox(&mut prefs.material_start_preview, "").labelled_by(label).on_hover_text(tr(
-            "Show a quick preview after opening or resizing until the detailed CPU tiles or the first GPU composite are ready. Turn off to see the finished result as it arrives.",
-        ));
-    });
+/// A whole-number field's value as a stored count: below 0 is 0, past what `T` holds is `max`.
+fn count<T: TryFrom<i64>>(value: i64, max: T) -> T {
+    T::try_from(value.max(0)).unwrap_or(max)
+}
 
-    ui.horizontal(|ui| {
-        ui.add_space(12.0);
-        ui.add_enabled_ui(false, |ui| {
-            let mut uv_scale = 1.0;
-            ui.vertical(|ui| {
-                ui.set_width(PAGE_WIDTH - 24.0);
-                not_available(crate::widgets::slider(ui, tr("Default UV scale for materials"), &mut uv_scale, 0.0..=10.0, 0));
-            });
-        });
-    });
-    disabled_text_check(ui, n_("Use simplified thumbnails (improves performance)"), true);
-
-    section(ui, n_("CAMERA OPTIONS"));
-    let speed_width = CONTROL_WIDTH + 12.0;
-    ui.horizontal(|ui| {
-        ui.add_space(12.0);
-        speed_slider(ui, tr("Rotation speed"), &mut prefs.rotation_speed, speed_width);
-    });
-    for (label, speed, inverse) in
-        [(tr("Zoom speed"), &mut prefs.zoom_speed, &mut prefs.zoom_inverse), (tr("Wheel speed"), &mut prefs.wheel_speed, &mut prefs.wheel_inverse)]
-    {
-        ui.horizontal(|ui| {
-            ui.add_space(12.0);
-            speed_slider(ui, label, speed, speed_width);
-            ui.add_space(8.0);
-            ui.checkbox(inverse, tr("Inverse direction"));
-        });
-    }
-
-    section(ui, n_("BAKING OPTIONS"));
-    text_check(ui, n_("Save preprocessed scene files"), &mut prefs.save_preprocessed_scene_files);
-    ui.small(tr("The preprocessed scene file preference is saved for future use."));
-    text_check(ui, n_("Enable live preview baking process"), &mut prefs.live_preview_baking);
-
+/// What the General page shows besides the working copy, read once per pass: which languages a font draws, the
+/// machine's cores and memory, the hardware's GPU raytracing, and the texts built from them.
+struct GeneralShown {
+    /// For each of [`LANGUAGES`], whether a font on this system draws it.
+    drawable: Vec<bool>,
+    gpu_raytracing_supported: bool,
+    gpu_budget_help: &'static str,
+    /// The folder the reference's (unavailable) Cache directory row shows.
+    cache_directory: String,
     #[cfg(not(target_arch = "wasm32"))]
-    let gpu_bake_supported = texturecraft_render::gpu_bake::raytracing_available();
-    #[cfg(target_arch = "wasm32")]
-    let gpu_bake_supported = false;
-    let (gpu_raytracing_enabled, mut gpu_raytracing_ticked) = gpu_raytracing_check(gpu_bake_supported, prefs.gpu_raytracing);
-    ui.horizontal(|ui| {
-        ui.add_space(12.0);
-        let gpu_raytracing = ui
-            .add_enabled(gpu_raytracing_enabled, egui::Checkbox::new(&mut gpu_raytracing_ticked, tr("Enable GPU raytracing")))
-            .on_hover_text(tr("Bakes cast their rays on the graphics card when one is available. Off, they run on the CPU."));
-        if gpu_raytracing.changed() {
-            prefs.gpu_raytracing = gpu_raytracing_ticked;
-        }
-    });
-    if !gpu_raytracing_enabled {
-        ui.horizontal(|ui| {
-            ui.add_space(12.0);
-            ui.label(RichText::new(tr(GPU_RAYTRACING_UNAVAILABLE)).color(tokens.danger));
-        });
-    }
+    cores: u32,
+    #[cfg(not(target_arch = "wasm32"))]
+    cores_note: String,
+    #[cfg(not(target_arch = "wasm32"))]
+    save_ram_help: String,
+    /// The bytes the percentage stands for on this machine, shown with the row as the reference shows it beside it
+    #[cfg(not(target_arch = "wasm32"))]
+    save_ram_estimate: String,
+    #[cfg(not(target_arch = "wasm32"))]
+    local_cache_default: String,
+    /// The Nightly profile's data folder, which the launcher fixes before the app starts.
+    #[cfg(not(target_arch = "wasm32"))]
+    data_root: Option<String>,
+    #[cfg(not(target_arch = "wasm32"))]
+    data_folder_default: String,
+}
 
-    section(ui, n_("PREVIEW OPTIONS"));
-    row(ui, tr("Local cache directory"), |ui, label| {
+impl GeneralShown {
+    fn of(app: &TextureCraftApp, prefs: &Prefs, ctx: &egui::Context) -> Self {
+        let drawable = LANGUAGES.iter().map(|language| app.fonts.covers_language(language.code)).collect();
+        let gpu_budget_help = tr(
+            "This session uses the graphics driver's allocation limits. Auto frees cached layer inputs and retries when a GPU allocation fails. When the layer cache exceeds the selected budget, TextureCraft frees inputs from other texture sets, least recently used first. The active texture set keeps its inputs even if they exceed the budget. Compatible desktop texture exports use the CPU when their GPU working buffers exceed the selected budget.",
+        );
+
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let default = crate::local_cache_folder("").display().to_string();
-            ui.add(egui::TextEdit::singleline(&mut prefs.local_cache_directory).hint_text(default).desired_width(CONTROL_WIDTH - 24.0)).labelled_by(label);
-            let reset = ui.add(egui::Button::new("R").frame(false)).on_hover_text(tr("Reset to the default folder"));
-
-            // Screen readers hear what the single letter does
-            let name = format!("R, {}", tr("Reset to the default folder"));
-            reset.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
-            if reset.clicked() {
-                prefs.local_cache_directory.clear();
-            }
-        }
-
-        // The browser has no folders
-        #[cfg(target_arch = "wasm32")]
-        ui.add_enabled_ui(false, |ui| {
-            let mut path = String::new();
-            not_available(ui.add(egui::TextEdit::singleline(&mut path).desired_width(CONTROL_WIDTH - 24.0))).labelled_by(label);
-            not_available(ui.add(egui::Button::new("R").frame(false)));
-        });
-    });
-
-    #[cfg(not(target_arch = "wasm32"))]
-    ui.small(tr("Cooked material maps and packages for MaterialCraft go to its work folder."));
-
-    row(ui, tr("Local cache budget (in MB)"), |ui, label| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-
-        // − halves the cap and goes back to Auto below 1 MB; + doubles it, starting from what the caches hold now
-        let smaller = ui.add(egui::Button::new("−").frame(false)).on_hover_text(tr("Smaller cache budget"));
-        let name = format!("−, {}", tr("Smaller cache budget"));
-        smaller.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
-        if smaller.clicked() {
-            prefs.cache_budget_mib = prefs.cache_budget_mib.map(|mib| mib / 2).filter(|&mib| mib > 0);
-        }
-        let larger = ui.add(egui::Button::new("+").frame(false)).on_hover_text(tr("Larger cache budget"));
-        let name = format!("+, {}", tr("Larger cache budget"));
-        larger.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
-        if larger.clicked() {
-            let held_mib = texturecraft_engine::compose::cache_budget::ledger().held_bytes().div_ceil(1 << 20);
-            let held_mib = u32::try_from(held_mib).unwrap_or(u32::MAX).max(1);
-
-            // A saved 0 is Auto too
-            prefs.cache_budget_mib = Some(prefs.cache_budget_mib.filter(|&mib| mib > 0).map_or(held_mib, |mib| mib.saturating_mul(2)));
-        }
-
-        // 0 shows and types as Auto: no cap
-        let mut mib = prefs.cache_budget_mib.unwrap_or(0);
-        let auto = tr("Auto");
-        let changed = ui
-            .add(
-                egui::DragValue::new(&mut mib)
-                    .range(0..=u32::MAX)
-                    .speed(CACHE_BUDGET_DRAG_SPEED)
-                    .custom_formatter(move |value, _| if value < 1.0 { auto.to_owned() } else { format!("{value:.0}") })
-                    .custom_parser(move |text| if text.trim().eq_ignore_ascii_case(auto) { Some(0.0) } else { text.trim().parse().ok() }),
-            )
-            .labelled_by(label)
-            .on_hover_text(tr("Memory for maps TextureCraft can rebuild: generator fields, curvature and micro details, layers below the painted one, path tiles and thumbnails. On Auto they are kept while the system has memory to spare and the least recently used go first when it gets tight or they pass Max RAM for file work. A number caps them in MB as well."))
-            .changed();
-        if changed {
-            prefs.cache_budget_mib = (mib > 0).then_some(mib);
-        }
-    });
-    row(ui, tr("Material preview shader"), |ui, _| {
-        let text = format!("{}\n{}", tr("Select a preview shader"), tr("(default)"));
-        not_available(ui.add_enabled(false, egui::Button::new(text).min_size(vec2(CONTROL_WIDTH, 40.0))));
-    });
-
-    section(ui, n_("FILES"));
-    row(ui, tr("Cache directory"), |ui, label| {
-        #[cfg(not(target_arch = "wasm32"))]
-        let mut path = std::env::temp_dir().display().to_string();
-        #[cfg(target_arch = "wasm32")]
-        let mut path = String::new();
-        ui.add_enabled_ui(false, |ui| {
-            not_available(ui.add(egui::TextEdit::singleline(&mut path).desired_width(CONTROL_WIDTH - 24.0))).labelled_by(label);
-            not_available(ui.add(egui::Button::new("R").frame(false)));
-        });
-    });
-    #[cfg(not(target_arch = "wasm32"))]
-    row(ui, tr("Data folder"), |ui, label| {
-        // The launcher fixes the Nightly data folder before the app starts
-        if crate::has_data_root() {
-            ui.label(RichText::new(crate::data_dir().display().to_string()).small().color(tokens.text_dim))
-                .labelled_by(label)
-                .on_hover_text(tr("TextureCraft Nightly keeps its data in its own profile."));
-            return;
-        }
-
-        let default = crate::data_folder("").display().to_string();
-        ui.add(egui::TextEdit::singleline(&mut prefs.data_folder).hint_text(default).desired_width(CONTROL_WIDTH - 30.0))
-            .labelled_by(label)
-            .on_hover_text(tr("Applies on restart."));
-        if ui.button("...").on_hover_text(tr("Choose the data folder")).clicked() {
-            *pick = Some(SettingsFolder::DataFolder);
-        }
-    });
-
-    section(ui, n_("SPARSE VIRTUAL TEXTURE"));
-    disabled_text_check(ui, n_("Hardware support acceleration"), true);
-
-    section(ui, n_("RESOURCES"));
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        row(ui, tr("Max CPU threads for work"), |ui, label| {
-            let mut threads = work_threads_shown(prefs.work_threads, available_cores);
-            let slider = ui
-                .add(egui::Slider::new(&mut threads, 1..=available_cores.max(1)).step_by(1.0))
-                .labelled_by(label)
-                .on_hover_text(tr("Threads that paint, bake and export. Applies on restart."));
-            if slider.changed() {
-                prefs.work_threads = work_threads_stored(threads, available_cores);
-            }
-            cores_in_total(ui, available_cores);
-        });
-        row(ui, tr("Cores kept for the UI"), |ui, label| {
-            ui.add(egui::Slider::new(&mut prefs.reserved_cores, 0..=available_cores).step_by(1.0))
-                .labelled_by(label)
-                .on_hover_text(tr("Cores that saving, export, import, baking and previews leave free so the window stays responsive."));
-            cores_in_total(ui, available_cores);
-        });
-        row(ui, tr("Max RAM for file work"), |ui, label| {
-            ui.add(egui::Slider::new(&mut prefs.save_ram_percent, 0..=100).step_by(1.0).suffix(" %"))
-                .labelled_by(label)
-                .on_hover_text(tr("Share of free memory that saving and imports may use. 0 % uses at least 1 %"));
+            let (cores, available_ram_bytes) = settings_resources(ctx);
             let budget_bytes = texturecraft_engine::formats::save_ram_budget(available_ram_bytes, prefs.save_ram_percent);
-            ui.label(format!("≈ {:.2} GiB", budget_bytes as f64 / (1_u64 << 30) as f64));
-        });
-    }
-    row(ui, tr("Max project size on open"), |ui, label| {
-        ui.add(egui::DragValue::new(&mut prefs.project_open_limit_gib).range(1..=u32::MAX).suffix(" GiB"))
-            .labelled_by(label)
-            .on_hover_text(tr("Maximum decompressed project data. Increase this limit to open larger projects."));
-    });
-    row(ui, tr("Undo history steps"), |ui, label| {
-        ui.add(egui::DragValue::new(&mut prefs.undo_history_steps).range(0..=u32::MAX))
-            .labelled_by(label)
-            .on_hover_text(tr("Undo steps each project keeps; the oldest are dropped beyond them. 0 keeps every step."));
-    });
-    row(ui, tr("Recent projects limit"), |ui, label| {
-        ui.add(egui::DragValue::new(&mut prefs.recent_projects_limit).range(0..=u16::MAX))
-            .labelled_by(label)
-            .on_hover_text(tr("Number of recent projects to remember. 0 disables recent-project history."));
-    });
-
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        section(ui, n_("AUTOSAVE"));
-        row(ui, tr("Autosave every"), |ui, label| {
-            ui.add(egui::DragValue::new(&mut prefs.autosave_minutes).range(0..=u32::MAX).suffix(format!(" {}", tr("min")))).labelled_by(label);
-        });
-    }
-}
-
-/// The built-in library locations as (name, path): the user's assets in the data folder, the
-/// assets built into TextureCraft, and the font folders text alphas read.
-pub fn built_in_locations() -> Vec<(String, String)> {
-    let starter = ("starter_assets".to_owned(), tr("(built in)").to_owned());
-    #[cfg(target_arch = "wasm32")]
-    {
-        vec![starter]
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let (system, user) = texturecraft_engine::formats::fonts::font_folders();
-        let joined = |dirs: Vec<std::path::PathBuf>| dirs.iter().map(|dir| dir.display().to_string()).collect::<Vec<_>>().join("; ");
-        vec![
-            ("your_assets".to_owned(), crate::data_dir().display().to_string()),
-            starter,
-            ("system_fonts".to_owned(), joined(system)),
-            ("user_fonts".to_owned(), joined(user)),
-        ]
-    }
-}
-
-/// `text` cut at its start with "…" to fit `width` points in `font`.
-fn elide_start(ui: &Ui, text: &str, font: &egui::FontId, width: f32) -> String {
-    let fits = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE).rect.width() <= width;
-    if fits(text) {
-        return text.to_owned();
-    }
-
-    let chars: Vec<char> = text.chars().collect();
-    let shown = |from: usize| format!("…{}", chars.get(from..).unwrap_or_default().iter().collect::<String>());
-
-    // The longest tail that fits; every shorter tail fits too
-    let (mut low, mut high) = (1, chars.len());
-    while low < high {
-        let mid = low + (high - low) / 2;
-        if fits(&shown(mid)) {
-            high = mid;
-        } else {
-            low = mid + 1;
+            let save_ram_help = tr("Share of free memory that saving and imports may use. 0 % uses at least 1 %").to_owned();
+            let save_ram_estimate = format!("≈ {:.2} GiB", budget_bytes as f64 / (1_u64 << 30) as f64);
+            GeneralShown {
+                drawable,
+                gpu_raytracing_supported: texturecraft_render::gpu_bake::raytracing_available(),
+                gpu_budget_help,
+                cache_directory: std::env::temp_dir().display().to_string(),
+                cores,
+                cores_note: cores_in_total(cores),
+                save_ram_help,
+                save_ram_estimate,
+                local_cache_default: crate::local_cache_folder("").display().to_string(),
+                data_root: crate::has_data_root().then(|| crate::data_dir().display().to_string()),
+                data_folder_default: crate::data_folder("").display().to_string(),
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (prefs, ctx);
+            GeneralShown { drawable, gpu_raytracing_supported: false, gpu_budget_help, cache_directory: String::new() }
         }
     }
-    shown(low)
 }
 
-/// The Libraries page.
-fn libraries(ui: &mut Ui, draft: &mut SettingsDraft, project_open: bool, #[cfg(not(target_arch = "wasm32"))] pick: &mut Option<SettingsFolder>) {
-    let tk = Tokens::get(ui.ctx());
+/// The General page's groups, in the reference window's order.
+fn general_groups<'a>(prefs: &'a Prefs, shown: &'a GeneralShown) -> Vec<GroupSpec<'a>> {
+    let not_available = tr(NOT_AVAILABLE);
 
-    // The browser has no folders to add
-    let can_change = !project_open && !cfg!(target_arch = "wasm32");
-    section(ui, n_("LIBRARY LOCATIONS"));
-
-    // With a project open the locations cannot change: the add row is gone and the note says why
-    if project_open {
-        ui.horizontal(|ui| {
-            ui.add_space(12.0);
-            ui.label(tr(PROJECT_OPEN_NOTE));
-        });
-    } else {
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                row(ui, tr("Name"), |ui, label| {
-                    ui.add_enabled(can_change, egui::TextEdit::singleline(&mut draft.library_name).desired_width(CONTROL_WIDTH)).labelled_by(label);
-                });
-                row(ui, tr("Path"), |ui, label| {
-                    ui.add_enabled(can_change, egui::TextEdit::singleline(&mut draft.library_path).desired_width(CONTROL_WIDTH - 24.0)).labelled_by(label);
-                    let browse = ui.add_enabled(can_change, egui::Button::new("...").frame(false)).on_hover_text(tr("Choose the folder"));
-                    #[cfg(not(target_arch = "wasm32"))]
-                    if browse.clicked() {
-                        *pick = Some(SettingsFolder::LibraryPath);
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    not_available(browse);
-                });
-            });
-            let add = ui.add_enabled_ui(can_change && draft.can_add_library(), |ui| icon_button(ui, ic::PLUS, tr("Add the location"), false, 24.0)).inner;
-            let add = if cfg!(target_arch = "wasm32") { not_available(add) } else { add };
-            if add.clicked() {
-                draft.prefs.libraries.push(LibraryLocation { name: draft.library_name.trim().to_owned(), path: draft.library_path.trim().to_owned() });
-                draft.library_name.clear();
-                draft.library_path.clear();
-            }
+    // A language whose script no font draws is listed by its English name and disabled
+    let mut languages = vec![Entry::new(SYSTEM_LANGUAGE, tr("Default (System Language)"))];
+    for (language, drawable) in LANGUAGES.iter().zip(&shown.drawable).filter(|(language, _)| crate::i18n::available(language.code)) {
+        languages.push(if *drawable {
+            Entry::new(language.code, language.name)
+        } else {
+            Entry::new(language.code, language.english).disabled_reason(tr("No font on this system can show this language"))
         });
     }
-    ui.add_space(6.0);
+    let language = if LANGUAGES.iter().any(|language| language.code == prefs.language) { prefs.language.as_str() } else { SYSTEM_LANGUAGE };
+    let interface = vec![
+        RowSpec::new(key::LANGUAGE, tr("Language"), RowKind::choice(language, languages)).keywords("language locale"),
+        RowSpec::new(key::KEYBOARD_HELPER, tr("Show keyboard helper"), RowKind::Bool(prefs.show_keyboard_helper)),
+        RowSpec::new(key::WORLD_AXES, tr("Show world axes"), RowKind::Bool(prefs.show_world_axes)),
+        RowSpec::new(key::BACKGROUND, tr("Background color"), RowKind::Custom).keywords("top bottom background colour eyedropper"),
+        RowSpec::new(key::ONLY_SELECTED, tr("Only display the selected material when painting"), RowKind::Bool(prefs.only_selected_material_when_painting))
+            .tooltip(tr("The keyboard helper and selected-material view preferences are saved for future use.")),
+        RowSpec::new(
+            key::VIEWPORT_SCALING,
+            tr("Viewport Scaling"),
+            RowKind::choice(VIEWPORT_SCALING_AUTO, vec![Entry::new(VIEWPORT_SCALING_AUTO, tr("Auto"))]),
+        ),
+    ];
 
-    let mut remove = None;
-    egui::Frame::new().fill(tk.field).inner_margin(6.0).corner_radius(3.0).show(ui, |ui| {
-        ui.set_width(PAGE_WIDTH - 12.0);
-        ui.label(tr("Locations:"));
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let built_in = built_in_locations();
-        let added = draft.prefs.libraries.iter().map(|location| (location.name.clone(), location.path.clone()));
-        for (i, (name, path)) in built_in.iter().cloned().chain(added).enumerate() {
-            let is_built_in = i < built_in.len();
-            ui.horizontal(|ui| {
-                let left = egui::Layout::left_to_right(egui::Align::Center);
-                ui.allocate_ui_with_layout(vec2(120.0, 24.0), left, |ui| {
-                    ui.set_min_width(120.0);
-                    ui.add(egui::Label::new(RichText::new(&name).strong()).truncate());
-                });
-                let shown = elide_start(ui, &path, &font, 260.0);
-                ui.allocate_ui_with_layout(vec2(270.0, 24.0), left, |ui| {
-                    ui.set_min_width(270.0);
-                    ui.label(RichText::new(shown).italics()).on_hover_text(&path);
-                });
+    let compositing = if prefs.gpu_compositing { COMPOSITING_GPU } else { COMPOSITING_CPU };
+    let compositors = vec![Entry::new(COMPOSITING_GPU, tr("GPU (Automatic)")), Entry::new(COMPOSITING_CPU, tr("CPU"))];
+    let layer_stack = vec![
+        RowSpec::new(key::COMPOSITING, tr("Layer compositing"), RowKind::choice(compositing, compositors))
+            // PLAN: assumed `RowSpec::tooltip(&str)` (chrome-w2, ruling #5): production's hover texts stay hover texts
+            .tooltip(tr("GPU uses the CPU on unsupported devices or layer stacks. CPU forces software composition.")),
+        RowSpec::new(key::GPU_BUDGET, tr("GPU memory budget"), RowKind::Custom).tooltip(shown.gpu_budget_help).keywords("gpu memory budget auto megabytes"),
+        RowSpec::new(key::START_PREVIEW, tr("Low-resolution material preview"), RowKind::Bool(prefs.material_start_preview)).tooltip(tr(
+            "Show a quick preview after opening or resizing until the detailed CPU tiles or the first GPU composite are ready. Turn off to see the finished result as it arrives.",
+        )),
+        RowSpec::new(key::UV_SCALE, tr("Default UV scale for materials"), RowKind::float(1.0, 0.0..=10.0, 0)).enabled(false).tooltip(not_available),
+        RowSpec::new(key::SIMPLIFIED_THUMBNAILS, tr("Use simplified thumbnails (improves performance)"), RowKind::Bool(true))
+            .enabled(false)
+            .tooltip(not_available),
+    ];
 
-                // New assets are saved to the user's assets; another default needs the asset model to choose
-                let is_default = i == 0 && !cfg!(target_arch = "wasm32");
-                let radio = ui.add_enabled(is_default, egui::RadioButton::new(is_default, tr("Default")));
-                not_available(radio);
-                let label = trf("Remove {name}", &[("name", &name)]);
-                let minus = ui.add_enabled_ui(can_change && !is_built_in, |ui| icon_button(ui, ic::MINUS, &label, false, 20.0)).inner;
-                let minus = match (is_built_in, is_default) {
-                    (true, _) if i == 0 => minus.on_disabled_hover_text(tr(DEFAULT_LIBRARY_NOTE)),
-                    (true, _) => not_available(minus),
-                    _ => minus,
-                };
-                if minus.clicked() {
-                    remove = i.checked_sub(built_in.len());
+    let speeds = f64::from(*CAMERA_SPEED_RANGE.start())..=f64::from(*CAMERA_SPEED_RANGE.end());
+    let speed = |key: &'a str, label: &'a str, value: f32| RowSpec::new(key, label, RowKind::float(f64::from(value), speeds.clone(), 1)).step(0.1);
+    let zoom_axes: Vec<_> = ZoomAxis::ALL.into_iter().map(|axis| Entry::new(axis.label(), tr(axis.label()))).collect();
+    let camera = vec![
+        speed(key::ROTATION_SPEED, tr("Rotation speed"), prefs.rotation_speed),
+        speed(key::ZOOM_SPEED, tr("Zoom speed"), prefs.zoom_speed),
+        RowSpec::new(key::ZOOM_INVERSE, tr("Inverse direction"), RowKind::Bool(prefs.zoom_inverse)),
+        speed(key::WHEEL_SPEED, tr("Wheel speed"), prefs.wheel_speed),
+        RowSpec::new(key::WHEEL_INVERSE, tr("Inverse direction"), RowKind::Bool(prefs.wheel_inverse)),
+        RowSpec::new(key::ZOOM_AXIS, tr("Zoom axis"), RowKind::choice(prefs.zoom_axis.label(), zoom_axes))
+            .tooltip(tr("Choose the drag axis for the 3D view and the Zoom buttons in both views.")),
+    ];
+
+    let (gpu_raytracing_enabled, gpu_raytracing_ticked) = gpu_raytracing_check(shown.gpu_raytracing_supported, prefs.gpu_raytracing);
+    let baking = vec![
+        // The browser has no local cache directory to keep them in
+        RowSpec::new(key::SAVE_PREPROCESSED, tr("Save preprocessed scene files"), RowKind::Bool(prefs.save_preprocessed_scene_files))
+            .visible(cfg!(not(target_arch = "wasm32")))
+            .tooltip(tr("Keeps the prepared high poly meshes in the local cache directory, so loading the same files again starts sooner.")),
+        RowSpec::new(key::LIVE_PREVIEW_BAKING, tr("Enable live preview baking process"), RowKind::Bool(prefs.live_preview_baking)),
+        RowSpec::new(key::GPU_RAYTRACING, tr("Enable GPU raytracing"), RowKind::Bool(gpu_raytracing_ticked))
+            .enabled(gpu_raytracing_enabled)
+            .tooltip(tr("Bakes cast their rays on the graphics card when one is available. Off, they run on the CPU.")),
+        RowSpec::new(key::GPU_RAYTRACING_NOTE, tr(GPU_RAYTRACING_UNAVAILABLE), RowKind::CustomRows).visible(!gpu_raytracing_enabled),
+    ];
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let local_cache = RowSpec::new(key::LOCAL_CACHE, tr("Local cache directory"), RowKind::Custom)
+        .tooltip(tr("Cooked material maps and packages for MaterialCraft go to its work folder."));
+    // The browser has no folders
+    #[cfg(target_arch = "wasm32")]
+    let local_cache = RowSpec::new(key::LOCAL_CACHE, tr("Local cache directory"), RowKind::Custom).enabled(false).tooltip(not_available);
+    let preview = vec![
+        local_cache,
+        RowSpec::new(key::CACHE_BUDGET, tr("Local cache budget (in MB)"), RowKind::Custom).tooltip(tr(
+            "Memory for maps TextureCraft can rebuild: generator fields, curvature and micro details, layers below the painted one, path tiles and thumbnails. On Auto they are kept while the system has memory to spare and the least recently used go first when it gets tight or they pass Max RAM for file work. A number caps them in MB as well.",
+        )),
+        RowSpec::new(key::PREVIEW_SHADER, tr("Material preview shader"), RowKind::Custom).enabled(false).tooltip(not_available),
+    ];
+
+    // The launcher fixes the Nightly data folder before the app starts
+    #[cfg(not(target_arch = "wasm32"))]
+    let data_folder = Some(match &shown.data_root {
+        Some(root) => RowSpec::new(key::DATA_FOLDER, tr("Data folder"), RowKind::Text(root))
+            .enabled(false)
+            .tooltip(tr("TextureCraft Nightly keeps its data in its own profile.")),
+        None => RowSpec::new(key::DATA_FOLDER, tr("Data folder"), RowKind::Custom).tooltip(tr("Applies on restart.")),
+    });
+    #[cfg(target_arch = "wasm32")]
+    let data_folder = None;
+    let cache_directory =
+        RowSpec::new(key::CACHE_DIRECTORY, tr("Cache directory"), RowKind::Text(&shown.cache_directory)).enabled(false).tooltip(not_available);
+    let files = std::iter::once(cache_directory).chain(data_folder).collect();
+
+    let sparse = vec![RowSpec::new(key::HARDWARE_ACCELERATION, tr("Hardware support acceleration"), RowKind::Bool(true)).enabled(false).tooltip(not_available)];
+
+    // The browser does no file work on threads of its own
+    #[cfg(not(target_arch = "wasm32"))]
+    let machine = {
+        let cores = i64::from(shown.cores.max(1));
+        let threads = i64::from(work_threads_shown(prefs.work_threads, shown.cores));
+        vec![
+            RowSpec::new(key::WORK_THREADS, tr("Max CPU threads for work"), RowKind::int(threads, 1..=cores).unit_text(&shown.cores_note))
+                .tooltip(tr("Threads that paint, bake and export. Applies on restart.")),
+            RowSpec::new(
+                key::RESERVED_CORES,
+                tr("Cores kept for the UI"),
+                RowKind::int(i64::from(prefs.reserved_cores), 0..=cores).unit_text(&shown.cores_note),
+            )
+            .tooltip(tr("Cores that saving, export, import, baking and previews leave free so the window stays responsive.")),
+            RowSpec::new(key::SAVE_RAM, tr("Max RAM for file work"), RowKind::int(i64::from(prefs.save_ram_percent), 0..=100).counting(UnitKind::Percent))
+                .help(&shown.save_ram_estimate)
+                .tooltip(&shown.save_ram_help),
+        ]
+    };
+    #[cfg(target_arch = "wasm32")]
+    let machine = Vec::new();
+    let resources = machine
+        .into_iter()
+        .chain([
+            RowSpec::new(
+                key::PROJECT_OPEN_LIMIT,
+                tr("Max project size on open"),
+                RowKind::int(i64::from(prefs.project_open_limit_gib), 1..=i64::from(u32::MAX)).unit_text(tr("GiB")),
+            )
+            .tooltip(tr("Maximum decompressed project data. Increase this limit to open larger projects.")),
+            RowSpec::new(key::UNDO_STEPS, tr("Undo history steps"), RowKind::int(i64::from(prefs.undo_history_steps), 0..=i64::from(u32::MAX)))
+                .tooltip(tr("Undo steps each project keeps; the oldest are dropped beyond them. 0 keeps every step.")),
+            RowSpec::new(key::RECENT_PROJECTS, tr("Recent projects limit"), RowKind::int(i64::from(prefs.recent_projects_limit), 0..=i64::from(u16::MAX)))
+                .tooltip(tr("Number of recent projects to remember. 0 disables recent-project history.")),
+        ])
+        .collect();
+
+    // The browser has no autosave
+    #[cfg(not(target_arch = "wasm32"))]
+    let autosave = Some(GroupSpec::new(
+        Some(tr("AUTOSAVE")),
+        vec![RowSpec::new(
+            key::AUTOSAVE,
+            tr("Autosave every"),
+            RowKind::int(i64::from(prefs.autosave_minutes), 0..=i64::from(u32::MAX)).counting(UnitKind::Minutes),
+        )],
+    ));
+    #[cfg(target_arch = "wasm32")]
+    let autosave = None;
+    [
+        GroupSpec::new(Some(tr("INTERFACE OPTIONS")), interface),
+        GroupSpec::new(Some(tr("LAYER STACK OPTIONS")), layer_stack),
+        GroupSpec::new(Some(tr("CAMERA OPTIONS")), camera),
+        GroupSpec::new(Some(tr("BAKING OPTIONS")), baking),
+        GroupSpec::new(Some(tr("PREVIEW OPTIONS")), preview),
+        GroupSpec::new(Some(tr("FILES")), files),
+        GroupSpec::new(Some(tr("SPARSE VIRTUAL TEXTURE")), sparse),
+        GroupSpec::new(Some(tr("RESOURCES")), resources),
+    ]
+    .into_iter()
+    .chain(autosave)
+    .collect()
+}
+
+/// A General page row's edit, written into the working copy.
+fn set_general(prefs: &mut Prefs, shown: &GeneralShown, key: &str, value: PrefValue) {
+    #[cfg(target_arch = "wasm32")]
+    let _ = shown;
+    match (key, value) {
+        (key::LANGUAGE, PrefValue::Choice(code)) => prefs.language = code,
+        (key::KEYBOARD_HELPER, PrefValue::Bool(on)) => prefs.show_keyboard_helper = on,
+        (key::WORLD_AXES, PrefValue::Bool(on)) => prefs.show_world_axes = on,
+        (key::ONLY_SELECTED, PrefValue::Bool(on)) => prefs.only_selected_material_when_painting = on,
+        (key::COMPOSITING, PrefValue::Choice(id)) => prefs.gpu_compositing = id == COMPOSITING_GPU,
+        (key::START_PREVIEW, PrefValue::Bool(on)) => prefs.material_start_preview = on,
+        (key::ROTATION_SPEED, PrefValue::Float(value)) => prefs.rotation_speed = camera_speed(value),
+        (key::ZOOM_SPEED, PrefValue::Float(value)) => prefs.zoom_speed = camera_speed(value),
+        (key::ZOOM_INVERSE, PrefValue::Bool(on)) => prefs.zoom_inverse = on,
+        (key::WHEEL_SPEED, PrefValue::Float(value)) => prefs.wheel_speed = camera_speed(value),
+        (key::WHEEL_INVERSE, PrefValue::Bool(on)) => prefs.wheel_inverse = on,
+        (key::ZOOM_AXIS, PrefValue::Choice(id)) => prefs.zoom_axis = ZoomAxis::ALL.into_iter().find(|axis| axis.label() == id).unwrap_or_default(),
+        (key::SAVE_PREPROCESSED, PrefValue::Bool(on)) => prefs.save_preprocessed_scene_files = on,
+        (key::LIVE_PREVIEW_BAKING, PrefValue::Bool(on)) => prefs.live_preview_baking = on,
+        (key::GPU_RAYTRACING, PrefValue::Bool(on)) => prefs.gpu_raytracing = on,
+        #[cfg(not(target_arch = "wasm32"))]
+        (key::WORK_THREADS, PrefValue::Int(threads)) => prefs.work_threads = work_threads_stored(count(threads, u32::MAX), shown.cores),
+        #[cfg(not(target_arch = "wasm32"))]
+        (key::RESERVED_CORES, PrefValue::Int(cores)) => prefs.reserved_cores = count(cores, u32::MAX),
+        #[cfg(not(target_arch = "wasm32"))]
+        (key::SAVE_RAM, PrefValue::Int(percent)) => prefs.save_ram_percent = count(percent.min(100), 100),
+        (key::PROJECT_OPEN_LIMIT, PrefValue::Int(gib)) => prefs.project_open_limit_gib = count(gib, u32::MAX).max(1),
+        (key::UNDO_STEPS, PrefValue::Int(steps)) => prefs.undo_history_steps = count(steps, u32::MAX),
+        (key::RECENT_PROJECTS, PrefValue::Int(limit)) => prefs.recent_projects_limit = count(limit, u16::MAX),
+        #[cfg(not(target_arch = "wasm32"))]
+        (key::AUTOSAVE, PrefValue::Int(minutes)) => prefs.autosave_minutes = count(minutes, u32::MAX),
+        // Viewport Scaling offers only Auto, and the reference rows the app lacks are disabled
+        _ => {}
+    }
+}
+
+/// Draws the General page's custom row `key`; returns whether it changed the working copy.
+fn general_row(host: &mut SettingsHost<'_>, ui: &mut Ui, key: &str) -> bool {
+    match key {
+        key::BACKGROUND => background_row(host, ui),
+        key::GPU_BUDGET => {
+            use craft::ui::choice::Checkbox;
+            use craft::ui::contract::FieldLayout;
+            use craft::ui::form::Field;
+
+            let stored = host.draft.prefs.gpu_memory_budget_mb;
+            // Auto is the stored 0; the box beside the field says so, as production's did
+            let auto = stored == 0;
+            let mut next = None;
+            Row::new().show(ui, |ui, _| {
+                Field::new(tr("Auto GPU memory budget")).id_salt("gpu_auto").layout(FieldLayout::After).show(ui, |ui, _| {
+                    if let Some(on) = Checkbox::new(Bind::given(auto)).show(ui).events.landed().copied() {
+                        next = Some(if on { 0 } else { CHOSEN_GPU_MEMORY_START_MB });
+                    }
+                });
+                let shown = (!auto).then(|| f64::from(stored));
+                let field = NumberField::new(tr("GPU memory budget"), Bind::given(shown))
+                    .automatic(true)
+                    .whole_only(true)
+                    .range(1.0..=f64::from(u32::MAX))
+                    .unit(tr("MB"))
+                    .enabled(!auto)
+                    .show(ui);
+                if let Some(value) = field.edit.events.landed().copied() {
+                    next = Some(budget_mib(value).unwrap_or(0));
                 }
             });
+            let changed = next.is_some_and(|next| next != stored);
+            if let Some(next) = next {
+                host.draft.prefs.gpu_memory_budget_mb = next;
+            }
+            changed
+        }
+        key::LOCAL_CACHE => local_cache_row(host, ui),
+        key::CACHE_BUDGET => cache_budget_row(host, ui),
+        key::PREVIEW_SHADER => {
+            let _ = Button::new(tr("Select a preview shader")).detail(tr("(default)")).enabled(false).show(ui);
+            false
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        key::DATA_FOLDER => {
+            let before = host.draft.prefs.data_folder.clone();
+            let row = PathRow::new(tr("Data folder"), Bind::bound(&mut host.draft.prefs.data_folder))
+                .placeholder(Label::from(host.shown.data_folder_default.clone()))
+                .button(tr("Choose the data folder"))
+                .browse_look(BrowseLook::Icon)
+                .show(ui);
+            host.ask_data_folder |= row.browse;
+            host.draft.prefs.data_folder != before
+        }
+        key::GPU_RAYTRACING_NOTE => {
+            let _ = Notice::new(Tone::Bad, tr(GPU_RAYTRACING_UNAVAILABLE)).layout(NoticeLayout::Inline).show(ui);
+            false
+        }
+        _ => false,
+    }
+}
+
+/// The Background color row: for the top then the bottom side, a colour well and an eyedropper that picks the side's
+/// colour from the screen, answered on a later pass through the app's screen pick ([`show`]).
+fn background_row(host: &mut SettingsHost<'_>, ui: &mut Ui) -> bool {
+    let mut changed = false;
+    let setup = crate::color_bar::picker_setup(host.app.picker_space, host.app.picker_model);
+    Row::new().show(ui, |ui, _| {
+        for (index, side) in BACKGROUND_SIDES.into_iter().enumerate() {
+            let name = tr(side);
+            let current = PickedColor::rgb(Srgba::from_linear_rgb(host.draft.prefs.background[index]));
+            let well = ColorPopover::new(name, Bind::given(current)).picker(&setup).show(ui);
+            if let Some(picked) = well.events.value() {
+                let linear = picked.color.to_linear_rgb();
+                changed |= linear != host.draft.prefs.background[index];
+                host.draft.prefs.background[index] = linear;
+            }
+            if let Some(space) = well.space {
+                host.app.picker_space = space;
+            }
+            if let Some(model) = well.model {
+                host.app.picker_model = Some(model);
+            }
+
+            let label = trf("Pick the {overlay} Color from the Screen", &[("overlay", &name)]);
+            let eyedropper = IconButton::new(IconId::new("eyedropper")).label(label).id_salt(("eyedropper", index)).show(ui);
+            if clicked(&eyedropper) || matches!(well.screen_pick, Some(ScreenPickGesture::Clicked)) {
+                host.app.screen_pick.arm(background_owner(index));
+            }
         }
     });
-    if let Some(index) = remove
-        && index < draft.prefs.libraries.len()
-    {
-        draft.prefs.libraries.remove(index);
-    }
+    changed
+}
+
+/// The Local cache directory row: the folder typed over the default it shows, and "R", which goes back to the default.
+fn local_cache_row(host: &mut SettingsHost<'_>, ui: &mut Ui) -> bool {
+    let before = host.draft.prefs.local_cache_directory.clone();
+    #[cfg(not(target_arch = "wasm32"))]
+    let placeholder = Label::from(host.shown.local_cache_default.clone());
+    #[cfg(target_arch = "wasm32")]
+    let placeholder = Label::from("");
+    Row::new().sizing(Sizing::FillWidth).show(ui, |ui, _| {
+        let _ = TextField::new(tr("Local cache directory"), Bind::bound(&mut host.draft.prefs.local_cache_directory))
+            .placeholder(placeholder.clone())
+            .sizing(Sizing::FillWidth)
+            .id_salt("folder")
+            .show(ui);
+        // Screen readers hear what the single letter does
+        let reset = Button::new(format!("R, {}", tr("Reset to the default folder")))
+            .painted("R")
+            .tooltip(TooltipSpec::new(Label::from(tr("Reset to the default folder"))))
+            .id_salt("reset")
+            .show(ui);
+        if clicked(&reset) {
+            host.draft.prefs.local_cache_directory.clear();
+        }
+    });
+    host.draft.prefs.local_cache_directory != before
+}
+
+/// The Local cache budget row: "−" and "+" over the cap, and the cap typed in MB, empty for Auto.
+fn cache_budget_row(host: &mut SettingsHost<'_>, ui: &mut Ui) -> bool {
+    let before = host.draft.prefs.cache_budget_mib;
+    Row::new().show(ui, |ui, _| {
+        let step = |icon: &'static str, glyph: &str, words: &'static str| {
+            IconButton::new(IconId::new(icon)).label(format!("{glyph}, {}", tr(words))).tooltip(TooltipSpec::new(Label::from(tr(words)))).id_salt(icon)
+        };
+        if clicked(&step("minus", "−", "Smaller cache budget").show(ui)) {
+            host.draft.prefs.cache_budget_mib = smaller_cache_budget(host.draft.prefs.cache_budget_mib);
+        }
+        if clicked(&step("plus", "+", "Larger cache budget").show(ui)) {
+            let held_mib = texturecraft_engine::compose::cache_budget::ledger().held_bytes().div_ceil(1 << 20);
+            let held_mib = u32::try_from(held_mib).unwrap_or(u32::MAX).max(1);
+            host.draft.prefs.cache_budget_mib = larger_cache_budget(host.draft.prefs.cache_budget_mib, held_mib);
+        }
+
+        // A saved 0 shows as Auto: no cap
+        let shown = host.draft.prefs.cache_budget_mib.filter(|&mib| mib > 0).map(f64::from);
+        let field =
+            NumberField::new(tr("Local cache budget (in MB)"), Bind::given(shown)).automatic(true).whole_only(true).range(1.0..=f64::from(u32::MAX)).show(ui);
+        if let Some(next) = field.edit.events.landed().copied() {
+            host.draft.prefs.cache_budget_mib = budget_mib(next);
+        }
+    });
+    host.draft.prefs.cache_budget_mib != before
 }
 
 /// The logical CPUs and free RAM, read once a second while Settings is open (not every frame).
@@ -984,27 +922,31 @@ mod tests {
     fn a_folder_answer_cannot_edit_a_reopened_settings_window() {
         let session = texturecraft_engine::Session::closed().unwrap();
         let context = egui::Context::default();
-        let mut app = TextureCraftApp::new(&eframe::CreationContext::_new_kittest(context), session);
-        let folder = std::path::PathBuf::from("chosen-folder");
-        app.file_dialogs.set_override(Some(Box::new(move |_| crate::file_dialogs::Answer::Paths(vec![folder.clone()]))));
+        let mut app = TextureCraftApp::new(&eframe::CreationContext::_new_kittest(context.clone()), session);
+        let answer = |app: &mut TextureCraftApp, folder: &str| {
+            let reply = crate::control::handle(app, &context, "ui.pick", &serde_json::json!({"folder": folder}));
+            assert_eq!(reply["ok"], true, "{reply}");
+            // The frame's picker pump settles the answer, then the app reads it
+            app.framework_files.pump(None::<&eframe::Frame>);
+            crate::file_dialogs::run_file_dialog_answers(app);
+        };
         app.ui.windows.settings = true;
+
+        // The window that asked takes the answer
         app.ui.windows.settings_draft = Some(SettingsDraft::of(&app));
-        ask_folder(&mut app, SettingsFolder::LibraryPath);
-        assert_eq!(app.file_dialogs.pending(), 1);
+        ask_folder(&mut app);
+        assert!(app.framework_host.files().pending_pick().is_some(), "the folder dialog is open");
+        answer(&mut app, "answered-folder");
+        assert_eq!(app.ui.windows.settings_draft.as_ref().unwrap().prefs.data_folder, "answered-folder");
 
+        // A window opened again after the ask does not
         app.ui.windows.settings_draft = Some(SettingsDraft::of(&app));
-        let frame = eframe::Frame::_new_kittest();
-        for _ in 0..100 {
-            app.file_dialogs.show_pending(&frame);
-            app.run_file_dialog_answers();
-            if app.file_dialogs.pending() == 0 {
-                break;
-            }
+        let before = app.ui.windows.settings_draft.as_ref().unwrap().prefs.data_folder.clone();
+        ask_folder(&mut app);
+        app.ui.windows.settings_draft = Some(SettingsDraft::of(&app));
+        answer(&mut app, "chosen-folder");
 
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-
-        assert_eq!(app.file_dialogs.pending(), 0);
-        assert!(app.ui.windows.settings_draft.unwrap().library_path.is_empty());
+        assert!(app.framework_host.files().pending_pick().is_none(), "the answer ends the ask");
+        assert_eq!(app.ui.windows.settings_draft.unwrap().prefs.data_folder, before);
     }
 }

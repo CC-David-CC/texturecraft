@@ -24,10 +24,10 @@ fn folder(tag: &str) -> PathBuf {
     dir
 }
 
-/// A stand-in for the window's agent server (`craft_automation::server`): the challenge handshake
+/// A stand-in for the window's agent server (`craft::automation::server`): the challenge handshake
 /// with `token`, then every request answered with `{"window": true}`. Every line is recorded.
 fn agent_server(token: &'static str) -> (u16, Arc<Mutex<Vec<Value>>>) {
-    use craft_automation::security::{AuthStep, ServerHandshake};
+    use craft::automation::security::{AuthStep, ServerHandshake};
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -69,14 +69,14 @@ fn agent_server(token: &'static str) -> (u16, Arc<Mutex<Vec<Value>>>) {
 /// Publishes a window on `port` in `dir`, as the app's agent link does: the token file and the
 /// connection file naming it.
 fn publish(dir: &Path, port: u16) {
-    let token_file = dir.join(craft_control::agents::TOKEN_FILE);
+    let token_file = dir.join(craft::control::agents::TOKEN_FILE);
     std::fs::write(&token_file, TOKEN).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
-    craft_control::agents::write_connection(dir, &craft_control::agents::Connection::new(port, token_file, "TextureCraft test")).unwrap();
+    craft::control::agents::write_connection(dir, &craft::control::agents::Connection::new(port, token_file, "TextureCraft test")).unwrap();
 }
 
 /// Edit › Settings › AI Agents saved in `dir`, as the app saves them.

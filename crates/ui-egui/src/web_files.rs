@@ -1,12 +1,13 @@
 //! File I/O that works without paths. In the browser, File › Open is the browser's file picker and
-//! Save / Export are downloads; on the desktop, the same calls open native dialogs and run the
-//! path-based engine commands (`file.open`, `file.saveAs`, `file.exportTextures`).
+//! Save / Export are downloads; on the desktop, the same calls ask the host's file picker and run
+//! the path-based engine commands (`file.open`, `file.saveAs`, `file.exportTextures`).
 //!
-//! A browser pick is asynchronous: its bytes wait in an inbox until [`poll`] (called every frame)
-//! turns them into the session.
+//! Picks go through the host's `Files` service (`file_dialogs.rs`). Files dropped on the window arrive
+//! through the framework's file drop target ([`DropPolicy`], [`dropped_files`]); a browser drop
+//! arrives with its bytes.
 
-use std::sync::{Mutex, PoisonError};
-
+use craft::host::PickRequest;
+use craft::ui::contract::{OsFile, OsFiles};
 use texturecraft_engine::Session;
 use texturecraft_engine::core::PROJECT_EXT;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -15,6 +16,7 @@ use texturecraft_engine::formats::export::sanitize_file_stem;
 use texturecraft_engine::formats::mesh_import::MESH_EXTENSIONS;
 
 use crate::TextureCraftApp;
+use crate::file_dialogs::Bound;
 use crate::i18n::{tr, trf};
 
 /// What File › Open accepts: projects and meshes.
@@ -33,83 +35,30 @@ pub const MATERIAL_EXTS: &[&str] = &["tcmat", "mcmat", "mcraft"];
 /// Texture size of a project made from an opened mesh (smaller on the single-threaded web).
 const MESH_RESOLUTION: u32 = if cfg!(target_arch = "wasm32") { 1024 } else { 2048 };
 
-/// What a picked file is for; project-bound picks carry their originating project id.
-#[derive(Clone, Copy, PartialEq)]
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-enum Pick {
-    /// File > Open / a dropped file: a project, a mesh or an image resource.
-    Open,
-    /// Display settings > Import HDR.
-    Environment(u64),
-    /// Bake mode: a high-definition mesh.
-    HighPoly(u64),
-    /// Bake mode: the cage mesh.
-    Cage(u64),
-    /// Export dialog › Output templates: an export template (`.json`).
-    ExportPreset,
-    /// New project › 3D mesh › Select...: the mesh the project is created from.
-    NewProjectMesh(u64),
+/// Bake mode's mesh pick: one cage, or several high-definition meshes.
+fn bake_mesh_request(cage: bool) -> PickRequest {
+    let request = if cage { PickRequest::open("bake-mesh") } else { PickRequest::open_many("bake-mesh") };
+    request.filter(tr("Meshes"), &MESH_EXTENSIONS)
 }
 
-/// Files picked in the browser, waiting for the next frame: (file name, bytes, purpose).
-static INBOX: Mutex<Vec<(String, Vec<u8>, Pick)>> = Mutex::new(Vec::new());
-
-/// Load files that arrived since the last frame. Call once per frame.
-pub fn poll(app: &mut TextureCraftApp) {
-    let picked = std::mem::take(&mut *INBOX.lock().unwrap_or_else(PoisonError::into_inner));
-    apply_picked(app, picked);
+/// Display settings › Import HDR's pick.
+fn environment_request() -> PickRequest {
+    PickRequest::open("environment").filter(tr("HDR environments"), ENV_EXTS)
 }
 
-fn apply_picked(app: &mut TextureCraftApp, picked: Vec<(String, Vec<u8>, Pick)>) {
-    for (name, bytes, pick) in picked {
-        let done = match pick {
-            Pick::Open => {
-                load(app, &name, bytes);
-                continue;
-            }
-
-            // A late project-bound pick must not modify the placeholder or a replacement project
-            Pick::Environment(_) | Pick::HighPoly(_) | Pick::Cage(_) if !app.session.project_open => {
-                app.toast(tr("No project is open"), true);
-                continue;
-            }
-
-            Pick::Environment(project_id) | Pick::HighPoly(project_id) | Pick::Cage(project_id) if project_id != app.session.project_id => {
-                app.toast(tr("The project changed while the dialog was open, so nothing was done"), true);
-                continue;
-            }
-
-            Pick::Environment(_) => app.session.import_resource_bytes(&name, bytes).map(|res| use_environment(app, &res)),
-            Pick::HighPoly(_) => app.session.add_high_poly_bytes(&name, bytes).map(|n| app.toast(trf("High poly: {name}", &[("name", &n)]), false)),
-            Pick::Cage(_) => app.session.set_cage_bytes(&name, bytes).map(|n| app.toast(trf("Cage: {name}", &[("name", &n)]), false)),
-            Pick::NewProjectMesh(request_id) => {
-                if app.ui.windows.new_project && app.ui.new_project.mesh_request_id == request_id {
-                    app.ui.new_project.file = Some(name);
-                    app.ui.new_project.file_bytes = Some(std::sync::Arc::new(bytes));
-                }
-                continue;
-            }
-
-            Pick::ExportPreset => {
-                match texturecraft_engine::formats::preset_from_json(&String::from_utf8_lossy(&bytes)) {
-                    Ok(p) => crate::export_templates::import(app, &p),
-                    Err(e) => app.toast(trf("Couldn't import {name}: {error}", &[("name", &name), ("error", &e)]), true),
-                }
-                continue;
-            }
-        };
-        if let Err(e) = done {
-            app.toast(trf("Couldn't import {name}: {error}", &[("name", &name), ("error", &e)]), true);
-        }
+/// Whether a project is open for a picked file to change; reports it when none is. A late answer
+/// must not modify the placeholder of a closed project.
+fn project_open_for_pick(app: &mut TextureCraftApp) -> bool {
+    if !app.session.project_open {
+        app.toast(tr("No project is open"), true);
     }
+    app.session.project_open
 }
 
-/// Bake mode: add high polys (they load on a worker) or load the cage with the native file dialog, once it answers
+/// Bake mode: add high polys (they load on a worker) or load the cage, once the picker answers.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn import_bake_mesh(app: &mut TextureCraftApp, _ctx: &egui::Context, cage: bool) {
-    use crate::file_dialogs::{Bound, FileDialog};
-    let dialog = if cage { FileDialog::open() } else { FileDialog::open_many() };
-    app.ask_file(dialog.filter(tr("Meshes"), &MESH_EXTENSIONS), Bound::Project, move |app, paths| {
+    app.ask_file(bake_mesh_request(cage), Bound::Project, move |app, paths| {
         let mut paths = paths.iter().map(|path| path.display().to_string());
         if !cage {
             app.load_high_polys(paths);
@@ -120,18 +69,37 @@ pub fn import_bake_mesh(app: &mut TextureCraftApp, _ctx: &egui::Context, cage: b
 }
 
 /// Display settings › Import HDR: pick an equirect `.hdr`/`.exr`, import it as a resource and
-/// light the scene with it, on a later frame when the dialog answers.
+/// light the scene with it, on a later frame when the picker answers.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn import_environment(app: &mut TextureCraftApp, _ctx: &egui::Context) {
-    use crate::file_dialogs::{Bound, FileDialog};
-    app.ask_file(FileDialog::open().filter(tr("HDR environments"), ENV_EXTS), Bound::Project, |app, paths| {
-        let Some(p) = paths.first() else { return };
-        if let Some(r) = app.run("resource.import", serde_json::json!({ "path": p.display().to_string() }))
-            && let Some(name) = r.get("name").and_then(|n| n.as_str())
-        {
-            use_environment(app, name);
+    app.ask_file(environment_request(), Bound::Project, |app, paths| {
+        if let Some(path) = paths.first() {
+            environment_picked(app, path);
         }
     });
+}
+
+/// The picked environment image at `path` becomes a resource and lights the scene.
+#[cfg(not(target_arch = "wasm32"))]
+fn environment_picked(app: &mut TextureCraftApp, path: &std::path::Path) {
+    if !project_open_for_pick(app) {
+        return;
+    }
+
+    if let Some(r) = app.run("resource.import", serde_json::json!({ "path": path.display().to_string() }))
+        && let Some(name) = r.get("name").and_then(|n| n.as_str())
+    {
+        use_environment(app, name);
+    }
+}
+
+/// New project › Select...: the picked mesh becomes the dialog's file, unless the dialog was
+/// closed or opened again since it asked (`opening_id`). A stale pick's bytes are dropped.
+#[cfg(any(target_arch = "wasm32", test))]
+fn new_project_mesh_picked(app: &mut TextureCraftApp, opening_id: u64, name: String, bytes: std::sync::Arc<Vec<u8>>) {
+    if let Some(dialog) = crate::new_project_advanced::dialog_mut(app).filter(|dialog| dialog.opening_id() == opening_id) {
+        dialog.set_mesh_file(name, bytes);
+    }
 }
 
 /// Make image resource `name` the environment.
@@ -183,48 +151,137 @@ pub fn load(app: &mut TextureCraftApp, name: &str, bytes: Vec<u8>) {
     match next {
         Ok(next) => {
             app.session.switch_to(next);
-            app.pbr_import = None;
-            app.resize = None;
-            app.layer_panel = Default::default();
+            crate::pbr_import::discard(app);
+            app.discard_resize();
+            app.layers_view = Default::default();
             app.toast(trf("Opened {name}", &[("name", &name)]), false);
         }
         Err(e) => app.toast(trf("Couldn't open {name}: {error}", &[("name", &name), ("error", &e)]), true),
     }
 }
 
-/// A file dropped on the window: images import as resources, anything else opens.
-pub fn dropped(app: &mut TextureCraftApp, ctx: &egui::Context, file: &egui::DroppedFileHandle) {
+/// What the window's file drop takes. Project Configuration holds the window while it is open: only images
+/// reach through it, to the Import Resources queue behind it. Otherwise the window takes any file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DropPolicy {
+    held: bool,
+}
+
+impl DropPolicy {
+    /// The policy for the app's state in this pass.
+    pub(crate) fn of(app: &TextureCraftApp) -> Self {
+        // Project Configuration is a desktop dialog: the browser build has none to hold the window.
+        #[cfg(not(target_arch = "wasm32"))]
+        let held = app.framework_dialogs.is_open::<crate::project_config::ProjectConfigDialog>();
+        #[cfg(target_arch = "wasm32")]
+        let held = {
+            let _ = app;
+            false
+        };
+        DropPolicy { held }
+    }
+
+    /// Whether the window's drop target also takes files while a modal holds the window (desktop only: the
+    /// browser has no Import Resources queue).
+    pub(crate) fn under_modal(self) -> bool {
+        self.held && cfg!(not(target_arch = "wasm32"))
+    }
+
+    /// Whether the window takes `file` under this policy.
+    pub(crate) fn takes(self, file: &OsFile) -> bool {
+        !self.held || is_image_path(file.path.as_deref().unwrap_or_else(|| std::path::Path::new(&file.name)))
+    }
+}
+
+fn is_image_path(path: &std::path::Path) -> bool {
+    path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| IMAGE_EXTS.iter().any(|image| extension.eq_ignore_ascii_case(image)))
+}
+
+/// The files the window's drop target took in this pass. A desktop file is a path; a browser file carries its bytes.
+pub(crate) fn dropped_files(app: &mut TextureCraftApp, policy: DropPolicy, files: &OsFiles) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.loading() {
+        refuse_drop_while_loading(app);
+        return;
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = ctx;
-        let path = file.path();
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-        let path = path.display().to_string();
-        if MATERIAL_EXTS.contains(&ext.as_str()) {
-            app.run("material.load", serde_json::json!({ "path": path }));
-        } else if IMAGE_EXTS.contains(&ext.as_str()) {
-            if let Some(r) = app.run("resource.import", serde_json::json!({ "path": path })) {
-                let name = r.get("name").and_then(|n| n.as_str()).unwrap_or_default().to_string();
-                app.ui.dock.focus(crate::docking::Panel::Assets);
-                app.toast(trf("Imported {name}", &[("name", &name)]), false);
-            }
-        } else {
-            crate::windows::open_path(app, &path);
+        let paths: Vec<_> = files.files.iter().filter(|file| policy.takes(file)).filter_map(|file| file.path.clone()).collect();
+        if paths.is_empty() {
+            return;
         }
+
+        // Images accepted by a held window join the resource queue without opening a PBR dialog
+        if policy.held {
+            dropped_paths(app, paths);
+            return;
+        }
+
+        // Folders, archives and groups of named PBR maps get first choice of files
+        let pbr_indices = crate::pbr_import::dropped(app, &paths);
+        let loose_paths = paths.into_iter().enumerate().filter_map(|(index, path)| pbr_indices.binary_search(&index).is_err().then_some(path));
+        dropped_paths(app, loose_paths);
     }
     #[cfg(target_arch = "wasm32")]
-    {
-        let _ = app;
-        let (file, ctx) = (file.clone(), ctx.clone());
-        wasm_bindgen_futures::spawn_local(async move {
-            let name = file.path().display().to_string();
-            match file.bytes_async().await {
-                Ok(bytes) => INBOX.lock().unwrap_or_else(PoisonError::into_inner).push((name, bytes, Pick::Open)),
-                Err(e) => log::warn!("couldn't read dropped file {name}: {e}"),
-            }
-            ctx.request_repaint();
-        });
+    for file in files.files.iter().filter(|file| policy.takes(file)) {
+        match &file.bytes {
+            Some(bytes) => load(app, &file.name, bytes.to_vec()),
+            None => log::warn!("couldn't read dropped file {}", file.name),
+        }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn dropped_paths(app: &mut TextureCraftApp, paths: impl IntoIterator<Item = std::path::PathBuf>) {
+    if app.loading() {
+        refuse_drop_while_loading(app);
+        return;
+    }
+
+    continue_drop(app, paths.into_iter().collect());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn refuse_drop_while_loading(app: &mut TextureCraftApp) {
+    app.toast(tr("A project is loading. Drop the files again when it is open."), true);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn continue_drop(app: &mut TextureCraftApp, mut paths: std::collections::VecDeque<std::path::PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+
+    let queue_before_drop = app.ui.windows.import_resources.as_ref().map(|window| (window.opening_id, window.rows.len()));
+
+    let mut rejection_announced = false;
+    let mut images = Vec::new();
+    while let Some(path) = paths.pop_front() {
+        if is_image_path(&path) {
+            images.push(path);
+            continue;
+        }
+
+        crate::import_resources::queue_dropped_images(app, std::mem::take(&mut images), &mut rejection_announced);
+
+        let display_path = path.display().to_string();
+        let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or("");
+        if MATERIAL_EXTS.iter().any(|material| extension.eq_ignore_ascii_case(material)) {
+            app.run("material.load", serde_json::json!({ "path": display_path }));
+            continue;
+        }
+
+        // Keep subsequent paths with the request that can establish their destination
+        crate::windows::open_dropped_path(app, display_path, paths);
+        if !app.loading() {
+            crate::import_resources::announce_drop_additions(app, queue_before_drop);
+        }
+        return;
+    }
+
+    crate::import_resources::queue_dropped_images(app, images, &mut rejection_announced);
+    crate::import_resources::announce_drop_additions(app, queue_before_drop);
 }
 
 /// The project's download / suggested file name.
@@ -235,10 +292,10 @@ pub fn project_file_name(app: &TextureCraftApp) -> String {
 /// Pack exported textures into one zip archive.
 #[cfg(any(target_arch = "wasm32", test))]
 fn zip_files(files: Vec<ExportedFile>) -> Result<Vec<u8>, String> {
-    let mut zip = craft_zip::Writer::new();
+    let mut zip = craft::zip::Writer::new();
     for f in files {
         // Reserve ZIP64 headers up front, even for small entries
-        zip.add_with(&f.name, craft_zip::Compression::Deflated, |out| out.write_all(&f.bytes)).map_err(|e| e.to_string())?;
+        zip.add_with(&f.name, craft::zip::Compression::Deflated, |out| out.write_all(&f.bytes)).map_err(|e| e.to_string())?;
     }
     zip.finish().map_err(|e| e.to_string())
 }
@@ -248,7 +305,7 @@ use texturecraft_engine::shader_parameters::shader_parameters_sidecar;
 
 #[cfg(target_arch = "wasm32")]
 pub use web::{
-    download, export_mesh, export_textures, import_bake_mesh, import_environment, import_images, import_material, import_preset, open, open_sample_project,
+    download, export_mesh, export_textures, import_bake_mesh, import_environment, import_images, import_material, open, open_sample_project,
     pick_new_project_mesh, save_project, sync_unsaved, unsaved,
 };
 
@@ -271,57 +328,85 @@ mod web {
         UNSAVED.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// File › Open: the browser's file picker; the file loads on a later frame (see [`poll`]).
-    pub fn open(ctx: &egui::Context) {
-        pick(ctx, tr("Projects and meshes"), OPEN_EXTS, false, Pick::Open);
+    /// Loads every picked file.
+    fn load_all(app: &mut TextureCraftApp, files: Vec<(String, Vec<u8>)>) {
+        for (name, bytes) in files {
+            load(app, &name, bytes);
+        }
+    }
+
+    /// File › Open: the browser's file picker; the file loads on a later frame.
+    pub fn open(app: &mut TextureCraftApp) {
+        app.ask_contents(PickRequest::open("project").filter(tr("Projects and meshes"), OPEN_EXTS), Bound::App, load_all);
     }
 
     /// File > Open Sample Project: choose a saved TextureCraft project.
-    pub fn open_sample_project(ctx: &egui::Context) {
-        pick(ctx, tr("TextureCraft project"), &[PROJECT_EXT], false, Pick::Open);
+    pub fn open_sample_project(app: &mut TextureCraftApp) {
+        app.ask_contents(PickRequest::open("project").filter(tr("TextureCraft project"), &[PROJECT_EXT]), Bound::App, load_all);
     }
 
     /// File › Import material: pick materials; they add as layers on a later frame.
-    pub fn import_material(ctx: &egui::Context) {
-        pick(ctx, tr("Materials"), MATERIAL_EXTS, true, Pick::Open);
+    pub fn import_material(app: &mut TextureCraftApp) {
+        app.ask_contents(PickRequest::open_many("material").filter(tr("Materials"), MATERIAL_EXTS), Bound::App, load_all);
     }
 
     /// File › Import resources: pick images; they import on a later frame.
-    pub fn import_images(ctx: &egui::Context) {
-        pick(ctx, tr("Images"), IMAGE_EXTS, true, Pick::Open);
+    pub fn import_images(app: &mut TextureCraftApp) {
+        app.ask_contents(PickRequest::open_many("resource").filter(tr("Images"), IMAGE_EXTS), Bound::App, load_all);
     }
 
     /// Display settings › Import HDR: pick an equirect image; it becomes the environment on a
     /// later frame.
-    pub fn import_environment(app: &mut TextureCraftApp, ctx: &egui::Context) {
-        pick(ctx, tr("HDR environments"), ENV_EXTS, false, Pick::Environment(app.session.project_id));
+    pub fn import_environment(app: &mut TextureCraftApp, _ctx: &egui::Context) {
+        app.ask_contents(environment_request(), Bound::Project, |app, files| {
+            for (name, bytes) in files {
+                environment_bytes(app, &name, bytes);
+            }
+        });
+    }
+
+    fn environment_bytes(app: &mut TextureCraftApp, name: &str, bytes: Vec<u8>) {
+        if !project_open_for_pick(app) {
+            return;
+        }
+
+        match app.session.import_resource_bytes(name, bytes) {
+            Ok(res) => use_environment(app, &res),
+            Err(e) => app.toast(trf("Couldn't import {name}: {error}", &[("name", &name), ("error", &e)]), true),
+        }
     }
 
     /// Bake mode: pick high-definition meshes (or the cage); they load on a later frame.
-    pub fn import_bake_mesh(app: &mut TextureCraftApp, ctx: &egui::Context, cage: bool) {
-        pick(ctx, tr("Meshes"), &MESH_EXTENSIONS, !cage, if cage { Pick::Cage(app.session.project_id) } else { Pick::HighPoly(app.session.project_id) });
-    }
+    pub fn import_bake_mesh(app: &mut TextureCraftApp, _ctx: &egui::Context, cage: bool) {
+        app.ask_contents(bake_mesh_request(cage), Bound::Project, move |app, files| {
+            for (name, bytes) in files {
+                if !project_open_for_pick(app) {
+                    return;
+                }
 
-    /// Export dialog › Output templates › Import: pick a template; it is added on a later frame.
-    pub fn import_preset(ctx: &egui::Context) {
-        pick(ctx, tr("Export templates"), &["json"], false, Pick::ExportPreset);
-    }
-
-    /// New project › Select...: pick the mesh file; Create reads it once it has arrived.
-    pub fn pick_new_project_mesh(ctx: &egui::Context, request_id: u64) {
-        pick(ctx, tr("3D meshes"), &MESH_EXTENSIONS, false, Pick::NewProjectMesh(request_id));
-    }
-
-    fn pick(ctx: &egui::Context, filter: &'static str, exts: &'static [&'static str], multiple: bool, kind: Pick) {
-        let ctx = ctx.clone();
-        wasm_bindgen_futures::spawn_local(async move {
-            let dialog = rfd::AsyncFileDialog::new().add_filter(filter, exts);
-            let files = if multiple { dialog.pick_files().await.unwrap_or_default() } else { dialog.pick_file().await.into_iter().collect() };
-            for file in files {
-                let bytes = file.read().await;
-                INBOX.lock().unwrap_or_else(PoisonError::into_inner).push((file.file_name(), bytes, kind));
+                if cage {
+                    match app.session.set_cage_bytes(&name, bytes) {
+                        Ok(n) => app.toast(trf("Cage: {name}", &[("name", &n)]), false),
+                        Err(e) => app.toast(trf("Couldn't import {name}: {error}", &[("name", &name), ("error", &e)]), true),
+                    }
+                } else {
+                    match app.session.add_high_poly_bytes(&name, bytes) {
+                        Ok(n) => app.toast(trf("High poly: {name}", &[("name", &n)]), false),
+                        Err(e) => app.toast(trf("Couldn't import {name}: {error}", &[("name", &name), ("error", &e)]), true),
+                    }
+                }
             }
-            ctx.request_repaint();
+        });
+    }
+
+    /// New project › Select...: pick the mesh file for the dialog opening `opening_id`; Create
+    /// reads it once it has arrived.
+    pub fn pick_new_project_mesh(app: &mut TextureCraftApp, opening_id: u64) {
+        let request = PickRequest::open("mesh").filter(tr("3D meshes"), &MESH_EXTENSIONS);
+        app.ask_contents(request, Bound::App, move |app, files| {
+            if let Some((name, bytes)) = files.into_iter().next() {
+                new_project_mesh_picked(app, opening_id, name, std::sync::Arc::new(bytes));
+            }
         });
     }
 
@@ -339,8 +424,6 @@ mod web {
             }
             Err(e) => app.toast(trf("Couldn't save {name}: {error}", &[("name", &name), ("error", &e)]), true),
         }
-
-        app.announce_latest_toast();
     }
 
     /// File › Export Mesh: download the working mesh as `ext`: `glb` or `usdz` with its
@@ -450,105 +533,78 @@ mod web {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     use egui_kittest::Harness;
 
+    fn harness(session: Session) -> Harness<'static, TextureCraftApp> {
+        Harness::builder().with_context_setup(crate::framework::install_headless).build_eframe(|context| TextureCraftApp::new(context, session))
+    }
+
+    fn opening(app: &mut TextureCraftApp) -> Option<u64> {
+        crate::new_project_advanced::dialog_mut(app).map(|dialog| dialog.opening_id())
+    }
+
+    /// Whether the open dialogs `ui.inspect` reports mention `name`: the New Project dialog's
+    /// fields are private, so its file is read the way automation reads it.
+    fn dialogs_mention(harness: &mut Harness<'_, TextureCraftApp>, name: &str) -> bool {
+        let ctx = harness.ctx.clone();
+        let reply = crate::control::handle(harness.state_mut(), &ctx, "ui.inspect", &serde_json::Value::Null);
+        reply["result"]["dialogs"].to_string().contains(name)
+    }
+
     #[test]
     fn mesh_picks_only_update_the_current_new_project_request() {
-        let session = Session::closed().unwrap();
-        let mut harness =
-            Harness::builder().with_context_setup(crate::framework::install_headless).build_eframe(|context| TextureCraftApp::new(context, session));
-        let app = harness.state_mut();
-        crate::new_project_advanced::open(app);
-        app.ui.new_project.mesh_request_id = 2;
+        let mut harness = harness(Session::closed().unwrap());
+        crate::new_project_advanced::open(harness.state_mut());
+        let current = opening(harness.state_mut()).expect("New Project is open");
 
-        apply_picked(app, vec![("new.obj".into(), vec![2; 4096], Pick::NewProjectMesh(2)), ("stale.obj".into(), vec![1; 8192], Pick::NewProjectMesh(1))]);
+        let first = Arc::new(vec![2; 4096]);
+        let first_buffer = Arc::downgrade(&first);
+        new_project_mesh_picked(harness.state_mut(), current, "new.obj".into(), first);
+        let stale = Arc::new(vec![1; 8192]);
+        let stale_buffer = Arc::downgrade(&stale);
+        new_project_mesh_picked(harness.state_mut(), current.wrapping_sub(1), "stale.obj".into(), stale);
 
-        assert_eq!(app.ui.new_project.file.as_deref(), Some("new.obj"));
-        assert_eq!(app.ui.new_project.file_bytes.as_deref().unwrap().as_slice(), &[2; 4096]);
-        let previous_buffer = std::sync::Arc::downgrade(app.ui.new_project.file_bytes.as_ref().unwrap());
+        assert!(dialogs_mention(&mut harness, "new.obj"), "the current opening takes its pick");
+        assert!(!dialogs_mention(&mut harness, "stale.obj"), "an older opening's pick changes nothing");
+        assert!(stale_buffer.upgrade().is_none(), "the stale pick's bytes are dropped");
 
-        crate::new_project_advanced::open(app);
-        apply_picked(app, vec![("previous.obj".into(), vec![3; 2048], Pick::NewProjectMesh(2))]);
+        crate::new_project_advanced::open(harness.state_mut());
+        harness.run_steps(1);
+        let reopened = opening(harness.state_mut()).expect("New Project is open again");
+        assert_ne!(reopened, current);
+        let previous = Arc::new(vec![3; 2048]);
+        let previous_buffer = Arc::downgrade(&previous);
+        new_project_mesh_picked(harness.state_mut(), current, "previous.obj".into(), previous);
 
-        assert!(app.ui.new_project.file.is_none());
-        assert!(app.ui.new_project.file_bytes.is_none());
+        assert!(!dialogs_mention(&mut harness, "previous.obj"), "a pick for the closed opening changes nothing");
+        assert!(!dialogs_mention(&mut harness, "new.obj"), "the new opening starts without a file");
         assert!(previous_buffer.upgrade().is_none());
+        assert!(first_buffer.upgrade().is_none(), "the earlier opening's file is released");
     }
 
     #[test]
     fn environment_pick_after_close_does_not_edit_the_placeholder() {
-        let session = texturecraft_engine::sample_session(128, 32).unwrap();
-        let mut harness =
-            Harness::builder().with_context_setup(crate::framework::install_headless).build_eframe(|context| TextureCraftApp::new(context, session));
-        let png = texturecraft_engine::formats::gray16_png(1, 1, [0.5].into_iter()).unwrap();
-        let old_project_id = harness.state().session.project_id;
+        let mut harness = harness(texturecraft_engine::sample_session(128, 32).unwrap());
+        let file = std::env::temp_dir().join(format!("texturecraft-environment-pick-{}.png", std::process::id()));
+        std::fs::write(&file, texturecraft_engine::formats::gray16_png(1, 1, [0.5].into_iter()).unwrap()).unwrap();
 
         assert!(harness.state_mut().run("file.close", serde_json::Value::Null).is_some());
-
-        apply_picked(harness.state_mut(), vec![("environment.png".into(), png.clone(), Pick::Environment(old_project_id))]);
+        let placeholder_resources = harness.state().session.doc.resources.len();
+        environment_picked(harness.state_mut(), &file);
 
         assert!(!harness.state().session.can_undo());
-        assert!(!harness.state().session.doc.resources.contains_key("environment.png"));
+        assert_eq!(harness.state().session.doc.resources.len(), placeholder_resources, "the placeholder gains no resource");
 
         assert!(harness.state_mut().run("project.new", serde_json::json!({"mesh": "cube", "resolution": 128})).is_some());
-        let project_id = harness.state().session.project_id;
+        let resources = harness.state().session.doc.resources.len();
+        environment_picked(harness.state_mut(), &file);
 
-        apply_picked(harness.state_mut(), vec![("environment.png".into(), png, Pick::Environment(project_id))]);
-
-        assert!(harness.state().session.doc.resources.contains_key("environment.png"));
-    }
-
-    #[test]
-    fn environment_pick_from_replaced_project_does_not_edit_the_new_project() {
-        let session = texturecraft_engine::sample_session(128, 32).unwrap();
-        let mut harness =
-            Harness::builder().with_context_setup(crate::framework::install_headless).build_eframe(|context| TextureCraftApp::new(context, session));
-        let png = texturecraft_engine::formats::gray16_png(1, 1, [0.5].into_iter()).unwrap();
-        let old_project_id = harness.state().session.project_id;
-
-        assert!(harness.state_mut().run("file.close", serde_json::Value::Null).is_some());
-        assert!(harness.state_mut().run("project.new", serde_json::json!({"mesh": "cube", "resolution": 128})).is_some());
-
-        apply_picked(harness.state_mut(), vec![("old-environment.png".into(), png, Pick::Environment(old_project_id))]);
-
-        assert!(!harness.state().session.doc.resources.contains_key("old-environment.png"));
-        assert!(!harness.state().session.modified);
-        assert!(!harness.state().session.can_undo());
-        assert!(harness.state().toasts.iter().any(|toast| toast.error));
-    }
-
-    #[test]
-    fn bake_mesh_picks_after_close_do_not_edit_the_placeholder() {
-        let session = texturecraft_engine::sample_session(128, 32).unwrap();
-        let mut harness =
-            Harness::builder().with_context_setup(crate::framework::install_headless).build_eframe(|context| TextureCraftApp::new(context, session));
-        let old_project_id = harness.state().session.project_id;
-        assert!(harness.state_mut().run("file.close", serde_json::Value::Null).is_some());
-        let cage = harness.state().session.mesh_obj_bytes().unwrap();
-
-        apply_picked(
-            harness.state_mut(),
-            vec![("high.obj".into(), cage.clone(), Pick::HighPoly(old_project_id)), ("cage.obj".into(), cage, Pick::Cage(old_project_id))],
-        );
-
-        assert!(harness.state().session.doc.bake_meshes.high.is_empty());
-        assert!(harness.state().session.doc.bake_meshes.cage.is_none());
-        assert!(!harness.state().session.modified);
-        assert_eq!(harness.state().toasts.iter().filter(|toast| toast.error).count(), 2);
-
-        assert!(harness.state_mut().run("project.new", serde_json::json!({"mesh": "cube", "resolution": 128})).is_some());
-        let project_id = harness.state().session.project_id;
-        let mesh = harness.state().session.mesh_obj_bytes().unwrap();
-
-        apply_picked(
-            harness.state_mut(),
-            vec![("high.obj".into(), mesh.clone(), Pick::HighPoly(project_id)), ("cage.obj".into(), mesh, Pick::Cage(project_id))],
-        );
-
-        assert_eq!(harness.state().session.doc.bake_meshes.high.len(), 1);
-        assert!(harness.state().session.doc.bake_meshes.cage.is_some());
+        assert!(harness.state().session.doc.resources.len() > resources, "an open project takes the environment");
+        let _ = std::fs::remove_file(&file);
     }
 
     #[test]

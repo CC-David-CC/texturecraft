@@ -1,14 +1,15 @@
 //! Problems the next bake would have, listed above the bake bar before Bake is pressed
 
-use std::sync::{Arc, Weak};
-
-use egui_phosphor::regular as icon;
+use craft::theme::variant::Tone;
+use craft::ui::contract::{MemoProps, MemoView, Show};
+use craft::ui::layout::Placed;
+use craft::ui::layout_components::Stack;
+use craft::ui::notices::{Notice, NoticeLayout};
+use egui::Ui;
 use texturecraft_engine::Session;
-use texturecraft_engine::geom::Mesh;
 
 use crate::TextureCraftApp;
 use crate::i18n::trf;
-use crate::theme::Tokens;
 
 /// Share of a texture set's UV layout that may overlap before it is listed (as mesh import warns)
 const UV_OVERLAP_WARNING: f32 = 0.01;
@@ -16,54 +17,34 @@ const UV_OVERLAP_WARNING: f32 = 0.01;
 /// How many part names a warning spells out before "and N more"
 const NAMES_SHOWN: usize = 3;
 
-/// The warnings' gap above the bake bar
-const WARNINGS_GAP: f32 = 8.0;
+/// What the warnings line reads: the key stands for everything the warnings read of the session
+#[derive(MemoProps)]
+struct WarningInputs<'a> {
+    key: String,
+    #[memo_props(covered_by = "key", reason = "the key folds in every session value the warnings read, and the high poly's generation")]
+    session: &'a Session,
+}
 
-/// The warnings above bake mode's bake bar in the 3D view `viewport`, until a bake starts
-pub(crate) fn bake_warnings(app: &TextureCraftApp, ctx: &egui::Context, viewport: egui::Rect) {
+/// The warnings line above the bake bar in the 3D view, until a bake starts
+pub(crate) fn warnings_line<'c>(app: &'c TextureCraftApp) -> Option<Placed<'c>> {
     if app.bake_progress().is_some() {
-        return;
+        return None;
     }
-
-    let warnings = cached_warnings(ctx, &app.session);
-    if warnings.is_empty() {
-        return;
-    }
-
-    let tokens = Tokens::get(ctx);
-    let above_bar = super::BAKE_BAR_MARGIN + ctx.global_style().spacing.interact_size.y + WARNINGS_GAP;
-    egui::Area::new(egui::Id::unique("bake_warnings")).constrain_to(viewport).anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -above_bar)).show(
-        ctx,
-        |ui| {
-            egui::Frame::popup(ui.style()).fill(tokens.panel).show(ui, |ui| {
-                for warning in warnings.iter() {
-                    ui.label(egui::RichText::new(format!("{}  {warning}", icon::WARNING)).color(tokens.warning));
-                }
-            });
-        },
-    );
+    let key = inputs_key(&app.session);
+    let session = &app.session;
+    Some(Placed::container("bake_warnings", Stack::new(), move |ui, _| {
+        MemoView::new("bake_warnings", WarningInputs { key: key.clone(), session }, show_warnings).show(ui);
+    }))
 }
 
-/// The warnings for the texture sets the next bake includes, worked out again only when what they read changes
-pub(crate) fn cached_warnings(ctx: &egui::Context, session: &Session) -> Arc<Vec<String>> {
-    let id = egui::Id::unique("bake_check_warnings");
-    let key = inputs_key(session);
-
-    // A handle, not an address: a rebuilt high poly could reuse a dropped one's address
-    let high = session.doc.bake_meshes.merged_high().map_or_else(Weak::new, |high| Arc::downgrade(&high.mesh));
-    if let Some((cached_key, cached_high, cached)) = ctx.data(|data| data.get_temp::<(String, Weak<Mesh>, Arc<Vec<String>>)>(id))
-        && cached_key == key
-        && cached_high.ptr_eq(&high)
-    {
-        return cached;
+/// One inline warning per problem, worked out again only when the key changes
+fn show_warnings(inputs: &mut WarningInputs<'_>, ui: &mut Ui) {
+    for line in warnings(inputs.session) {
+        Notice::new(Tone::Warn, line).layout(NoticeLayout::Inline).show(ui);
     }
-
-    let fresh = Arc::new(warnings(session));
-    ctx.data_mut(|data| data.insert_temp(id, (key, high, fresh.clone())));
-    fresh
 }
 
-/// Everything the warnings read or show apart from the high poly (cached as a handle): the low poly, the UI language, and per included set its name, material, high-poly settings, UV tile resolutions and the tiles left out of the bake
+/// Everything the warnings read or show: the low poly, the UI language, the high poly's generation, and per included set its name, material, high-poly settings, UV tile resolutions and the tiles left out of the bake
 fn inputs_key(session: &Session) -> String {
     let sets: Vec<_> = baked_sets(session)
         .filter_map(|index| {
@@ -72,11 +53,11 @@ fn inputs_key(session: &Session) -> String {
         })
         .collect();
 
-    format!("{}|{}|{sets:?}", session.mesh_id, crate::i18n::current().code)
+    format!("{}|{}|{}|{sets:?}", session.mesh_id, session.doc.bake_meshes.high_generation(), crate::i18n::current().code)
 }
 
 /// The texture sets the next bake includes
-fn baked_sets(session: &Session) -> impl Iterator<Item = usize> + '_ {
+pub(crate) fn baked_sets(session: &Session) -> impl Iterator<Item = usize> + '_ {
     session.doc.project.texture_sets.iter().enumerate().filter(|(_, set)| set.bake.common.is_enabled && set.has_enabled_bake_tiles()).map(|(index, _)| index)
 }
 
@@ -87,13 +68,16 @@ pub(crate) fn warnings(session: &Session) -> Vec<String> {
     for &index in &included {
         let Some(set) = session.doc.project.texture_sets.get(index) else { continue };
 
-        let overlap = session.bake_uv_overlap(index).unwrap_or(0.0);
-        if overlap > UV_OVERLAP_WARNING {
-            let percent = format!("{:.1}", overlap * 100.0);
-            lines.push(trf(
-                "{set}: {percent}% of the UV layout overlaps, so those texels bake one place for several",
-                &[("set", &set.name), ("percent", &percent)],
-            ));
+        match session.bake_uv_overlap(index) {
+            Ok(overlap) if overlap > UV_OVERLAP_WARNING => {
+                let percent = format!("{:.1}", overlap * 100.0);
+                lines.push(trf(
+                    "{set}: {percent}% of the UV layout overlaps, so those texels bake one place for several",
+                    &[("set", &set.name), ("percent", &percent)],
+                ));
+            }
+            Ok(_) => {}
+            Err(_) => lines.push(trf("{set}: the UV layout could not be checked for overlaps", &[("set", &set.name)])),
         }
 
         let Ok(Some(pairs)) = session.bake_name_pairs(index) else { continue };
@@ -161,42 +145,47 @@ mod tests {
     }
 
     #[test]
-    fn renaming_a_set_refreshes_the_cached_warnings() {
+    fn renaming_a_set_changes_the_warning_inputs_and_the_lines() {
         let mut session = session(true);
-        let ctx = egui::Context::default();
-        let before = cached_warnings(&ctx, &session);
+        let key = inputs_key(&session);
+        let before = warnings(&session);
         assert!(before.iter().any(|line| line.starts_with(&session.doc.project.texture_sets[0].name)), "{before:?}");
 
         session.doc.project.texture_sets[0].name = "Renamed".into();
-        let after = cached_warnings(&ctx, &session);
+        assert_ne!(inputs_key(&session), key, "the name is part of the key");
+        let after = warnings(&session);
         assert!(after.iter().any(|line| line.starts_with("Renamed:")), "{after:?}");
     }
 
     #[test]
-    fn swapping_the_high_poly_refreshes_the_cached_warnings() {
-        let mut session = session(false);
-        session.doc.project.texture_sets[0].bake.high_poly.match_mode = MeshMatchMode::ByMeshName;
-        session.add_high_poly_bytes("spare.obj", b"o Spare_high\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n".to_vec()).unwrap();
-        let ctx = egui::Context::default();
-        assert!(cached_warnings(&ctx, &session).contains(&"No low poly part matches Spare_high".to_owned()));
-
-        // The new high poly's mesh may take the dropped one's address
-        drop(session.remove_high_poly(0).unwrap());
-        session.add_high_poly_bytes("box.obj", b"o Box_high\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n".to_vec()).unwrap();
-        let after = cached_warnings(&ctx, &session);
-        assert!(!after.iter().any(|line| line.contains("Spare_high")), "{after:?}");
-    }
-
-    #[test]
-    fn leaving_the_overlapping_tile_out_refreshes_the_cached_warnings() {
+    fn leaving_the_overlapping_tile_out_changes_the_warning_inputs_and_the_lines() {
         // One quad in tile 1001, two on the same UVs in tile 1002
         let obj = [quad("First_low", 0, 0.0, 0.0), quad("Second_low", 1, 2.0, 1.0), quad("Third_low", 2, 4.0, 1.0)].concat();
         let mut session = Session::from_mesh_bytes("tiles.obj", obj.as_bytes(), 128, "tiles").unwrap();
-        let ctx = egui::Context::default();
-        assert_eq!(cached_warnings(&ctx, &session).len(), 1, "tile 1002 overlaps");
+        let key = inputs_key(&session);
+        assert_eq!(warnings(&session).len(), 1, "tile 1002 overlaps");
 
         session.doc.project.texture_sets[0].bake_excluded_tiles.insert(1002);
-        assert_eq!(*cached_warnings(&ctx, &session), Vec::<String>::new(), "tile 1001 alone has no overlap");
+        assert_ne!(inputs_key(&session), key, "the left-out tiles are part of the key");
+        assert_eq!(warnings(&session), Vec::<String>::new(), "tile 1001 alone has no overlap");
+    }
+
+    #[test]
+    fn a_rebuilt_high_poly_gives_new_warning_inputs() {
+        let high = b"o Box_high\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n".to_vec();
+        let mut session = session(false);
+
+        session.add_high_poly_bytes("high.obj", high.clone()).unwrap();
+        let first = inputs_key(&session);
+
+        let _ = session.undo();
+        let undone = inputs_key(&session);
+        session.add_high_poly_bytes("high.obj", high).unwrap();
+        let again = inputs_key(&session);
+
+        assert_ne!(first, undone, "removing the high poly changes the key");
+        assert_ne!(again, first, "an equal high poly added again is a new one, though undo went back in between");
+        assert_ne!(again, undone);
     }
 
     #[test]

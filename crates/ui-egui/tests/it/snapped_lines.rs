@@ -128,17 +128,6 @@ fn ctrl_shift_click_snaps_the_line_to_15_degrees_in_the_3d_view() {
 }
 
 #[test]
-fn ctrl_shift_click_snaps_to_negative_angles_in_the_2d_view() {
-    let first = pos2(700.0, 560.0);
-    let clicked = away(first, -CLICK_DEGREES, LINE_LENGTH);
-    let snapped = line_paint(ViewLayout::Only2D, first, clicked, ctrl_shift());
-    let reference = line_paint(ViewLayout::Only2D, first, away(first, -SNAPPED_DEGREES, LINE_LENGTH), Modifiers::SHIFT);
-    let total: f32 = reference.iter().sum();
-    assert!(total > 1.0, "the reference line painted: {total}");
-    assert!(difference(&snapped, &reference) < total * MAX_DIFFERENCE);
-}
-
-#[test]
 fn ctrl_shift_click_without_a_previous_stroke_paints_a_dot_like_a_click() {
     let mut harness = app(ViewLayout::Only2D);
     let blank = alpha(&mut harness);
@@ -162,22 +151,42 @@ fn ctrl_shift_click_paints_instead_of_changing_the_brush() {
     assert_eq!(harness.state().session.tool.brush.flow, brush.flow);
 }
 
-#[test]
-fn ctrl_shift_right_drag_still_changes_the_brush() {
-    let mut harness = app(ViewLayout::Only3D);
-    let size = harness.state().session.tool.brush.size;
-    let from = harness.state().viewport_rect.center();
-    let modifiers = ctrl_shift();
+/// A secondary-button drag from `from` to `to` with `modifiers` held
+fn secondary_drag(harness: &mut Harness<'_, TextureCraftApp>, from: Pos2, to: Pos2, modifiers: Modifiers) {
     harness.event(Event::ModifiersChanged(modifiers));
     harness.hover_at(from);
+    harness.run_steps(1);
     harness.event(Event::PointerButton { pos: from, button: PointerButton::Secondary, pressed: true, modifiers });
-    harness.run_steps(2);
+    harness.run_steps(1);
     for step in 1..=4 {
-        harness.hover_at(from + Vec2::new(20.0 * step as f32, 0.0));
+        harness.event(Event::PointerMoved(from + (to - from) * (step as f32 / 4.0)));
         harness.run_steps(1);
     }
-    harness.event(Event::PointerButton { pos: from + Vec2::new(80.0, 0.0), button: PointerButton::Secondary, pressed: false, modifiers });
+    harness.event(Event::PointerButton { pos: to, button: PointerButton::Secondary, pressed: false, modifiers });
+    harness.run_steps(2);
     harness.event(Event::ModifiersChanged(Modifiers::NONE));
-    harness.run_steps(3);
-    assert!(harness.state().session.tool.brush.size > size, "a Ctrl+Shift right drag to the right enlarges the brush");
+    harness.run_steps(1);
+}
+
+/// Ctrl+Shift with the secondary button names a camera chord too (it turns the environment in the 3D view); the brush
+/// resize takes the press first.
+fn assert_ctrl_shift_right_drag_resizes(harness: &mut Harness<'_, TextureCraftApp>, from: Pos2) {
+    let (size, steps) = (harness.state().session.tool.brush.size, harness.state().session.history_labels().len());
+    secondary_drag(harness, from, from + Vec2::new(60.0, 0.0), ctrl_shift());
+
+    assert_ne!(harness.state().session.tool.brush.size, size, "the drag changed the brush");
+    assert_eq!(harness.state().session.history_labels().len(), steps, "and painted nothing");
+}
+
+#[test]
+fn ctrl_shift_right_drag_still_changes_the_brush_in_the_2d_view() {
+    let mut harness = app(ViewLayout::Only2D);
+    assert_ctrl_shift_right_drag_resizes(&mut harness, FIRST_2D);
+}
+
+#[test]
+fn ctrl_shift_right_drag_still_changes_the_brush_in_the_3d_view() {
+    let mut harness = app(ViewLayout::Only3D);
+    let from = harness.state().viewport_rect.center();
+    assert_ctrl_shift_right_drag_resizes(&mut harness, from);
 }

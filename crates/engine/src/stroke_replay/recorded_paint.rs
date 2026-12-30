@@ -86,7 +86,7 @@ impl RecordedPaint {
                         return Err(cancellation_error());
                     }
 
-                    stroke.sample(&self.settings, Vec2::new(u, v), pressure, |batch| {
+                    stroke.sample(&self.settings, Vec2::new(u, v), pressure, 1.0, |batch| {
                         if cancelled() {
                             return Err(cancellation_error());
                         }

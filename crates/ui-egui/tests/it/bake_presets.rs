@@ -1,9 +1,8 @@
 //! Bake presets (save, load, delete), "Apply to All Texture Sets" and the summary toast when a bake finishes.
 
-use egui::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use serde_json::json;
+use serde_json::{Value, json};
 use texturecraft_engine::core::{BakeAntialiasing, BakeResolution, BakedMap};
 use texturecraft_ui_egui::TextureCraftApp;
 use texturecraft_ui_egui::docking::Panel;
@@ -84,19 +83,62 @@ fn loading_a_preset_keeps_the_sets_include_in_bake_flag() {
     assert!(!harness.state().session.doc.project.texture_sets[0].bake.common.is_enabled);
 }
 
-#[test]
-fn saving_under_an_existing_name_replaces_it_and_delete_removes_it() {
+fn preset_reloads_after_the_mesh_shrinks(large: Value, small: Value) {
     let mut harness = harness();
-    save_preset(&mut harness, "Fast");
-    harness.state_mut().session.doc.project.texture_sets[0].bake.common.antialiasing = BakeAntialiasing::Subsampling2x2;
-    save_preset(&mut harness, "Fast");
-    assert_eq!(harness.state().ui.bake_presets.len(), 1);
-    assert_eq!(harness.state().ui.bake_presets[0].settings.common.antialiasing, BakeAntialiasing::Subsampling2x2);
+    let reimport = |app: &mut TextureCraftApp, longest_side: f32| {
+        let mut mesh = (*app.session.mesh).clone();
+        let (min, max) = mesh.bounds();
+        let scale = longest_side / (max - min).max_element();
+        for position in &mut mesh.positions {
+            *position *= scale;
+        }
+
+        let bytes = texturecraft_engine::formats::mesh_export::obj_bytes(&mesh, "scaled").unwrap();
+        let file = texturecraft_engine::formats::MeshFile { name: "scaled.obj".into(), bytes, warnings: Vec::new() };
+        app.session.reimport_mesh(Some(file), false).unwrap();
+    };
+    let current = |harness: &Harness<'_, TextureCraftApp>| harness.state().session.doc.project.texture_sets[0].bake.clone();
+    let app = harness.state_mut();
+    reimport(app, 180.0);
+    app.run("bake.settings", json!({"patch": large})).unwrap();
+    let original = current(&harness);
+
+    reimport(harness.state_mut(), 1.0);
+    assert_eq!(current(&harness), original, "reimport keeps the bake settings");
+    save_preset(&mut harness, "Original distances");
+    assert_eq!(harness.state().ui.bake_presets[0].settings, original);
+    let app = harness.state_mut();
+    app.run("bake.settings", json!({"patch": small})).unwrap();
+    assert!(app.run("bake.settings", json!({"patch": large})).is_none(), "ordinary edits use the current mesh limit");
+    assert_ne!(current(&harness), original);
 
     open_menu(&mut harness);
-    harness.get_by_role_and_label(Role::Button, "Delete preset Fast").click();
-    harness.run_steps(3);
-    assert!(harness.state().ui.bake_presets.is_empty());
+    click(&mut harness, "Original distances");
+
+    assert_eq!(current(&harness), original, "the preset restores the saved settings");
+    assert_eq!(harness.state().session.doc.project.texture_sets[1].bake.cage, original.cage);
+}
+
+#[test]
+fn a_preset_reloads_saved_scene_cage_distances_after_a_reimport() {
+    let cage = |distance| json!({"cage": {"relative_to_bounding_box": false, "max_frontal": distance, "max_rear": distance}});
+    preset_reloads_after_the_mesh_shrinks(cage(5.0), cage(0.02));
+}
+
+#[test]
+fn a_preset_reloads_saved_scene_occluder_distances_after_a_reimport() {
+    let occluder = |distance| {
+        let rays = json!({"relative_to_bounding_box": false, "max_distance": distance});
+        let map = json!({"parameters": {"rays": rays}});
+        json!({"maps": {"ao": map, "thickness": map, "bent_normal": map}})
+    };
+    preset_reloads_after_the_mesh_shrinks(occluder(50.0), occluder(5.0));
+}
+
+#[test]
+fn a_preset_reloads_a_saved_scene_curvature_radius_after_a_reimport() {
+    let curvature = |radius| json!({"maps": {"curvature": {"parameters": {"mesh": {"relative_to_bounding_box": false, "sampling_radius": radius}}}}});
+    preset_reloads_after_the_mesh_shrinks(curvature(50.0), curvature(5.0));
 }
 
 #[test]
@@ -163,9 +205,12 @@ fn a_finished_bake_toasts_maps_and_time_and_logs_them() {
     harness.state_mut().start_bake(vec![0]);
     run_to_the_end(&mut harness);
 
-    let toast = harness.state().toasts.last().expect("a summary toast");
-    assert!(toast.text.starts_with("Baked 1 maps in "), "{}", toast.text);
-    assert!(!toast.error);
+    harness.run_steps(2);
+    let shown = super::notices(&harness);
+    let (text, error) = shown.last().expect("a summary notice");
+    assert!(text.contains("Baked") && text.contains('1'), "{text}");
+    assert!(!error, "the summary of a bake that went well is no error notice");
+    assert!(harness.query_by_label("Open Log").is_none(), "a bake that went well is no error");
     assert!(harness.state().session.log.last().unwrap().starts_with("Bake finished: 1 maps in "));
 }
 
@@ -174,7 +219,7 @@ fn a_partial_bake_does_not_count_preserved_unchecked_maps() {
     use std::sync::Arc;
     use texturecraft_engine::{Session, compose::BakedMaps, geom::primitives};
 
-    let mesh = primitives::udim_plane();
+    let mesh = primitives::udim_plane().unwrap();
     let mut session = Session::new_project("Tiles", mesh, "builtin:udim_plane", None, 128).unwrap();
     session.doc.baked.insert(0, BakedMaps { resolution: 64, maps: [(BakedMap::Normal, Arc::new(vec![0.4; 64 * 32 * 3]))].into() });
     let set = &mut session.doc.project.texture_sets[0];
@@ -190,9 +235,13 @@ fn a_partial_bake_does_not_count_preserved_unchecked_maps() {
 
     run_to_the_end(&mut harness);
 
-    let app = harness.state();
-    assert_eq!(app.session.baked(0).unwrap().maps.len(), 2, "the unchecked normal survives the bake");
-    assert!(app.toasts.last().unwrap().text.starts_with("Baked 1 maps in "));
+    harness.run_steps(2);
+    let shown = super::notices(&harness);
+    let (text, _) = shown.last().expect("a summary notice");
+    let total = harness.state().session.baked(0).unwrap().maps.len();
+    assert_eq!(total, 2, "the unchecked normal survives the bake");
+    let counted = text.split(|c: char| !c.is_ascii_digit()).find_map(|part| part.parse::<usize>().ok()).expect("the notice counts the maps");
+    assert!(counted < total, "{text}");
 }
 
 #[test]
@@ -206,9 +255,12 @@ fn a_failed_set_makes_an_error_toast_that_points_to_the_log() {
     harness.state_mut().start_bake(vec![1, 0]);
     run_to_the_end(&mut harness);
 
-    let toast = harness.state().toasts.last().expect("a summary toast");
-    assert!(toast.error);
-    assert!(toast.text.contains("1 failed") && toast.text.contains("Log"), "{}", toast.text);
+    harness.run_steps(2);
+    let shown = super::notices(&harness);
+    let (text, error) = shown.last().expect("a summary notice");
+    assert!(*error, "a failed set makes an error notice");
+    assert!(text.contains("1 failed"), "{text}");
+    harness.get_by_label("Open Log");
     let log = &harness.state().session.log;
     assert!(log.iter().any(|line| line.starts_with("Bake of texture set 1 failed")), "{log:?}");
     assert!(harness.state().session.baked(0).unwrap().maps.contains_key(&BakedMap::Id), "a later set still bakes");

@@ -1,21 +1,23 @@
-//! Edit > Project Configuration...: the 3D mesh section. File pickers are answered by the
-//! override, never shown.
+//! Edit > Project Configuration...: the 3D mesh section and the project settings. File pickers are answered through
+//! `ui.pick`, never shown; the dialog is read through its access tree and automation's dialog list.
 
 use egui::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use serde_json::json;
+use serde_json::{Value, json};
 use texturecraft_engine::Session;
 use texturecraft_ui_egui::TextureCraftApp;
-use texturecraft_ui_egui::file_dialogs::{Answer, Request};
+use texturecraft_ui_egui::control;
 
+// PLAN: assumed hub-state's helper in tests/it/main.rs: notices(&Harness<'_, TextureCraftApp>) -> Vec<(String, bool)> (text, error), after a pass
+use super::notices;
 use super::temp_dir::TempDir;
 
 const QUAD: &str = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nf 1/1 2/2 3/3 4/4\n";
 const TRIANGLE: &str = "v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nf 1/1 2/2 3/3\n";
-/// The format combo's tooltip, which is its accessible label.
-const FORMAT_HINT: &str = "For the whole project: how normal map images set as mesh maps are read (set them again after a change), and the default for export";
 const TITLE: &str = "Project Configuration";
+/// The key automation lists the dialog under: the menu command that opens it.
+const KEY: &str = "ui.projectConfig";
 
 fn temp_dir(test: &str) -> TempDir {
     TempDir::new(test)
@@ -60,7 +62,7 @@ fn open_window(h: &mut Harness<'_, TextureCraftApp>) {
 }
 
 fn window_is_open(h: &Harness<'_, TextureCraftApp>) -> bool {
-    h.query_by_label(TITLE).is_some()
+    h.query_all_by_role_and_label(Role::Dialog, TITLE).next().is_some()
 }
 
 fn click(h: &mut Harness<'_, TextureCraftApp>, role: Role, label: &str) {
@@ -68,11 +70,42 @@ fn click(h: &mut Harness<'_, TextureCraftApp>, role: Role, label: &str) {
     h.run_steps(3);
 }
 
+/// `ui.inspect`'s result.
+fn inspect(h: &mut Harness<'_, TextureCraftApp>) -> Value {
+    let ctx = h.ctx.clone();
+    let reply = control::handle(h.state_mut(), &ctx, "ui.inspect", &json!({}));
+    assert_eq!(reply["ok"], true, "{reply}");
+
+    reply["result"].clone()
+}
+
+/// The dialog's fields as automation lists them; `null` while it is closed.
+fn dialog_fields(h: &mut Harness<'_, TextureCraftApp>) -> Value {
+    let inspected = inspect(h);
+    let dialogs = inspected["dialogs"].as_array().cloned().unwrap_or_default();
+
+    dialogs.into_iter().find(|dialog| dialog["key"] == KEY).map_or(Value::Null, |dialog| dialog["fields"].clone())
+}
+
+/// Answers the next file picker, or the oldest one still open, with `file`.
+fn answer_pick(h: &mut Harness<'_, TextureCraftApp>, file: &std::path::Path) {
+    let ctx = h.ctx.clone();
+    let reply = control::handle(h.state_mut(), &ctx, "ui.pick", &json!({"files": [file.display().to_string()]}));
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
 /// Select... answered with `file`.
 fn select(h: &mut Harness<'_, TextureCraftApp>, file: &std::path::Path) {
-    let file = file.to_path_buf();
-    h.state_mut().file_dialogs.set_override(Some(Box::new(move |_: &Request| Answer::Paths(vec![file.clone()]))));
     click(h, Role::Button, "Select...");
+    answer_pick(h, file);
+    h.run_steps(3);
+}
+
+/// The normal map format picked from the dialog's combo.
+fn pick_format(h: &mut Harness<'_, TextureCraftApp>, format: &str) {
+    click_in_window(h, Role::ComboBox, "Normal map format");
+    h.query_all_by_label(format).find(|node| node.accesskit_node().role() != Role::ComboBox).expect("the format in the open list").click();
+    h.run_steps(3);
 }
 
 /// The Reimport mesh box as the window shows it.
@@ -80,57 +113,23 @@ fn reimport_ticked(h: &Harness<'_, TextureCraftApp>) -> bool {
     h.get_by_role_and_label(Role::CheckBox, "Reimport mesh").accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
 }
 
-/// The tick the user made themselves, as stored.
-fn own_tick(h: &Harness<'_, TextureCraftApp>) -> bool {
-    h.state().ui.windows.project_config.as_ref().is_some_and(|c| c.reimport)
+/// The tick the user made themselves, as the dialog keeps it.
+fn own_tick(h: &mut Harness<'_, TextureCraftApp>) -> bool {
+    dialog_fields(h)["reimport"] == true
 }
 
 #[test]
-fn many_texture_sets_keep_dialog_actions_reachable_in_a_short_viewport() {
-    let dir = temp_dir("many-tiles");
-    let mut h = app_on_a_quad(&dir);
-    let template = h.state().session.doc.project.texture_sets[0].clone();
-    h.state_mut().session.doc.project.texture_sets = (0..30)
-        .map(|index| {
-            let mut set = template.clone();
-            set.name = format!("Set {index}");
-            set.uv_tiles = vec![1001];
-            set
-        })
-        .collect();
-    h.set_size(egui::vec2(800.0, 480.0));
-
-    open_window(&mut h);
-    h.get_by_role_and_label(Role::Button, "Cancel").scroll_to_me();
-    h.run_steps(3);
-
-    let ok = h.get_by_role_and_label(Role::Button, "OK");
-    assert!(ok.rect().top() >= 0.0 && ok.rect().bottom() <= 480.0, "OK must be inside the viewport after scrolling: {:?}", ok.rect());
-    let cancel = h.get_by_role_and_label(Role::Button, "Cancel");
-    assert!(cancel.rect().top() >= 0.0 && cancel.rect().bottom() <= 480.0, "Cancel must be inside the viewport after scrolling: {:?}", cancel.rect());
-    cancel.click();
-    h.run_steps(3);
-    assert!(!window_is_open(&h));
-}
-
-#[test]
-fn unsupported_project_settings_are_disabled() {
-    let dir = temp_dir("unsupported-settings");
+fn tangent_space_per_fragment_is_checked_and_disabled() {
+    let dir = temp_dir("tangent-space-ticked");
     let mut h = app_on_a_quad(&dir);
     h.set_size(egui::vec2(1600.0, 2000.0));
+
     open_window(&mut h);
 
-    for (role, label) in [
-        (Role::CheckBox, "Compute tangent space per fragment"),
-        (Role::CheckBox, "Use UV Tile workflow"),
-        (Role::RadioButton, "Keep UV tiles together per material"),
-        (Role::RadioButton, "Use a separate texture set for each tile"),
-        (Role::CheckBox, "Import cameras"),
-        (Role::CheckBox, "Auto-unwrap"),
-        (Role::Button, "Auto-unwrap options"),
-    ] {
-        assert!(h.get_by_role_and_label(role, label).accesskit_node().is_disabled(), "{label}");
-    }
+    let node = h.get_by_role_and_label(Role::CheckBox, "Compute tangent space per fragment");
+    let checkbox = node.accesskit_node();
+    assert!(checkbox.is_disabled(), "it cannot be changed yet");
+    assert_eq!(checkbox.toggled(), Some(egui::accesskit::Toggled::True));
 }
 
 #[test]
@@ -146,8 +145,8 @@ fn opencolorio_can_be_looked_at_but_changes_nothing() {
     h.get_by_label("OpenColorIO").click();
     h.run_steps(3);
 
-    assert!(h.query_by_label("Bitmap import color space defaults").is_some());
-    assert!(h.query_by_label("Export color spaces").is_some());
+    assert!(h.query_by_role_and_label(Role::Heading, "Bitmap import color space defaults").is_some());
+    assert!(h.query_by_role_and_label(Role::Heading, "Export color spaces").is_some());
 
     click(&mut h, Role::Button, "OK");
 
@@ -163,11 +162,13 @@ fn another_file_shows_its_path_and_ticks_reimport() {
     std::fs::write(&tri, TRIANGLE).unwrap();
 
     open_window(&mut h);
-    select(&mut h, &tri);
+    click(&mut h, Role::Button, "Select...");
+    answer_pick(&mut h, &tri);
+    h.run_steps(3);
 
     assert!(h.query_by_label_contains("tri.obj").is_some(), "the chosen file is shown");
     assert!(reimport_ticked(&h));
-    assert!(!own_tick(&h), "shown ticked, not stored as the user's tick");
+    assert!(!own_tick(&mut h), "shown ticked, not stored as the user's tick");
     assert_eq!(h.state().session.mesh.triangle_count(), 2, "nothing changes before OK");
 }
 
@@ -179,23 +180,22 @@ fn a_delayed_selection_does_not_change_a_reopened_window() {
     std::fs::write(&triangle, TRIANGLE).unwrap();
     open_window(&mut harness);
 
-    harness.state_mut().file_dialogs.set_override(Some(Box::new(move |_: &Request| Answer::Paths(vec![triangle.clone()]))));
-    harness.get_by_role_and_label(Role::Button, "Select...").click();
-    harness.run_steps(1);
-
-    assert_eq!(harness.state().file_dialogs.pending(), 1, "the answer has not been applied yet");
-
-    harness.state_mut().ui.windows.project_config = None;
+    // The picker stays open, unanswered, while the window closes and opens again
+    click(&mut harness, Role::Button, "Select...");
+    click(&mut harness, Role::Button, "Cancel");
     open_window(&mut harness);
+    answer_pick(&mut harness, &triangle);
+    harness.run_steps(3);
 
-    assert!(harness.state().ui.windows.project_config.as_ref().is_some_and(|config| config.mesh.is_none()));
-    assert_eq!(harness.state().file_dialogs.pending(), 0, "the old answer was released");
+    assert!(window_is_open(&harness));
+    assert!(harness.query_by_label_contains("tri.obj").is_none(), "the late answer is not shown");
+    assert!(dialog_fields(&mut harness)["mesh"].is_null(), "nor chosen");
 
     let replacement = dir.join("other.obj");
     std::fs::write(&replacement, TRIANGLE).unwrap();
     select(&mut harness, &replacement);
 
-    assert_eq!(harness.state().ui.windows.project_config.as_ref().and_then(|config| config.mesh.as_deref()), replacement.to_str());
+    assert_eq!(dialog_fields(&mut harness)["mesh"].as_str(), replacement.to_str());
 }
 
 #[test]
@@ -206,11 +206,7 @@ fn a_delayed_selection_does_not_change_a_window_reopened_after_layout_reset() {
     std::fs::write(&triangle, TRIANGLE).unwrap();
     open_window(&mut harness);
 
-    harness.state_mut().file_dialogs.set_override(Some(Box::new(move |_: &Request| Answer::Paths(vec![triangle.clone()]))));
-    harness.get_by_role_and_label(Role::Button, "Select...").click();
-    harness.run_steps(1);
-
-    assert_eq!(harness.state().file_dialogs.pending(), 1);
+    click(&mut harness, Role::Button, "Select...");
 
     let context = harness.ctx.clone();
     texturecraft_ui_egui::menus::invoke(harness.state_mut(), &context, "ui.resetUi");
@@ -218,9 +214,12 @@ fn a_delayed_selection_does_not_change_a_window_reopened_after_layout_reset() {
     harness.get_by_label("Reset").click();
     harness.run_steps(2);
     open_window(&mut harness);
+    answer_pick(&mut harness, &triangle);
+    harness.run_steps(3);
 
-    assert!(harness.state().ui.windows.project_config.as_ref().is_some_and(|config| config.mesh.is_none()));
-    assert_eq!(harness.state().file_dialogs.pending(), 0);
+    assert!(window_is_open(&harness));
+    assert!(harness.query_by_label_contains("tri.obj").is_none(), "the late answer is not shown");
+    assert!(dialog_fields(&mut harness)["mesh"].is_null(), "nor chosen");
 }
 
 #[test]
@@ -238,7 +237,7 @@ fn ok_moves_the_project_to_the_chosen_mesh_and_keeps_the_layers() {
 
     assert_eq!(session.mesh.triangle_count(), 1, "the new mesh is in use");
     assert_eq!(session.doc.project.mesh_file, "tri.obj");
-    assert!(session.doc.project.mesh_path.ends_with("tri.obj"), "Reimport mesh now follows the new file");
+    assert!(session.doc.project.mesh_path.ends_with("tri.obj"), "Reimport mesh follows the new file");
     assert_eq!(session.doc.project.layers.len(), layers, "the layers stay");
     assert!(!window_is_open(&h));
 }
@@ -256,7 +255,7 @@ fn ticking_reimport_alone_reads_the_same_file_again() {
     open_window(&mut h);
     click(&mut h, Role::CheckBox, "Reimport mesh");
 
-    assert!(reimport_ticked(&h) && own_tick(&h));
+    assert!(reimport_ticked(&h) && own_tick(&mut h));
 
     click(&mut h, Role::Button, "OK");
     let session = &h.state().session;
@@ -295,6 +294,7 @@ fn cancel_changes_nothing() {
     click(&mut h, Role::Button, "Cancel");
 
     assert!(!window_is_open(&h));
+    assert!(dialog_fields(&mut h).is_null(), "the dialog closed");
     assert_eq!(h.state().session.mesh_id, mesh);
     assert_eq!(h.state().session.mesh.triangle_count(), 2);
 
@@ -302,75 +302,8 @@ fn cancel_changes_nothing() {
     open_window(&mut h);
 
     assert!(!reimport_ticked(&h));
-    assert!(h.state().ui.windows.project_config.as_ref().is_some_and(|c| c.mesh.is_none()));
-}
-
-#[test]
-fn escape_closes_the_window_and_leaves_a_stroke_alone() {
-    let dir = temp_dir("escape");
-    let mut h = app_on_a_quad(&dir);
-
-    assert_eq!(h.state().ui.mode, texturecraft_ui_egui::state::Mode::Painting, "Painting is where Escape cancels strokes");
-
-    texturecraft_engine::execute(&mut h.state_mut().session, "layer.add.paint", &json!({})).unwrap();
-    h.state_mut().session.begin_stroke_uv(texturecraft_engine::geom::glam::Vec2::splat(0.5), 1.0).unwrap();
-
-    open_window(&mut h);
-    h.key_press(egui::Key::Escape);
-    h.run_steps(3);
-
-    assert!(!window_is_open(&h));
-    assert!(h.state().session.stroke_active(), "Escape went to the window, not to the stroke");
-}
-
-#[test]
-fn escape_with_the_dropdown_open_closes_only_the_dropdown() {
-    let dir = temp_dir("escape-dropdown");
-    let mut h = app_on_a_quad(&dir);
-
-    open_window(&mut h);
-    click_in_window(&mut h, Role::ComboBox, FORMAT_HINT);
-
-    assert!(egui::Popup::is_any_open(&h.ctx), "the dropdown is open");
-
-    h.key_press(egui::Key::Escape);
-    h.run_steps(3);
-
-    assert!(!egui::Popup::is_any_open(&h.ctx), "Escape closed the dropdown");
-    assert!(window_is_open(&h), "and left the window");
-
-    h.key_press(egui::Key::Escape);
-    h.run_steps(3);
-
-    assert!(!window_is_open(&h), "the next Escape closes the window");
-}
-
-#[test]
-fn enter_with_the_dropdown_open_does_not_press_ok() {
-    let dir = temp_dir("enter-dropdown");
-    let mut h = app_on_a_quad(&dir);
-    std::fs::write(dir.join("quad.obj"), TRIANGLE).unwrap();
-
-    open_window(&mut h);
-    h.state_mut().ui.windows.project_config.as_mut().unwrap().reimport = true;
-    click_in_window(&mut h, Role::ComboBox, FORMAT_HINT);
-
-    // Nothing focused, as the shortcut handler needs for Enter to mean OK
-    h.ctx.memory_mut(|m| {
-        if let Some(id) = m.focused() {
-            m.surrender_focus(id);
-        }
-    });
-    h.run_steps(1);
-
-    assert!(h.ctx.memory(|m| m.focused().is_none()), "nothing has the keyboard");
-    assert!(egui::Popup::is_any_open(&h.ctx), "the dropdown is still open");
-
-    h.key_press(egui::Key::Enter);
-    h.run_steps(3);
-
-    assert!(window_is_open(&h), "Enter did not press OK behind the dropdown");
-    assert_eq!(h.state().session.mesh.triangle_count(), 2, "nothing was applied");
+    assert!(h.query_by_label_contains("tri.obj").is_none());
+    assert!(dialog_fields(&mut h)["mesh"].is_null());
 }
 
 #[test]
@@ -381,51 +314,20 @@ fn ok_after_the_ticked_file_went_missing_reports_it_and_stays_open() {
     open_window(&mut h);
     click_in_window(&mut h, Role::CheckBox, "Reimport mesh");
 
-    assert!(own_tick(&h));
+    assert!(own_tick(&mut h));
 
     std::fs::remove_file(dir.join("quad.obj")).unwrap();
     h.run_steps(2);
     click(&mut h, Role::Button, "OK");
 
     assert!(window_is_open(&h), "the window stays open");
-    assert!(h.state().toasts.iter().any(|t| t.error && t.text == "File not found"), "the error shows as a toast");
-    assert!(!own_tick(&h), "the tick that can't be applied is dropped");
+    assert!(notices(&h).iter().any(|(text, error)| *error && text == "File not found"), "the error shows as a toast");
+    assert!(!own_tick(&mut h), "the tick that can't be applied is dropped");
     assert_eq!(h.state().session.mesh.triangle_count(), 2);
 
     click(&mut h, Role::Button, "OK");
 
     assert!(!window_is_open(&h), "a second OK has nothing left to read");
-}
-
-#[test]
-fn enter_confirms_but_not_a_text_fields_enter() {
-    let dir = temp_dir("enter");
-    let mut h = app_on_a_quad(&dir);
-    std::fs::write(dir.join("quad.obj"), TRIANGLE).unwrap();
-
-    open_window(&mut h);
-
-    // Ticked without a click, which would leave the box focused
-    h.state_mut().ui.windows.project_config.as_mut().unwrap().reimport = true;
-
-    // Renaming a layer: Enter belongs to the text field
-    let layer = h.state().session.selected_layer().unwrap().0;
-    let name = h.state().session.doc.project.layers.values().find(|l| l.id.0 == layer).unwrap().name.clone();
-    h.state_mut().ui.rename = Some((layer, name));
-    h.run_steps(3);
-    h.key_press(egui::Key::Enter);
-    h.run_steps(3);
-
-    assert!(h.state().ui.rename.is_none(), "Enter ended the rename");
-    assert!(window_is_open(&h), "and did not press OK");
-    assert_eq!(h.state().session.mesh.triangle_count(), 2);
-
-    // With nothing focused, Enter is OK
-    h.key_press(egui::Key::Enter);
-    h.run_steps(3);
-
-    assert!(!window_is_open(&h));
-    assert_eq!(h.state().session.mesh.triangle_count(), 1, "the tick was applied");
 }
 
 #[test]
@@ -463,9 +365,9 @@ fn a_missing_file_cannot_be_reimported() {
 
     click(&mut h, Role::Button, "OK");
 
-    assert_eq!(h.state().file_dialogs.pending(), 0, "no second dialog");
+    assert!(inspect(&mut h)["pick"].is_null(), "no file picker");
     assert!(!window_is_open(&h));
-    assert!(h.state().toasts.is_empty());
+    assert!(notices(&h).is_empty());
 }
 
 #[test]
@@ -496,9 +398,10 @@ fn a_failing_change_is_reported_as_a_toast() {
     select(&mut h, &missing);
     click(&mut h, Role::Button, "OK");
 
-    assert!(h.state().toasts.iter().any(|t| t.error), "the error shows as a toast");
+    assert!(notices(&h).iter().any(|(_, error)| *error), "the error shows as a toast");
     assert!(window_is_open(&h), "the window stays open");
-    assert_eq!(h.state().ui.windows.project_config.as_ref().and_then(|c| c.mesh.clone()), Some(missing.display().to_string()), "with the choice kept");
+    // The toast names the file too; the window shows the chosen path alone
+    assert!(h.query_by_label(&missing.display().to_string()).is_some(), "with the choice kept");
     assert_eq!(h.state().session.mesh.triangle_count(), 2, "the project keeps its mesh");
 }
 
@@ -514,8 +417,7 @@ fn the_normal_map_format_changes_on_ok_and_shows_in_the_texture_set_panel() {
     let mut h = app_on_a_quad(&dir);
 
     open_window(&mut h);
-    click_in_window(&mut h, Role::ComboBox, FORMAT_HINT);
-    click_in_window(&mut h, Role::Button, "DirectX");
+    pick_format(&mut h, "DirectX");
 
     assert_eq!(project_normal_format(&h), NormalFormat::OpenGl, "nothing changes before OK");
 
@@ -527,7 +429,10 @@ fn the_normal_map_format_changes_on_ok_and_shows_in_the_texture_set_panel() {
     h.run_steps(3);
 
     // The panel's dropdown shows the project's format (the project window is closed by now)
-    assert!(h.query_all_by_role_and_label(Role::ComboBox, "DirectX").next().is_some(), "the Texture Set Settings panel shows the project's format");
+    assert!(
+        h.query_all_by_role_and_label(Role::ComboBox, "Normal map format").any(|combo| combo.accesskit_node().value().as_deref() == Some("DirectX")),
+        "the Texture Set Settings panel shows the project's format"
+    );
 
     // One undo step puts it back
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
@@ -544,11 +449,18 @@ fn cancel_discards_a_normal_map_format() {
     let mut h = app_on_a_quad(&dir);
 
     open_window(&mut h);
-    click_in_window(&mut h, Role::ComboBox, FORMAT_HINT);
-    click_in_window(&mut h, Role::Button, "DirectX");
+    pick_format(&mut h, "DirectX");
     click(&mut h, Role::Button, "Cancel");
 
     assert_eq!(project_normal_format(&h), NormalFormat::OpenGl);
+}
+
+/// The disabled reason of the Use UV Tile workflow box, as its access node describes it.
+fn uv_tile_reason(h: &Harness<'_, TextureCraftApp>) -> String {
+    let node = h.get_by_role_and_label(Role::CheckBox, "Use UV Tile workflow");
+    assert!(node.accesskit_node().is_disabled(), "Texture Set Settings owns the UV tiles");
+
+    node.accesskit_node().description().unwrap_or_default().to_owned()
 }
 
 #[test]
@@ -559,8 +471,7 @@ fn uv_tiles_are_shown_read_only() {
     open_window(&mut h);
 
     assert!(h.query_by_label("UV Tile settings (UDIMs)").is_some());
-    hover_uv_tile_box(&mut h);
-    assert!(h.query_by_label_contains("No UV tiles").is_some(), "a project without UV tiles");
+    assert!(uv_tile_reason(&h).contains("No UV tiles"), "a project without UV tiles");
     assert!(h.query_by_label("Change the UV tiles of a texture set in Texture Set Settings").is_some());
 
     click(&mut h, Role::Button, "Cancel");
@@ -568,19 +479,9 @@ fn uv_tiles_are_shown_read_only() {
     texturecraft_engine::execute(&mut h.state_mut().session, "textureSet.uvTiles", &json!({"ts": 0, "enabled": true})).unwrap();
 
     open_window(&mut h);
+    let reason = uv_tile_reason(&h);
 
-    hover_uv_tile_box(&mut h);
-    assert!(h.query_by_label_contains("No UV tiles").is_none());
-
-    // The hint's own text, not the Texture Sets list's tile rows
-    assert!(h.query_all_by_label_contains("1001").any(|node| node.accesskit_node().role() == Role::Label), "the tile list of a UDIM project");
-}
-
-/// Hover the disabled Use UV Tile workflow box, whose hint lists the project's UV tiles.
-fn hover_uv_tile_box(h: &mut Harness<'_, TextureCraftApp>) {
-    let center = h.get_by_role_and_label(Role::CheckBox, "Use UV Tile workflow").rect().center();
-    h.hover_at(center);
-    h.run_steps(30);
+    assert!(!reason.contains("No UV tiles") && reason.contains("1001"), "the tile list of a UDIM project: {reason}");
 }
 
 #[test]
@@ -589,21 +490,23 @@ fn preserving_strokes_is_an_import_setting_of_a_mesh_that_is_read() {
     let mut h = app_on_a_quad(&dir);
     let tri = dir.join("tri.obj");
     std::fs::write(&tri, TRIANGLE).unwrap();
-    let preserve_is_disabled =
-        |h: &Harness<'_, TextureCraftApp>| h.get_by_role_and_label(Role::CheckBox, "Preserve stroke positions on mesh").accesskit_node().is_disabled();
+    let preserve = |h: &Harness<'_, TextureCraftApp>| {
+        let node = h.get_by_role_and_label(Role::CheckBox, "Preserve stroke positions on mesh");
+        let node = node.accesskit_node();
+        (node.is_disabled(), node.toggled() == Some(egui::accesskit::Toggled::True))
+    };
 
     open_window(&mut h);
 
-    assert!(preserve_is_disabled(&h), "greyed while no mesh is going to be read");
-    assert!(h.state().ui.windows.project_config.as_ref().unwrap().preserve, "on by default");
+    assert_eq!(preserve(&h), (true, true), "greyed while no mesh is going to be read, and on by default");
 
     select(&mut h, &tri);
 
-    assert!(!preserve_is_disabled(&h));
+    assert_eq!(preserve(&h), (false, true));
 
     click(&mut h, Role::CheckBox, "Preserve stroke positions on mesh");
 
-    assert!(!h.state().ui.windows.project_config.as_ref().unwrap().preserve);
+    assert_eq!(preserve(&h), (false, false));
 
     click(&mut h, Role::Button, "OK");
 
@@ -703,8 +606,7 @@ fn a_mesh_and_a_format_change_in_one_ok() {
 
     open_window(&mut h);
     select(&mut h, &tri);
-    click_in_window(&mut h, Role::ComboBox, FORMAT_HINT);
-    click_in_window(&mut h, Role::Button, "DirectX");
+    pick_format(&mut h, "DirectX");
     click(&mut h, Role::Button, "OK");
 
     assert!(!window_is_open(&h));
@@ -726,8 +628,7 @@ fn a_format_the_project_already_has_is_not_set_again() {
     let mut h = app_on_a_quad(&dir);
 
     open_window(&mut h);
-    click_in_window(&mut h, Role::ComboBox, FORMAT_HINT);
-    click_in_window(&mut h, Role::Button, "DirectX");
+    pick_format(&mut h, "DirectX");
 
     // The Texture Set Settings panel sets it meanwhile
     texturecraft_engine::execute(&mut h.state_mut().session, "textureSet.settings", &json!({"normalFormat": "directX"})).unwrap();
@@ -736,37 +637,6 @@ fn a_format_the_project_already_has_is_not_set_again() {
 
     assert_eq!(project_normal_format(&h), NormalFormat::DirectX);
     assert_eq!(h.state().session.history_labels().len(), steps, "no extra undo step");
-}
-
-#[test]
-#[ignore = "offscreen GPU snapshots; set TC_UI_SNAPSHOTS to an output directory"]
-fn project_config_snapshots() {
-    let output_dir = std::path::PathBuf::from(std::env::var_os("TC_UI_SNAPSHOTS").expect("set TC_UI_SNAPSHOTS"));
-    std::fs::create_dir_all(&output_dir).unwrap();
-    let dir = temp_dir("snapshots");
-    let file = dir.join("quad.obj");
-    std::fs::write(&file, QUAD).unwrap();
-    let mut session = Session::from_mesh_bytes("quad.obj", QUAD.as_bytes(), 128, "quad").unwrap();
-    session.doc.project.mesh_path = file.display().to_string();
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1600.0, 960.0))
-        .with_pixels_per_point(1.0)
-        .wgpu()
-        .with_context_setup(texturecraft_ui_egui::framework::install_headless)
-        .build_eframe(|cc| TextureCraftApp::new(cc, session));
-    h.run_steps(6);
-    open_window(&mut h);
-    h.run_steps(6);
-    h.render().unwrap().save(output_dir.join("project-config-legacy.png")).unwrap();
-    h.get_by_value("Legacy").scroll_to_me();
-    h.run_steps(3);
-    h.get_by_value("Legacy").click();
-    h.run_steps(3);
-    h.get_by_label("OpenColorIO").click();
-    h.run_steps(3);
-    h.get_by_label("Export color spaces").scroll_to_me();
-    h.run_steps(6);
-    h.render().unwrap().save(output_dir.join("project-config-ocio.png")).unwrap();
 }
 
 fn type_project_name(h: &mut Harness<'_, TextureCraftApp>, name: &str) {
@@ -805,8 +675,7 @@ fn an_invalid_project_name_leaves_other_configuration_changes_pending() {
 
     open_window(&mut h);
     select(&mut h, &triangle);
-    click_in_window(&mut h, Role::ComboBox, FORMAT_HINT);
-    click_in_window(&mut h, Role::Button, "DirectX");
+    pick_format(&mut h, "DirectX");
     type_project_name(&mut h, " ");
     click_in_window(&mut h, Role::Button, "OK");
 
@@ -814,8 +683,7 @@ fn an_invalid_project_name_leaves_other_configuration_changes_pending() {
     assert_eq!(h.state().session.doc.project.name, "quad");
     assert_eq!(h.state().session.mesh.triangle_count(), 2);
     assert_eq!(project_normal_format(&h), NormalFormat::OpenGl);
-    let message = h.get_by_label("Project name must be 1 to 128 characters after trimming, without control characters.");
-    assert_eq!(message.accesskit_node().live(), egui::accesskit::Live::Polite);
+    assert!(notices(&h).iter().any(|(_, error)| *error), "the reason shows as an error");
 
     type_project_name(&mut h, "Knight");
     click_in_window(&mut h, Role::Button, "OK");

@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use texturecraft_geom::glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 
-use super::{RawMesh, check_vertices};
+use super::{MeshUse, RawMesh, check_vertices};
 use crate::{FormatError, Result, malformed};
 
 const KIND: &str = "glTF";
@@ -15,8 +15,8 @@ const MAX_NODE_VISITS: usize = 1_000_000;
 
 /// A glTF or GLB from its bytes alone: buffers and images in other files must already be folded
 /// in as data URIs ([`super::self_contained_mesh`]).
-pub(crate) fn read(bytes: &[u8]) -> Result<RawMesh> {
-    crate::guard(KIND, || read_inner(bytes))
+pub(super) fn read(bytes: &[u8], usage: MeshUse) -> Result<RawMesh> {
+    crate::guard(KIND, || read_inner(bytes, usage, super::external::file_work_budget))
 }
 
 fn limits() -> craft_mesh::Limits {
@@ -34,9 +34,21 @@ fn convert_error(e: craft_mesh::Error) -> FormatError {
     }
 }
 
-fn read_inner(bytes: &[u8]) -> Result<RawMesh> {
-    let scene = craft_mesh::gltf::read(bytes, &limits(), &mut craft_mesh::no_external).map_err(convert_error)?;
-    let mut raw = RawMesh { normals: Some(Vec::new()), warnings: scene.warnings.clone(), ..RawMesh::default() };
+pub(super) fn read_inner(bytes: &[u8], usage: MeshUse, budget: impl FnOnce() -> u64) -> Result<RawMesh> {
+    let mut scene = craft_mesh::gltf::read(bytes, &limits(), &mut craft_mesh::no_external).map_err(convert_error)?;
+    if matches!(usage, MeshUse::Bake) {
+        // Bake attachments keep the original file bytes. Drop unused layouts before
+        // flattening instances, so joining high polys never has to pad them either.
+        for mesh in &mut scene.meshes {
+            mesh.uv_sets.truncate(1);
+        }
+    }
+    let extra_uv_budget = if scene.meshes.iter().any(|mesh| mesh.uv_sets.len() > 1) { budget() } else { 0 };
+    let mut raw = RawMesh { extra_uv_budget, normals: Some(Vec::new()), warnings: scene.warnings.clone(), ..RawMesh::default() };
+    if let MeshUse::Reopen(cap) = usage {
+        raw.extra_uv_budget = extra_uv_budget.min(cap);
+        raw.opening_project = true;
+    }
     let mut attrs = Attrs::default();
     let mut stack: Vec<(usize, Mat4, usize)> = scene.roots.iter().rev().map(|&r| (r, Mat4::IDENTITY, 0)).collect();
     let mut visits = 0usize;
@@ -86,9 +98,64 @@ fn read_inner(bytes: &[u8]) -> Result<RawMesh> {
         (true, true) => raw.warnings.push("some primitives have no UVs; the whole mesh was unwrapped automatically".into()),
         (false, true) => {}
     }
+    raw.warnings.extend(super::gltf_uv_limit_warning(raw.extra_uvs_seen + 1));
+    if attrs.invalid_extra_uv {
+        raw.warnings.push("invalid coordinates in additional UV sets were replaced with 0".into());
+    }
     raw.colors = attrs.color_seen.then_some(attrs.colors);
 
     Ok(raw)
+}
+
+// Every extra set covers the flattened mesh, including instances without that set
+fn check_capacity(count: usize, needed: usize, budget: u64, opening_project: bool) -> Result<Option<usize>> {
+    let affordable = budget / size_of::<Vec2>() as u64 / count as u64;
+    if opening_project && needed as u64 > affordable {
+        return Ok(None);
+    }
+
+    let limit = affordable.min((isize::MAX as usize / size_of::<Vec2>()) as u64) as usize;
+    if needed > limit {
+        return Err(FormatError::TooLarge(format!("additional glTF UV sets exceed the file work memory budget of {budget} bytes")));
+    }
+
+    Ok(Some(limit))
+}
+
+// Both layout builders retain the originals while allocating up to one new vertex per corner
+pub(super) fn check_remap(mesh: &mut texturecraft_geom::Mesh, budget: u64, opening_project: bool) -> Result<()> {
+    if let Some(old) = mesh.extra_uvs.iter().map(Vec::capacity).max()
+        && check_capacity(mesh.extra_uvs.len(), old.saturating_add(mesh.indices.len()), budget, opening_project)?.is_none()
+    {
+        mesh.extra_uvs.clear();
+    }
+
+    Ok(())
+}
+
+fn reserve_sets(sets: &mut Vec<Vec<Vec2>>, count: usize, needed: usize, budget: u64, opening_project: bool) -> Result<()> {
+    let capacity = sets.first().map_or(0, Vec::capacity);
+    if sets.len() == count && needed <= capacity {
+        return Ok(());
+    }
+
+    let Some(limit) = check_capacity(count, needed, budget, opening_project)? else {
+        sets.clear();
+        return Ok(());
+    };
+
+    let target = if needed > capacity { capacity.saturating_mul(2).max(needed) } else { capacity }.min(limit);
+    sets.resize_with(count, Vec::new);
+    for set in sets {
+        // A newly encountered set can reduce the allowance for earlier ones
+        if set.capacity() > limit {
+            set.shrink_to(limit);
+        }
+
+        set.try_reserve_exact(target - set.len()).map_err(|e| FormatError::TooLarge(format!("additional glTF UV sets: {e}")))?;
+    }
+
+    Ok(())
 }
 
 /// Per-vertex attributes gathered across primitives.
@@ -97,6 +164,7 @@ struct Attrs {
     uvs: Vec<Vec2>,
     /// (some primitive had UVs, some primitive had none)
     uv_seen: (bool, bool),
+    invalid_extra_uv: bool,
     /// White where a primitive has no COLOR_0.
     colors: Vec<Vec4>,
     color_seen: bool,
@@ -148,8 +216,40 @@ fn add_part(
         let p = mesh.positions.get(i as usize).copied().unwrap_or_default();
         transform.transform_point3(Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32))
     };
-    let uv_of = |i: u32| -> Vec2 {
-        if i == craft_mesh::NONE { Vec2::ZERO } else { uv_set.and_then(|s| s.get(i as usize)).copied().map(Vec2::from).unwrap_or_default() }
+
+    // Every TEXCOORD_n uses the same corner index. Pad earlier instances when a later
+    // mesh introduces another set, just as the reader pads primitives in one mesh
+    // Once the budget drops the arrays, don't recreate them with zeros for earlier instances
+    let omitted = raw.extra_uvs_seen > 0 && raw.extra_uvs.is_empty();
+    raw.extra_uvs_seen = raw.extra_uvs_seen.max(mesh.uv_sets.len().saturating_sub(1));
+    let extra_count = raw.extra_uvs_seen;
+
+    // With normals only distinct remapped vertices need storage
+    let needed = raw.positions.len().saturating_add(if has_normals { 1 } else { tris.len() * 3 });
+    check_vertices(needed)?;
+    if extra_count > 0 && !omitted {
+        reserve_sets(&mut raw.extra_uvs, extra_count, needed, raw.extra_uv_budget, raw.opening_project)?;
+        for set in &mut raw.extra_uvs {
+            set.resize(raw.positions.len(), Vec2::ZERO);
+        }
+    }
+    let mut push_uv = |index: u32| -> Result<()> {
+        if raw.extra_uvs.first().is_some_and(|set| set.len() == set.capacity()) {
+            reserve_sets(&mut raw.extra_uvs, extra_count, attrs.uvs.len() + 1, raw.extra_uv_budget, raw.opening_project)?;
+        }
+        let read = |set: usize| mesh.uv_sets.get(set).and_then(|uvs| uvs.get(index as usize)).copied().map(Vec2::from).unwrap_or_default();
+        attrs.uvs.push(read(0));
+        for (i, set) in raw.extra_uvs.iter_mut().enumerate() {
+            let uv = read(i + 1);
+            if uv.is_finite() && uv.abs().max_element() <= texturecraft_geom::mesh::MAX_UV {
+                set.push(uv);
+            } else {
+                attrs.invalid_extra_uv = true;
+                set.push(Vec2::ZERO);
+            }
+        }
+
+        Ok(())
     };
     let color_of = |i: u32| -> Vec4 { if has_colors { mesh.colors.get(i as usize).copied().map(Vec4::from).unwrap_or(Vec4::ONE) } else { Vec4::ONE } };
 
@@ -169,7 +269,7 @@ fn add_part(
                         let n = (normal_transform * Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32)).try_normalize().unwrap_or(Vec3::Y);
                         raw.positions.push(pos_of(c.position));
                         raw_normals.push(n);
-                        attrs.uvs.push(uv_of(c.uv));
+                        push_uv(c.uv)?;
                         attrs.colors.push(color_of(c.position));
                         *e.insert(id as u32)
                     }
@@ -180,7 +280,6 @@ fn add_part(
         raw.group(&mat_name, part_name).extend_from_slice(&out_tris);
     } else {
         // glTF: flat normals when none are given, so every triangle gets its own corners
-        check_vertices(raw.positions.len().saturating_add(tris.len() * 3))?;
         let mut out_tris = Vec::with_capacity(part.corners.len());
         for t in tris {
             let order = if flip { [t[0], t[2], t[1]] } else { [t[0], t[1], t[2]] };
@@ -190,7 +289,7 @@ fn add_part(
                 out_tris.push(raw.positions.len() as u32);
                 raw.positions.push(p[k]);
                 raw_normals.push(face);
-                attrs.uvs.push(uv_of(c.uv));
+                push_uv(c.uv)?;
                 attrs.colors.push(color_of(c.position));
             }
         }
@@ -205,7 +304,7 @@ fn base_color(raw: &mut RawMesh, scene: &craft_mesh::Scene, material: &craft_mes
     let factor = Vec4::from(material.base_color);
     let image = material.base_color_texture.and_then(|info| {
         if info.uv_set != 0 {
-            raw.warnings.push(format!("the base color texture of {name} uses UV set {}; only the first is read", info.uv_set));
+            raw.warnings.push(format!("the base color texture of {name} uses UV set {}; base color import uses only the first set", info.uv_set));
             return None;
         }
 

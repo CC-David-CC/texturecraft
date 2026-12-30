@@ -1,7 +1,9 @@
+use craft::behavior::CursorIcon;
+
 use super::warp_toolbar::GizmoMode;
 
 /// What a drag on the frame does
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum FrameGrab {
     /// The centre square: slide the frame across its own plane
     Slide,
@@ -31,15 +33,15 @@ impl FrameGrab {
         }
     }
 
-    pub(super) fn cursor(self, dragging: bool) -> egui::CursorIcon {
+    pub(super) fn cursor(self, dragging: bool) -> CursorIcon {
         match self {
-            FrameGrab::Slide if dragging => egui::CursorIcon::Grabbing,
-            FrameGrab::Slide => egui::CursorIcon::Grab,
-            FrameGrab::Axis(_) | FrameGrab::Corner(_) | FrameGrab::Turn => egui::CursorIcon::Move,
-            FrameGrab::Scale => egui::CursorIcon::ResizeNwSe,
-            FrameGrab::Place => egui::CursorIcon::Crosshair,
-            FrameGrab::Side(side) if side % 2 == 0 => egui::CursorIcon::ResizeVertical,
-            FrameGrab::Side(_) => egui::CursorIcon::ResizeHorizontal,
+            FrameGrab::Slide if dragging => CursorIcon::Grabbing,
+            FrameGrab::Slide => CursorIcon::Grab,
+            FrameGrab::Axis(_) | FrameGrab::Corner(_) | FrameGrab::Turn => CursorIcon::Move,
+            FrameGrab::Scale => CursorIcon::ResizeNwSe,
+            FrameGrab::Place => CursorIcon::Crosshair,
+            FrameGrab::Side(side) if side % 2 == 0 => CursorIcon::ResizeVertical,
+            FrameGrab::Side(_) => CursorIcon::ResizeHorizontal,
         }
     }
 }

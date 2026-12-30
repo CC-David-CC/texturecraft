@@ -109,7 +109,7 @@ fn large_stroke_replay_is_saved_with_the_raster() {
 fn shared_project_schema_round_trips_the_app_document() {
     let project = sample().pf.project;
     let original = serde_json::to_value(&project).unwrap();
-    let document: craft_tcraft::ProjectDocument = serde_json::from_value(original.clone()).unwrap();
+    let document: craft::tcraft::ProjectDocument = serde_json::from_value(original.clone()).unwrap();
     assert_eq!(document.format_version, project.format_version);
     assert_eq!(serde_json::to_value(document).unwrap(), original);
 }

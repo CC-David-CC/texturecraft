@@ -8,8 +8,8 @@ use crate::curve_preset::CurvePreset;
 use crate::gradient_input::{GradientInput, ramp, shape_gray};
 use crate::{
     AnisotropicKuwahara, Backface, BakedMap, Bevel, BevelSmooth, BlendMode, Channel, ChannelKind, ColorMatch, CompareSource, ContentsOffset, DepthCulling,
-    DirectionalDistance, DirectionalLight, GrayscaleConversion, HeightToNormal, HighpassSpace, MaskOutline, Mirror, PbrValidate, Projector, RandomizedSeed,
-    ShapeCrop, SourceSlopeBlur, SourceWarp, StylizedLighting, SunAndSky, ThresholdMode, TileTransform, finite_unit, lum,
+    DirectionalDistance, DirectionalLight, GrayscaleConversion, HeightToNormal, HighpassSpace, LevelsCurve, MaskOutline, Mirror, PbrValidate, Projector,
+    RandomizedSeed, ShapeCrop, SourceSlopeBlur, SourceWarp, StylizedLighting, SunAndSky, ThresholdMode, TileTransform, finite_unit, lum,
 };
 
 mod anchored_micro_detail;
@@ -932,6 +932,13 @@ pub struct Levels {
     /// Values past the input handles stop at the output ends; off, the remap's line carries on past them (older saves load clamped)
     #[serde(default = "saved_levels_clamp", skip_serializing_if = "is_true")]
     pub clamp: bool,
+    /// Component remaps in red, green, blue order, evaluated before the combined handles
+    #[serde(default, skip_serializing_if = "rgb_levels_are_default")]
+    pub rgb: [LevelsCurve; 3],
+}
+
+fn rgb_levels_are_default(rgb: &[LevelsCurve; 3]) -> bool {
+    *rgb == [LevelsCurve::default(); 3]
 }
 
 /// What levels saved before [`Levels::clamp`] existed did
@@ -941,27 +948,45 @@ fn saved_levels_clamp() -> bool {
 
 impl Default for Levels {
     fn default() -> Self {
-        Levels { in_low: 0.0, in_high: 1.0, gamma: 1.0, out_low: 0.0, out_high: 1.0, affects: None, clamp: false }
+        Levels { in_low: 0.0, in_high: 1.0, gamma: 1.0, out_low: 0.0, out_high: 1.0, affects: None, clamp: false, rgb: [LevelsCurve::default(); 3] }
     }
 }
 
 impl Levels {
-    /// The gamma a levels effect takes, typed or dragged
-    pub const GAMMA_RANGE: std::ops::RangeInclusive<f32> = 0.01..=10.0;
+    pub const GAMMA_RANGE: std::ops::RangeInclusive<f32> = LevelsCurve::GAMMA_RANGE;
 
-    /// Narrowest input range the remap divides by, so handles on one value never divide by zero
-    const MIN_INPUT_RANGE: f32 = 1e-5;
+    /// Names for the three component curves in command arguments and inspection
+    pub const RGB_COMPONENTS: [&str; 3] = ["red", "green", "blue"];
 
-    /// Smallest gamma the remap raises by, so a zero gamma read from a file never divides by zero
-    const MIN_GAMMA: f32 = 1e-3;
+    pub fn combined(&self) -> LevelsCurve {
+        LevelsCurve { in_low: self.in_low, in_high: self.in_high, gamma: self.gamma, out_low: self.out_low, out_high: self.out_high }
+    }
+
+    pub fn set_combined(&mut self, curve: LevelsCurve) {
+        let LevelsCurve { in_low, in_high, gamma, out_low, out_high } = curve;
+        (self.in_low, self.in_high, self.gamma, self.out_low, self.out_high) = (in_low, in_high, gamma, out_low, out_high);
+    }
 
     pub fn apply(&self, x: f32) -> f32 {
-        let range = self.in_high - self.in_low;
-        let between = (x - self.in_low) / if range > 0.0 { range } else { Self::MIN_INPUT_RANGE };
+        self.combined().apply(x, self.clamp)
+    }
 
-        // Past the input handles an unclamped remap carries on in a straight line (gamma only bends the part between them)
-        let between = if self.clamp || (0.0..=1.0).contains(&between) { between.clamp(0.0, 1.0).powf(1.0 / self.gamma.max(Self::MIN_GAMMA)) } else { between };
-        self.out_low + (self.out_high - self.out_low) * between
+    pub fn has_component_curves(&self) -> bool {
+        !rgb_levels_are_default(&self.rgb)
+    }
+
+    /// The color immediately before the combined curve
+    pub fn apply_rgb_components(&self, color: [f32; 3]) -> [f32; 3] {
+        std::array::from_fn(|index| {
+            let curve = self.rgb[index];
+            if curve == LevelsCurve::default() { color[index] } else { curve.apply(color[index], self.clamp) }
+        })
+    }
+
+    /// Apply the modified component curves, then apply the combined curve to each result
+    pub fn apply_rgb(&self, color: [f32; 3]) -> [f32; 3] {
+        let combined = self.combined();
+        self.apply_rgb_components(color).map(|input| combined.apply(input, self.clamp))
     }
 
     /// Whether these levels remap `channel` of a layer's content
@@ -2746,6 +2771,9 @@ mod tests {
 
         assert!(saved_again.get("affects").is_none(), "no channel is saved, as before: {saved_again}");
         assert!(saved_again.get("clamp").is_none(), "a clamped level is saved as before: {saved_again}");
+        assert!(saved_again.get("rgb").is_none(), "default component levels add nothing to existing project data");
+        let source = [0.1, 0.4, 0.9];
+        assert_eq!(loaded.apply_rgb(source), source.map(|component| loaded.apply(component)));
         assert_eq!(serde_json::from_value::<Levels>(saved_again).unwrap(), loaded);
 
         let unclamped = serde_json::to_value(Levels { clamp: false, ..loaded }).unwrap();
@@ -2754,6 +2782,19 @@ mod tests {
 
         let base = Levels { affects: Some(Channel::BaseColor), ..loaded };
         assert!(base.remaps(Channel::BaseColor) && !base.remaps(Channel::Roughness));
+    }
+
+    #[test]
+    fn levels_round_trip_distinct_component_curves() {
+        let mut levels = Levels { out_high: 0.5, ..Levels::default() };
+        levels.rgb[0].gamma = 2.0;
+        levels.rgb[2].out_low = 0.25;
+
+        let saved = serde_json::to_vec(&levels).unwrap();
+        let loaded: Levels = serde_json::from_slice(&saved).unwrap();
+
+        assert_eq!(loaded, levels);
+        assert_eq!(loaded.apply_rgb([0.25, 0.25, 0.0]), [0.25, 0.125, 0.125]);
     }
 
     #[test]

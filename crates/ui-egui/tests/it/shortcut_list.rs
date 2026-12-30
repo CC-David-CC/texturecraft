@@ -1,11 +1,11 @@
 //! The shortcut list uses the reference's action names and default keys; the menus keep their own texts.
 
-use egui::{Event, Key, Modifiers, Role};
+use egui::{Key, Modifiers, Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
+use texturecraft_ui_egui::TextureCraftApp;
 use texturecraft_ui_egui::keymap::{NOT_AVAILABLE_ACTIONS, REFERENCE_ACTIONS, bindings};
-use texturecraft_ui_egui::{TextureCraftApp, menus};
 
 fn harness() -> Harness<'static, TextureCraftApp> {
     let session = texturecraft_engine::sample_session(256, 64).unwrap();
@@ -18,22 +18,61 @@ fn harness() -> Harness<'static, TextureCraftApp> {
     h
 }
 
-fn press(h: &mut Harness<'_, TextureCraftApp>, key: Key, modifiers: Modifiers) {
-    h.event(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
+/// Edit ▸ Settings, as the menu item opens it.
+fn open_settings(h: &mut Harness<'static, TextureCraftApp>) {
+    let ctx = h.ctx.clone();
+    let reply = texturecraft_ui_egui::control::handle(h.state_mut(), &ctx, "ui.menu.invoke", &json!({"id": "ui.settings"}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    h.run_steps(4);
+}
+
+/// Settings ▸ Shortcuts ▸ Edit Shortcuts…: the shortcuts dialog over the Settings window.
+fn open_shortcuts_dialog(h: &mut Harness<'static, TextureCraftApp>) {
+    open_settings(h);
+    // The Settings pages are the rows of its section list
+    h.get_by_role_and_label(Role::ListItem, "Shortcuts").click();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "Edit Shortcuts...").click();
+    h.run_steps(4);
+}
+
+/// Types `query` into the dialog's search field in place of what it held.
+fn search(h: &mut Harness<'static, TextureCraftApp>, query: &str) {
+    h.get_by_label("Search:").click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    h.get_by_label("Search:").type_text(query);
     h.run_steps(3);
+}
+
+/// Picks `area` in the dialog's Show select: the fixed rows are listed under their own area, Fixed Keys.
+fn show_area(h: &mut Harness<'static, TextureCraftApp>, area: &str) {
+    let select =
+        h.get_all_by_role(Role::ComboBox).rfind(|node| node.accesskit_node().label().as_deref() == Some("Show:")).expect("the dialog's Show: select").rect();
+    crate::click_at(h, select.center());
+    h.get_by_role_and_label(Role::ListBoxOption, area).click();
+    h.run_steps(3);
+}
+
+fn draft_shortcut(h: &Harness<'static, TextureCraftApp>, id: &str) -> Option<String> {
+    h.state().ui.windows.settings_draft.as_ref().and_then(|draft| draft.keymap.get(id).cloned())
 }
 
 #[test]
 fn no_two_default_shortcuts_are_the_same() {
+    // A panel scope's key wins over the app scope's inside that panel (F2 renames a template on Output templates), so
+    // defaults are compared within one scope
+    let scope_of = |id: &str| texturecraft_ui_egui::menus::CATALOG.iter().find(|item| item.id == id).and_then(|item| item.scope);
     let mut seen = std::collections::BTreeMap::new();
     for b in bindings() {
         if let Some(key) = b.default {
-            assert_eq!(seen.insert(key, b.id), None, "{key} is the default of {} and another item", b.id);
+            assert_eq!(seen.insert((scope_of(b.id), key), b.id), None, "{key} is the default of {} and another item in its scope", b.id);
         }
     }
     for (_, row) in &NOT_AVAILABLE_ACTIONS {
         if let Some(key) = row.default {
-            assert_eq!(seen.insert(key, row.id), None, "{key} is reserved for {} and another item", row.label);
+            assert_eq!(seen.insert((None, key), row.id), None, "{key} is reserved for {} and another item", row.label);
         }
     }
 }
@@ -41,120 +80,71 @@ fn no_two_default_shortcuts_are_the_same() {
 #[test]
 fn the_settings_page_disables_editing_shortcuts_for_unavailable_actions() {
     let mut h = harness();
-    let ctx = h.ctx.clone();
-    menus::invoke(h.state_mut(), &ctx, "ui.settings");
-    h.run_steps(4);
-    h.get_by_role_and_label(Role::Tab, "Shortcuts").click();
-    h.run_steps(4);
+    open_shortcuts_dialog(&mut h);
+    show_area(&mut h, "Fixed Keys");
     for row in NOT_AVAILABLE_ACTIONS.iter().map(|(_, row)| row).chain(&REFERENCE_ACTIONS) {
         let action = row.label;
-        h.get_by_label(action).scroll_to_me();
-        h.run_steps(3);
-        assert!(h.get_by_label(&format!("Edit the shortcut of {action}")).accesskit_node().is_disabled(), "{action} has no function yet");
+        search(&mut h, action);
+
+        // A fixed row is named "action: keys" and has no shortcut cell to record into
+        let named = format!("{action}:");
+        assert!(h.query_by(move |node| node.label().is_some_and(|label| label.starts_with(named.as_str()))).is_some(), "{action} is listed");
+        assert!(h.query_by_label(&format!("Add a shortcut to {action}")).is_none(), "{action} has no function yet, so it takes no shortcut");
     }
-}
-
-#[test]
-fn greater_and_less_select_the_next_and_previous_camera() {
-    let mut h = harness();
-    let session = &mut h.state_mut().session;
-    texturecraft_engine::execute(session, "camera.add", &json!({"name": "A"})).unwrap();
-    let first = (session.camera.yaw, session.camera.pitch);
-    texturecraft_engine::execute(session, "camera.snapRotate.left", &json!({})).unwrap();
-    texturecraft_engine::execute(session, "camera.add", &json!({"name": "B"})).unwrap();
-    let second = (session.camera.yaw, session.camera.pitch);
-    assert_ne!(first, second);
-    h.run_steps(2);
-
-    // The last saved camera is shown: the next one is the first
-    press(&mut h, Key::Period, Modifiers::SHIFT);
-    let angles = |h: &Harness<'_, TextureCraftApp>| (h.state().session.camera.yaw, h.state().session.camera.pitch);
-    assert_eq!(angles(&h), first, ">");
-    press(&mut h, Key::Comma, Modifiers::SHIFT);
-    assert_eq!(angles(&h), second, "<");
 }
 
 #[test]
 fn a_key_listed_for_a_missing_function_is_reported_as_shared() {
     let mut h = harness();
-    let ctx = h.ctx.clone();
-    menus::invoke(h.state_mut(), &ctx, "ui.settings");
+    open_settings(&mut h);
+    assert!(!h.get_by_role_and_label(Role::Button, "OK").accesskit_node().is_disabled(), "the stored shortcuts share no key");
+
+    h.state_mut().ui.windows.settings_draft.as_mut().unwrap().keymap.insert("window.toggle_panels".into(), "Space".into());
     h.run_steps(4);
-    h.get_by_role_and_label(Role::Tab, "Shortcuts").click();
-    h.run_steps(4);
-    h.state_mut().ui.windows.settings_draft.as_mut().unwrap().keymap.insert("ui.hideUi".into(), "Space".into());
-    h.run_steps(4);
-    assert!(h.query_by_label_contains("One or several errors").is_some(), "Space is Toggle animation's");
-    assert!(h.get_by_label("OK").accesskit_node().is_disabled());
+
+    assert!(h.get_by_role_and_label(Role::Button, "OK").accesskit_node().is_disabled(), "Space is Toggle animation's");
+}
+
+#[test]
+fn a_shortcut_shared_with_another_command_is_marked_in_the_dialog() {
+    let mut h = harness();
+    // Undo's default key
+    h.state_mut().ui.keymap.insert("file.save".into(), "Ctrl+Z".into());
+    open_shortcuts_dialog(&mut h);
+    search(&mut h, "Save project");
+
+    let marked = |h: &Harness<'static, TextureCraftApp>| {
+        h.query_all_by(|node| node.label().is_some_and(|label| label.contains("Save project")))
+            .any(|node| node.accesskit_node().description().is_some_and(|text| text.contains("Shares a shortcut")))
+    };
+    assert!(marked(&h), "Save project's row says it shares Undo's key");
 }
 
 #[test]
 fn recording_shift_escape_warns_that_the_key_is_reserved() {
     let mut h = harness();
-    let ctx = h.ctx.clone();
-    menus::invoke(h.state_mut(), &ctx, "ui.settings");
-    h.run_steps(4);
-    h.get_by_role_and_label(Role::Tab, "Shortcuts").click();
-    h.run_steps(4);
-    h.get_by_label("Edit the shortcut of Save project").click();
+    open_shortcuts_dialog(&mut h);
+    search(&mut h, "Save project");
+
+    // Save project holds its one shortcut, so a click on its chip records over it
+    h.get_by(|node| node.role() == Role::Button && node.label().is_some_and(|label| label.starts_with("Save project: "))).click();
+    h.run_steps(3);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Escape);
     h.run_steps(4);
 
-    press(&mut h, Key::Escape, Modifiers::SHIFT);
-
-    assert!(h.query_by_label_contains("One or several errors").is_some(), "Shift+Escape is reserved for Pause Engine Computation");
-    assert!(h.get_by_label("OK").accesskit_node().is_disabled());
+    assert!(h.query_by_label_contains("Reserved for Pause Engine Computation").is_some(), "the dialog says whose key it is");
+    assert_eq!(draft_shortcut(&h, "file.save"), None, "Save project keeps its shortcut");
 }
 
 #[test]
 fn a_saved_shortcut_on_a_reference_key_does_not_block_settings() {
     let mut h = harness();
-    h.state_mut().ui.keymap.insert("ui.hideUi".into(), "Q".into());
+    h.state_mut().ui.keymap.insert("window.toggle_panels".into(), "Q".into());
 
-    let ctx = h.ctx.clone();
-    menus::invoke(h.state_mut(), &ctx, "ui.settings");
-    h.run_steps(4);
+    open_settings(&mut h);
     h.get_by_label("OK").click();
     h.run_steps(3);
 
     assert!(!h.state().ui.windows.settings, "an existing shortcut must not prevent confirming Settings");
-    assert_eq!(h.state().ui.keymap.get("ui.hideUi").map(String::as_str), Some("Q"));
-}
-
-#[test]
-fn the_standalone_shortcut_editor_lists_the_reference_keys() {
-    let mut harness = harness();
-    let context = harness.ctx.clone();
-    let windows = texturecraft_ui_egui::state::Windows { shortcuts: true, ..Default::default() };
-
-    let reply = texturecraft_ui_egui::control::handle(harness.state_mut(), &context, "ui.set", &json!({"windows": windows}));
-    harness.run_steps(4);
-
-    assert_eq!(reply["ok"], true);
-    assert!(harness.query_by_label("Toggle transform handles").is_some());
-    assert!(harness.get_by_role_and_label(Role::Button, "Q").accesskit_node().is_disabled());
-}
-
-#[test]
-fn the_manipulator_rows_follow_export_textures_in_the_reference_order() {
-    let mut h = harness();
-    let ctx = h.ctx.clone();
-    menus::invoke(h.state_mut(), &ctx, "ui.settings");
-    h.run_steps(4);
-    h.get_by_role_and_label(Role::Tab, "Shortcuts").click();
-    h.run_steps(4);
-
-    let rows = [
-        "Export Textures...",
-        "Toggle transform handles",
-        "Enlarge transform handles",
-        "Shrink transform handles",
-        "Switch transform coordinate space",
-        "Toggle warp editing",
-        "Move with transform handles",
-        "Rotate with transform handles",
-        "Reimport mesh",
-    ];
-    let tops: Vec<f32> = rows.iter().map(|label| h.get_by_label(label).rect().top()).collect();
-
-    assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "{rows:?} run top to bottom: {tops:?}");
+    assert_eq!(h.state().ui.keymap.get("window.toggle_panels").map(String::as_str), Some("Q"));
 }

@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use serde_json::{Map, Value, json};
 use texturecraft_core::{Channel, CookResolution, Fill, Layer, LayerId, LayerKind, LinkParam, MaterialLink, Source};
@@ -285,14 +286,14 @@ fn resolution(s: &mut Session, p: &Value) -> Result<Value> {
     let mut job = s.link_job(id, &Map::new())?;
     let (texture_set, _, _) = s.doc.project.locate(id).ok_or_else(|| bad(CMD, format!("layer {} is not in a stack", id.0)))?;
     job.size = size.unwrap_or(CookResolution::TEXTURE_SET).size(s.doc.project.texture_set(texture_set)?.resolution);
-    let material = job.run()?;
+    let material = job.run(&AtomicBool::new(false))?;
     s.install_link_cook(id, &material, s.merge_edits, Some(size))?;
     Ok(json!({"layer": id.0, "cooked": true, "size": job.size}))
 }
 
 fn cook(s: &mut Session, id: LayerId, overrides: Map<String, Value>) -> Result<Value> {
     let job = s.link_job(id, &overrides)?;
-    let material = job.run()?;
+    let material = job.run(&AtomicBool::new(false))?;
     s.apply_link_cook(id, &material, false)?;
     Ok(json!({"layer": id.0, "cooked": true, "size": job.size}))
 }
@@ -443,7 +444,7 @@ fn cook_source(
     size: u32,
     #[cfg(not(target_arch = "wasm32"))] baked: Option<texturecraft_compose::BakedMaps>,
     mut budget: LinkMemoryBudget,
-    canceled: Arc<std::sync::atomic::AtomicBool>,
+    canceled: &AtomicBool,
     reservation: CookReservation,
 ) -> Result<(LinkJob, CookedMaterial)> {
     budget.reserve(bytes.capacity() as u64)?;
@@ -469,9 +470,8 @@ fn cook_source(
         baked,
         #[cfg(not(target_arch = "wasm32"))]
         budget,
-        canceled,
     };
-    let material = job.run_reserved(reservation)?;
+    let material = job.run_reserved(reservation, canceled)?;
 
     Ok((job, material))
 }
@@ -490,7 +490,7 @@ pub fn cook_link_file(
     size: u32,
     baked: Option<texturecraft_compose::BakedMaps>,
     budget: LinkMemoryBudget,
-    canceled: Arc<std::sync::atomic::AtomicBool>,
+    canceled: &AtomicBool,
 ) -> Result<(LinkJob, CookedMaterial)> {
     let reservation = CookReservation::for_cook().map_err(|error| EngineError::Other(error.to_string()))?;
     let metadata = std::fs::metadata(path).map_err(|error| bad("material.load", format!("cannot read {}: {error}", path.display())))?;
@@ -519,7 +519,7 @@ impl Session {
             #[cfg(not(target_arch = "wasm32"))]
             self.doc.baked.get(&ts).cloned(),
             budget,
-            Arc::default(),
+            &AtomicBool::new(false),
             reservation,
         )?;
         self.add_cooked_material(&material, job.package, job.source_ext, place)
@@ -641,7 +641,6 @@ impl Session {
             baked: self.doc.baked.get(&texture_set).cloned(),
             #[cfg(not(target_arch = "wasm32"))]
             budget: self.link_memory_budget(),
-            canceled: Arc::default(),
         })
     }
 
@@ -824,6 +823,14 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn a_missing_app_folder_is_none() {
+        let root = tempfile::tempdir().unwrap();
+        let gone = root.path().join("nowhere").join("TextureCraft");
+        assert_eq!(super::find_installed_tool(&gone, "materialcraft-cli"), None);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn a_folder_named_like_the_tool_is_not_the_tool() {
         let root = tempfile::tempdir().unwrap();
         let app = root.path().join("TextureCraft");
@@ -839,14 +846,6 @@ mod tests {
         assert_eq!(super::find_installed_tool(std::path::Path::new(""), "no-such-materialcraft-tool"), None);
         let root = std::env::temp_dir().ancestors().last().map(std::path::Path::to_path_buf).unwrap_or_default();
         assert_eq!(super::find_installed_tool(&root, "no-such-materialcraft-tool"), None);
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn a_missing_app_folder_is_none() {
-        let root = tempfile::tempdir().unwrap();
-        let gone = root.path().join("nowhere").join("TextureCraft");
-        assert_eq!(super::find_installed_tool(&gone, "materialcraft-cli"), None);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

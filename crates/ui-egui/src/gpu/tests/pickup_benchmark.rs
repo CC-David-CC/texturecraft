@@ -22,7 +22,7 @@ fn bench_mixed_tile_pickup() {
         brush.0.lock().unwrap().renderer.set_asynchronous_compile(true);
     }
 
-    let mut session = Session::new_project("Pickup bench", primitives::udim_plane(), "builtin:udim_plane", None, edge / 2).unwrap();
+    let mut session = Session::new_project("Pickup bench", primitives::udim_plane().unwrap(), "builtin:udim_plane", None, edge / 2).unwrap();
     execute(&mut session, "textureSet.tile.resolution", &json!({"tile":1002,"resolution":edge/4})).unwrap();
 
     // Both routes support atlas-space padding, while surface-seam padding selects the CPU compositor

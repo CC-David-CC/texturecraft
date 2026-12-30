@@ -746,7 +746,7 @@ fn gather(
                 weight += k;
             }
         }
-        if weight > MIN_READ_WEIGHT { Some(sum / weight) } else { None }
+        (weight > MIN_READ_WEIGHT).then_some(sum / weight)
     };
 
     // Bilinear sample at absolute texel position (fx, fy) into `acc` (components, then weight)
@@ -2162,7 +2162,7 @@ fn resampled_by_cells(values: &[f32], cover: &[f32], (region_x, region_y, width,
                     }
                 }
             }
-            sums.into_iter().map(|(sum, weight)| if weight > MIN_READ_WEIGHT { Some(sum / weight) } else { None })
+            sums.into_iter().map(|(sum, weight)| (weight > MIN_READ_WEIGHT).then_some(sum / weight))
         })
         .collect();
     let average = |column: isize, row: isize| -> Option<f32> {
@@ -4597,7 +4597,13 @@ impl<'a, 'b> Texel<'a, 'b> {
                 None => (value, coverage),
             },
             EffectKind::Levels(levels) => match Channel::ALL.get(chan_plan.ch) {
-                Some(&channel) if levels.remaps(channel) => (mix3(value, per_unit(chan_plan.kind, value, |x| levels.apply(x)), opacity), coverage),
+                Some(&channel) if levels.remaps(channel) => {
+                    let remapped = match chan_plan.kind {
+                        ChannelKind::Color => levels.apply_rgb(value),
+                        kind => per_unit(kind, value, |x| levels.apply(x)),
+                    };
+                    (mix3(value, remapped, opacity), coverage)
+                }
                 _ => (value, coverage),
             },
             // Baked lighting reads the texel's normal and occlusion, and lights the base color only
@@ -5531,6 +5537,30 @@ fn histogram_tiles(width: u32, height: u32) -> Vec<(u32, u32)> {
 /// Histogram (`bins` buckets over 0..1) of the values entering effect `effect`: its layer's mask below it, or (a content effect) the layer's `channel` below it where the layer has content, signed values mapped to 0..1, a color's components pooled, on their own and as luminance. Over the texels the mesh covers (in an even sample of tiles on large sets); None for an unknown effect
 pub fn effect_histogram(inp: &Inputs, effect: LayerId, channel: Channel, bins: usize) -> Option<EffectHistogram> {
     let (owner, _) = inp.project.effect(effect)?;
+    effect_histogram_with_color_map(inp, owner, effect, channel, bins, std::convert::identity)
+}
+
+/// Count the samples immediately before a content Levels effect's combined curve
+pub fn combined_levels_histogram(inp: &Inputs, effect: LayerId, channel: Channel, bins: usize) -> Option<EffectHistogram> {
+    let (owner, entry) = inp.project.effect(effect)?;
+    let EffectKind::Levels(levels) = &entry.kind else { return None };
+
+    if channel.kind() != ChannelKind::Color || !levels.remaps(channel) || !inp.project.layer(owner).ok()?.content_effects.iter().any(|entry| entry.id == effect)
+    {
+        return None;
+    }
+
+    effect_histogram_with_color_map(inp, owner, effect, channel, bins, |color| levels.apply_rgb_components(color))
+}
+
+fn effect_histogram_with_color_map(
+    inp: &Inputs,
+    owner: LayerId,
+    effect: LayerId,
+    channel: Channel,
+    bins: usize,
+    map_color: impl Fn([f32; 3]) -> [f32; 3] + Sync,
+) -> Option<EffectHistogram> {
     let bins = bins.max(1);
     let (cut, in_mask) = cut_below(inp.project, owner, effect)?;
     let cut_inp = Inputs { project: &cut, preview: None, block_scales: inp.block_scales.clone(), ..*inp };
@@ -5584,7 +5614,7 @@ pub fn effect_histogram(inp: &Inputs, effect: LayerId, channel: Channel, bins: u
                 {
                     // As levels reads them (`per_unit`); normal maps pass through levels unchanged
                     match chan_plan.kind {
-                        ChannelKind::Color => histogram.add_color(value),
+                        ChannelKind::Color => histogram.add_color(map_color(value)),
                         ChannelKind::Scalar => histogram.add_value(value[0]),
                         ChannelKind::Signed => histogram.add_value(value[0] * 0.5 + 0.5),
                         ChannelKind::NormalMap => {}
@@ -5984,7 +6014,7 @@ mod tests {
 
     fn fixture() -> Fixture {
         let mesh = primitives::plane(2.0, 2);
-        let gbuf = UvGBuffer::new(&mesh, 0, 64, 64);
+        let gbuf = UvGBuffer::new(&mesh, 0, 64, 64).unwrap();
         let mut project = Project::new("t", "builtin:plane");
         project.texture_sets.push(TextureSet::new("Plane", 0, 64));
         Fixture { project, mesh, gbuf, pixels: PixelStore::default(), baked: BakedMaps::default() }
@@ -6068,8 +6098,8 @@ mod tests {
 
         // Keep the occluder out of the UV raster so both samples read the rear surface
         front.uvs.fill(Vec2::ZERO);
-        rear.append(&front);
-        fixture.gbuf = UvGBuffer::new(&rear, 0, 64, 64);
+        rear.append(&front).unwrap();
+        fixture.gbuf = UvGBuffer::new(&rear, 0, 64, 64).unwrap();
         fixture.mesh = rear;
 
         let id = fill_layer(&mut fixture.project, [1.0, 0.0, 0.0], 0.5);
@@ -6151,7 +6181,7 @@ mod tests {
         set.set_size(block_width, block_height);
         set.uv_tiles = vec![1001, 1011];
         let (width, height) = set.size();
-        fixture.gbuf = UvGBuffer::new(&fixture.mesh, 0, width, height);
+        fixture.gbuf = UvGBuffer::new(&fixture.mesh, 0, width, height).unwrap();
         fixture.baked.resolution = width;
         let heights = (0..width * height).map(|i| (i % width) as f32 / block_width as f32 + (i / width % block_height) as f32 / block_height as f32).collect();
         fixture.baked.maps.insert(BakedMap::Height, Arc::new(heights));
@@ -6173,7 +6203,7 @@ mod tests {
         let set = &mut fixture.project.texture_sets[0];
         set.uv_tiles = vec![1001, 1002];
         set.tile_resolutions.insert(1002, 32);
-        fixture.gbuf = UvGBuffer::new(&fixture.mesh, 0, 128, 64);
+        fixture.gbuf = UvGBuffer::new(&fixture.mesh, 0, 128, 64).unwrap();
         fixture.baked.resolution = 128;
         let heights: Vec<_> = (0..128 * 64).map(|index| ((index % 64) + index / 128) as f32 / 64.0).collect();
         fixture.baked.maps.insert(BakedMap::Height, Arc::new(heights));
@@ -6196,7 +6226,7 @@ mod tests {
         set.uv_tiles = vec![1001, 1002];
         set.resolution = 64;
         set.tile_resolutions.insert(1002, 32);
-        fixture.gbuf = UvGBuffer::new(&fixture.mesh, 0, 128, 64);
+        fixture.gbuf = UvGBuffer::new(&fixture.mesh, 0, 128, 64).unwrap();
         let block_scales = set.block_scales();
         let images = ImageStore::default();
         let inputs = Inputs {
@@ -6298,7 +6328,7 @@ mod tests {
         for resolution in [128, 512] {
             for record_anchors in [false, true] {
                 let mut fixture = fixture();
-                fixture.gbuf = UvGBuffer::new(&fixture.mesh, 0, resolution, resolution);
+                fixture.gbuf = UvGBuffer::new(&fixture.mesh, 0, resolution, resolution).unwrap();
                 fixture.project.texture_sets[0] = TextureSet::new("Plane", 0, resolution);
                 for color in [0.4, 0.2] {
                     let layer = fill_layer(&mut fixture.project, [color; 3], 0.5);
@@ -6638,7 +6668,7 @@ mod tests {
     #[test]
     fn mask_at_reads_the_same_values_as_the_mask_image() {
         let mut fixture = fixture();
-        fixture.gbuf = UvGBuffer::new(&fixture.mesh, 0, 128, 128);
+        fixture.gbuf = UvGBuffer::new(&fixture.mesh, 0, 128, 128).unwrap();
         fixture.project.texture_sets[0].resolution = 128;
         fixture.gbuf.tri[30 * 128 + 90] = NO_TRI;
         let layer = fill_layer(&mut fixture.project, [1.0; 3], 1.0);
@@ -6676,7 +6706,7 @@ mod tests {
     #[test]
     fn mask_image_resamples_a_non_square_atlas() {
         let mut fixture = fixture();
-        fixture.gbuf = UvGBuffer::new(&fixture.mesh, 0, 128, 64);
+        fixture.gbuf = UvGBuffer::new(&fixture.mesh, 0, 128, 64).unwrap();
         fixture.project.texture_sets[0].resolution = 128;
         let layer = fill_layer(&mut fixture.project, [1.0; 3], 1.0);
         let effect = fixture.project.alloc_id();
@@ -6740,7 +6770,7 @@ mod tests {
     #[test]
     fn mask_at_preserves_anchors_and_neighbourhood_filters_across_tiles() {
         let mut fixture = fixture();
-        fixture.gbuf = UvGBuffer::new(&fixture.mesh, 0, 128, 128);
+        fixture.gbuf = UvGBuffer::new(&fixture.mesh, 0, 128, 128).unwrap();
         fixture.project.texture_sets[0].resolution = 128;
         let lower = fill_layer(&mut fixture.project, [0.0; 3], 1.0);
         let LayerKind::Fill(fill) = &mut fixture.project.layer_mut(lower).unwrap().kind else { panic!("expected a fill layer") };
@@ -6779,7 +6809,7 @@ mod tests {
     #[test]
     fn a_mask_runs_every_neighbourhood_filter_in_order() {
         let mut fixture = fixture();
-        fixture.gbuf = UvGBuffer::new(&fixture.mesh, 0, 128, 128);
+        fixture.gbuf = UvGBuffer::new(&fixture.mesh, 0, 128, 128).unwrap();
         fixture.project.texture_sets[0].resolution = 128;
         let layer = fill_layer(&mut fixture.project, [1.0; 3], 1.0);
         let checker = Source::Procedural { pattern: Procedural::new(ProceduralKind::Checker), low: [0.0; 3], high: [1.0; 3], ramp: Vec::new() };
@@ -6890,7 +6920,7 @@ mod tests {
     /// A 256² set whose curvature map has a one-texel ridge in column `ridge_x` (flat elsewhere), and a white fill layer to mask.
     fn ridge_fixture(ridge_x: usize) -> (Fixture, LayerId) {
         let mut fixture = fixture();
-        fixture.gbuf = UvGBuffer::new(&fixture.mesh, 0, 256, 256);
+        fixture.gbuf = UvGBuffer::new(&fixture.mesh, 0, 256, 256).unwrap();
         fixture.project.texture_sets[0].resolution = 256;
         let ridge: Vec<f32> = (0..256 * 256).map(|texel| if texel % 256 == ridge_x { 1.0 } else { 0.5 }).collect();
         fixture.baked = BakedMaps { resolution: 256, maps: [(BakedMap::Curvature, Arc::new(ridge))].into() };
@@ -7441,7 +7471,7 @@ soft {soft:?}"
         let row_of = |out: &Composite| (0..WIDTH).map(|x| out.value(Channel::Roughness, x, 20)[0]).collect::<Vec<f32>>();
         let composite = |filter: Option<&Filter>, tiles: &[(u32, u32)]| {
             let mut f = fixture();
-            f.gbuf = UvGBuffer::new(&f.mesh, 0, WIDTH, HEIGHT);
+            f.gbuf = UvGBuffer::new(&f.mesh, 0, WIDTH, HEIGHT).unwrap();
             f.project.texture_sets[0].resolution = WIDTH;
             checker_roughness(&mut f, filter.cloned());
             let images = ImageStore::default();
@@ -7477,7 +7507,7 @@ soft {soft:?}"
         let column_of = |out: &Composite| (HEIGHT - TILE..HEIGHT).map(|y| out.value(Channel::Roughness, 20, y)[0]).collect::<Vec<f32>>();
         let composite = |filter: &Filter, tiles: &[(u32, u32)]| {
             let mut f = fixture();
-            f.gbuf = UvGBuffer::new(&f.mesh, 0, WIDTH, HEIGHT);
+            f.gbuf = UvGBuffer::new(&f.mesh, 0, WIDTH, HEIGHT).unwrap();
             f.project.texture_sets[0].set_size(WIDTH, HEIGHT);
             checker_roughness(&mut f, Some(filter.clone()));
             let images = ImageStore::default();
@@ -8021,7 +8051,7 @@ soft {soft:?}"
     #[test]
     fn mask_anchor_between_filters_keeps_the_filtered_value() {
         let mut fixture = fixture();
-        fixture.gbuf = UvGBuffer::new(&fixture.mesh, 0, 128, 128);
+        fixture.gbuf = UvGBuffer::new(&fixture.mesh, 0, 128, 128).unwrap();
         fixture.project.texture_sets[0].resolution = 128;
         let lower = fill_layer(&mut fixture.project, [0.0; 3], 1.0);
         let anchor = fixture.project.alloc_id();
@@ -8540,7 +8570,7 @@ soft {soft:?}"
             builds.set(builds.get() + 1);
             AnchorHeights::new(vec![0.0; (size.0 * size.1) as usize], size, fixture.project.texture_sets[0].block_scales())
         };
-        let half = UvGBuffer::new(&fixture.mesh, 0, 32, 32);
+        let half = UvGBuffer::new(&fixture.mesh, 0, 32, 32).unwrap();
         let inputs_at = |gbuf| Inputs { gbuf, ..inputs(&fixture, &images, None) };
 
         cache.get_or_build(&inputs_at(&fixture.gbuf), (anchor, 0), &stack, || build((64, 64)));
@@ -8791,8 +8821,8 @@ soft {soft:?}"
     /// faces picked by `expect` against the image at the coordinates it gives (None: the texel
     /// is not part of the check). Returns how many texels were checked.
     fn cube_decal_texels(d: texturecraft_core::Decal, expect: impl Fn(Vec3, Vec3) -> Option<Option<(f32, f32)>>) -> usize {
-        let mesh = primitives::cube(2.0);
-        let gbuf = UvGBuffer::new(&mesh, 0, 64, 64);
+        let mesh = primitives::cube(2.0).unwrap();
+        let gbuf = UvGBuffer::new(&mesh, 0, 64, 64).unwrap();
         let mut project = Project::new("t", "builtin:cube");
         project.texture_sets.push(TextureSet::new("Cube", 0, 64));
         let id = project.alloc_id();
@@ -9100,15 +9130,15 @@ soft {soft:?}"
             position.x += 3.0;
         }
 
-        left.map_material_uvs_with(0, |centroid, uv| Vec2::from(set.to_atlas(&grid, centroid.to_array(), uv.to_array())));
-        right.map_material_uvs_with(0, |centroid, uv| Vec2::from(set.to_atlas(&grid, second(centroid).to_array(), second(uv).to_array())));
-        left.append(&right);
+        left.map_material_uvs_with(0, |centroid, uv| Vec2::from(set.to_atlas(&grid, centroid.to_array(), uv.to_array()))).unwrap();
+        right.map_material_uvs_with(0, |centroid, uv| Vec2::from(set.to_atlas(&grid, second(centroid).to_array(), second(uv).to_array()))).unwrap();
+        left.append(&right).unwrap();
         for submesh in &mut left.submeshes {
             submesh.material = 0;
         }
 
         fixture.mesh = left;
-        fixture.gbuf = UvGBuffer::new(&fixture.mesh, 0, atlas_size.0, atlas_size.1);
+        fixture.gbuf = UvGBuffer::new(&fixture.mesh, 0, atlas_size.0, atlas_size.1).unwrap();
 
         assert!(fixture.gbuf.covered((31 * atlas_size.0 + 95) as usize));
 

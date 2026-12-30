@@ -104,12 +104,14 @@ All file names are `texturecraft-<version>-<platform>-<arch>.<ext>`, written to 
 
 | Platform | Artifacts | Script |
 |---|---|---|
-| macOS universal (`macos-15-xlarge`) | `-macos-universal.dmg` (`TextureCraft.app`), `texturecraft-cli-<version>-macos-universal.zip` | `packaging/macos/package.sh`, `verify.sh` |
+| macOS, each architecture (`macos-15-xlarge`) | `-macos-<arch>.dmg` (`TextureCraft.app`), `texturecraft-cli-<version>-macos-<arch>.zip` | `packaging/macos/package.sh`, `verify.sh` |
 | Windows x64, x86, arm64 | `-windows-<arch>.msi`, `-windows-<arch>-portable.zip` | `packaging/windows/package.ps1` |
 | Linux x86_64, aarch64 (Ubuntu 22.04, glibc 2.35) | `.AppImage` + `.AppImage.zsync`, `.deb`, `.rpm`, `.tar.gz` | `packaging/linux/package.sh` |
 | Flatpak x86_64, aarch64 | `-linux-<arch>.flatpak`, repackaged from the Linux tarball | `packaging/linux/flatpak-bundle.sh` |
 | FreeBSD 15.1+ x86_64 and aarch64 (aarch64 is cross-compiled in the x86_64 VM) | `-freebsd-<arch>.tar.gz` | `packaging/freebsd/package.sh` |
 | Web | `texturecraft-web-<version>.zip` (trunk, `wasm-release` profile; hosting notes in `packaging/web/README.md`) | `packaging/web/package.sh` |
+
+For macOS, `<arch>` is `aarch64` for Apple silicon, `x86_64` for Intel, or `universal` during the transition.
 
 Every desktop package ships both binaries, `texturecraft` and `texturecraft-cli` (on macOS the CLI
 is its own zip next to the DMG). Release builds embed the craft-fonts interface font (Inter) and CJK UI fonts

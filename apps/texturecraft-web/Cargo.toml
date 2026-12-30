@@ -17,6 +17,9 @@ path = "src/main.rs"
 texturecraft-engine = { workspace = true }
 texturecraft-ui-egui = { workspace = true }
 log = { workspace = true }
+# The page's command API (`window.texturecraft`, `web-api`) and the request channel it feeds (`automation`).
+craft = { workspace = true, features = ["automation", "ui", "web-api"] }
+serde_json = { workspace = true }
 
 # `wgpu` pulls egui-wgpu's defaults: WebGPU plus the WebGL2 fallback. No `default_fonts`: the UI takes egui's faces
 # from craft-ui's deflated copies (the wasm is under a download budget).
@@ -24,5 +27,4 @@ eframe = { workspace = true, features = ["wgpu", "accesskit", "persistence"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-serde_json = { workspace = true }
 web-sys = { version = "0.3", features = ["Window", "Response", "Document", "Element", "HtmlCanvasElement", "Location", "KeyboardEvent", "BeforeUnloadEvent", "EventTarget", "AddEventListenerOptions", "Crypto", "MessageEvent"] }

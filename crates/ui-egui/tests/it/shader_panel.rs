@@ -24,12 +24,14 @@ fn shader_settings_leave_the_height_strength_to_the_texture_set_settings() {
 
     // The labels below are English; a first run would speak the system's language
     harness.state_mut().ui.prefs.language = "en".into();
-    harness.state_mut().ui.dock.focus(Panel::Shader);
     harness.run_steps(STARTUP_FRAMES);
+    // Shader Settings is a panel of the dock's icon column: Window ▸ Views shows it in the column's flyout
+    crate::show_rail_panel(&mut harness, "ui.view.shader", Panel::Shader);
 
-    assert!(harness.query_by_label("AO Intensity").is_some(), "the Shader Settings panel is shown");
+    // A slider field's group and its number field carry the field's name, so a setting is any node of that name
+    assert!(harness.query_all_by_label("AO Intensity").next().is_some(), "the Shader Settings panel is shown");
 
     // Only Shader Settings can show the slider while Texture Set Settings is hidden
     assert!(!harness.state().ui.dock.is_visible(Panel::TextureSetSettings), "Texture Set Settings is behind Layers");
-    assert!(harness.query_by_label("Height to normal strength").is_none());
+    assert!(harness.query_all_by_label("Height to normal strength").next().is_none());
 }

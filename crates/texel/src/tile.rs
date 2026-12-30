@@ -598,7 +598,7 @@ mod resample_tests {
         let mut img = TileImage::new(128, 128, 2);
         img.set(10, 20, &[1000, 65535]);
         // Mirror horizontally into a 256-wide image (destination x reads source 127.x - x / 2).
-        let map = |x: f32, y: f32| (x < 256.0).then(|| (128.0 - x / 2.0, y / 2.0));
+        let map = |x: f32, y: f32| (x < 256.0).then_some((128.0 - x / 2.0, y / 2.0));
         let tile = |tx, ty| img.remapped_tile(256, 256, tx, ty, &[0, 0], &map);
         assert!(tile(0, 0).is_none(), "nothing allocated is read there");
         let t = tile(3, 0).unwrap();

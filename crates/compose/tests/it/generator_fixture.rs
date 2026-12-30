@@ -13,7 +13,7 @@ pub(super) struct GeneratorFixture {
 
 impl GeneratorFixture {
     pub(super) fn new(mesh: Mesh, asset: &str, resolution: u32) -> Self {
-        let gbuf = UvGBuffer::new(&mesh, 0, resolution, resolution);
+        let gbuf = UvGBuffer::new(&mesh, 0, resolution, resolution).unwrap();
         let mut project = Project::new("Generator test", asset);
         project.texture_sets.push(TextureSet::new("A", 0, resolution));
 

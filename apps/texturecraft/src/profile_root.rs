@@ -8,7 +8,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use craft_nightly::AppProfileSpec;
+use craft::nightly::AppProfileSpec;
 
 /// Canonical lowercase app identifier used for the default nightly profile path.
 pub const APP_ID: &str = "texturecraft";
@@ -25,12 +25,12 @@ const NIGHTLY_ID: &str = "ai.storyteller.texturecraft.nightly";
 /// Known folder-only entries directly inside a Nightly profile.
 const PROFILE_FOLDERS: &[&str] = &["autosave", "logs", "cache", "library", "layouts", "templates", "brushes", "export", "export-presets", "Samples"];
 
-/// Build TextureCraft's `craft_nightly::AppProfileSpec` from the current process environment.
+/// Build TextureCraft's `craft::nightly::AppProfileSpec` from the current process environment.
 pub fn spec() -> AppProfileSpec {
     spec_with_env(|key| std::env::var_os(key))
 }
 
-/// Build TextureCraft's `craft_nightly::AppProfileSpec` using a custom environment lookup.
+/// Build TextureCraft's `craft::nightly::AppProfileSpec` using a custom environment lookup.
 pub fn spec_with_env(env: impl Fn(&str) -> Option<OsString>) -> AppProfileSpec {
     AppProfileSpec {
         app_id: APP_ID,
@@ -105,7 +105,7 @@ fn extra_forbidden_roots(env: &impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf
 #[cfg(test)]
 mod tests {
     use super::*;
-    use craft_nightly::{ProfileError, validate_and_prepare_root};
+    use craft::nightly::{ProfileError, validate_and_prepare_root};
     use std::collections::BTreeMap;
     use std::path::Path;
     use std::sync::atomic::{AtomicU64, Ordering};

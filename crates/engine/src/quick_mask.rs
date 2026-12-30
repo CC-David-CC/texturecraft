@@ -1,4 +1,4 @@
-//! Quick mask (Y enables, U edits, Ctrl+Shift+I inverts): a temporary texel mask per
+//! Quick mask (U edits, Y clears, I inverts): a temporary texel mask per
 //! texture set, painted with the normal brush while editing, that limits every paint stroke
 //! while enabled. Session state only: not saved and not in the undo history.
 
@@ -33,17 +33,19 @@ pub use quick_mask_stroke::QuickMaskStroke;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!("viewport.quickMask", "Enable quick mask", ["Viewport"], Some("Y"), "{enabled?: bool} — toggles when omitted", always, enable),
+        cmd!("viewport.quickMask", "Enable quick mask", ["Viewport"], None, "{enabled?: bool} — toggles when omitted", always, enable),
         cmd!(
             "viewport.quickMask.edit",
             "Edit quick mask",
             ["Viewport"],
-            Some("U"),
+            None,
             "{editing?: bool} — toggles when omitted; needs the quick mask enabled",
             mask_enabled,
             edit
         ),
-        cmd!("viewport.quickMask.invert", "Invert quick mask", ["Viewport"], Some("Ctrl+Shift+I"), "{}", mask_enabled, invert),
+        cmd!("viewport.quickMask.toggleEdit", "Toggle quick mask editing", ["Viewport"], Some("U"), "{} — starts a mask if needed", always, toggle_edit),
+        cmd!("viewport.quickMask.clear", "Clear quick mask", ["Viewport"], Some("Y"), "{}", always, clear),
+        cmd!("viewport.quickMask.invert", "Invert quick mask", ["Viewport"], Some("I"), "{}", mask_enabled, invert),
     ]
 }
 
@@ -80,6 +82,19 @@ fn edit(session: &mut Session, params: &Value) -> Result<Value> {
     session.cancel_stroke();
     let quick_mask = &mut session.quick_mask;
     quick_mask.editing = boolp(params, "editing").unwrap_or(!quick_mask.editing);
+    changed(session)
+}
+
+fn toggle_edit(session: &mut Session, _: &Value) -> Result<Value> {
+    session.quick_mask.enabled = true;
+    edit(session, &Value::Null)
+}
+
+fn clear(session: &mut Session, _: &Value) -> Result<Value> {
+    if session.quick_mask.editing {
+        session.cancel_stroke();
+    }
+    session.quick_mask = QuickMask { revision: session.quick_mask.revision, ..QuickMask::default() };
     changed(session)
 }
 

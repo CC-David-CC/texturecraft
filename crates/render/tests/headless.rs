@@ -1,9 +1,9 @@
 use texturecraft_compose::{DisplayKind, ImageRes};
-use texturecraft_core::DisplaySettings;
+use texturecraft_core::{DisplaySettings, HeightToNormalMethod};
 use texturecraft_geom::glam::{Quat, Vec3};
 use texturecraft_geom::{OrbitCamera, primitives};
 use texturecraft_render::headless::Headless;
-use texturecraft_render::renderer::TAA_SAMPLES;
+use texturecraft_render::renderer::{TAA_SAMPLES, ViewportHeight};
 use texturecraft_render::{BakeOverlay, BakeVisualization, CageGeometry, Frame, NeutralMaterial, Shade, ViewKind};
 
 /// The UI's key light (`viewport::shade`).
@@ -71,8 +71,11 @@ fn setup() -> Option<(Headless, Frame)> {
 }
 
 fn setup_with(create: impl FnOnce() -> Result<Headless, String>) -> Option<(Headless, Frame)> {
-    let mut h = test_renderer(create)?;
-    let mesh = primitives::material_ball();
+    test_renderer(create).map(setup_scene)
+}
+
+fn setup_scene(mut h: Headless) -> (Headless, Frame) {
+    let mesh = primitives::material_ball().unwrap();
     h.renderer.set_mesh(&h.device, &h.queue, &mesh, MESH_ID);
     let dimensions = (TEST_TEXTURE_RESOLUTION, TEST_TEXTURE_RESOLUTION);
     h.renderer.set_texture_sets(&h.device, &h.queue, &[(dimensions, 0), (dimensions, 1)], 2);
@@ -82,7 +85,7 @@ fn setup_with(create: impl FnOnce() -> Result<Headless, String>) -> Option<(Head
     cam.frame(lo, hi);
     let frame =
         Frame { view_id: 1, size: [480, 360], kind: ViewKind::Scene, camera: cam, shade: Shade::default(), visible: vec![true, true], overlay: Vec::new() };
-    Some((h, frame))
+    (h, frame)
 }
 
 fn render(h: &mut Headless, frame: &Frame, name: &str) -> Img {
@@ -92,6 +95,42 @@ fn render(h: &mut Headless, frame: &Frame, name: &str) -> Img {
         image::save_buffer(format!("{dir}/{name}.png"), &px, w, hgt, image::ColorType::Rgba8).expect("save snapshot");
     }
     Img { w, px }
+}
+
+fn render_with_heights(headless: &mut Headless, frame: &Frame, set_heights: &[ViewportHeight]) -> Img {
+    headless.renderer.submit_view_with_heights(&headless.device, &headless.queue, frame, set_heights);
+    let (w, height, px) = headless.renderer.read_view(&headless.device, &headless.queue, frame.view_id).expect("readback");
+
+    assert_eq!([w, height], frame.size);
+    Img { w, px }
+}
+
+#[test]
+fn mixed_tile_sizes_keep_the_uv_surface_and_wire_at_the_same_position() {
+    let Some((mut h, mut frame)) = setup() else { return };
+    frame.kind = ViewKind::Uv { ts: 0, zoom: 1.0, pan: [0.0; 2], rotation: 0.0 };
+    frame.shade.wireframe = true;
+    let mut baseline = None;
+    for (id, scales) in [(2, [1.0, 1.0]), (3, [0.5, 1.0]), (4, [1.0, 0.5])] {
+        let mut mesh = primitives::udim_plane().unwrap();
+        mesh.map_material_uvs_with(0, |center, mut uv| {
+            let tile = usize::from(center.x >= 1.0);
+            uv.x = (tile as f32 + (uv.x - tile as f32) * scales[tile]) * 0.5;
+            uv.y *= scales[tile];
+            uv
+        })
+        .unwrap();
+        let vertices: Vec<_> = primitives::udim_plane().unwrap().uvs.iter().zip(&mesh.uvs).map(|(uv, p)| [uv.x * 0.5, uv.y, p.x, p.y]).collect();
+        h.renderer.set_mesh_with_uv_view(&h.device, &h.queue, &mesh, id, (id != 2).then_some(vertices.as_slice()));
+        h.renderer.set_texture_sets(&h.device, &h.queue, &[((512, 256), 0)], 1);
+        let image = render(&mut h, &frame, "mixed_tiles");
+        if let Some(expected) = &baseline {
+            assert_same(expected, &image, "the wire and surface fill both squares");
+        } else {
+            assert_ne!(image.px, render(&mut h, &shaded(&frame, |s| s.wireframe = false), "mixed_tiles_flat").px);
+            baseline = Some(image);
+        }
+    }
 }
 
 #[test]
@@ -295,6 +334,92 @@ fn the_combined_normal_view_shows_the_shading_normal_unlit() {
     let b = render(&mut h, &shaded(&combined, |s| s.exposure_ev = 2.0), "normal_height_mesh_ev2");
     assert_ne!(a.px, base.px, "the view differs from the lit material");
     assert_eq!(a.px, b.px, "a data view ignores exposure");
+}
+
+#[test]
+fn each_3d_material_keeps_its_own_height_shading() {
+    let Some(gpu) = Headless::for_required_tests() else { return };
+    let (mut h, frame) = setup_scene(gpu);
+    let frame = shaded(&frame, |shade| {
+        shade.view_mode = 4;
+        shade.taa = false;
+    });
+
+    // The corners give the Sharp and Smooth kernels different slopes
+    upload_height(&mut h, |x, y| [if (x / 8 + y / 8) % 2 == 0 { 0.6 } else { -0.6 }, 0.0, 0.0, 0.0]);
+    let smooth = ViewportHeight { strength: 0.25, y_factor: 1.0, in_normal: true, method: HeightToNormalMethod::Smooth };
+    let replace = ViewportHeight { strength: 0.75, y_factor: 1.0, in_normal: false, method: HeightToNormalMethod::Sharp };
+    let heights = [smooth, replace];
+    let mut draw = |frame: &Frame, heights: [ViewportHeight; 2]| render_with_heights(&mut h, frame, &heights);
+    let first_selected = shaded(&frame, |shade| shade.height_strength = smooth.strength);
+    let other_selected = shaded(&frame, |shade| {
+        shade.height_in_normal = false;
+        shade.height_to_normal = HeightToNormalMethod::Sharp;
+        shade.height_strength = replace.strength;
+    });
+
+    let mixed = draw(&frame, heights);
+    assert_same(&mixed, &draw(&first_selected, heights), "the active material's fallback does not override the drawn sets");
+    assert_same(&mixed, &draw(&other_selected, heights), "changing the fallback does not change either drawn set");
+
+    // Compare each set's response while its neighbour keeps the same settings
+    let first_flat = draw(&frame, [ViewportHeight { in_normal: false, ..smooth }, replace]);
+    let second_raised = draw(&frame, [smooth, ViewportHeight { in_normal: true, ..replace }]);
+    let pixel_changed = |before: &[u8; 4], after: &[u8; 4]| before.iter().zip(after).any(|(before, after)| before.abs_diff(*after) > 1);
+    let mut changed_only = [false; 2];
+    for ((base, first), second) in mixed.px.as_chunks::<4>().0.iter().zip(first_flat.px.as_chunks::<4>().0).zip(second_raised.px.as_chunks::<4>().0) {
+        let first_changed = pixel_changed(base, first);
+        let second_changed = pixel_changed(base, second);
+        changed_only[0] |= first_changed && !second_changed;
+        changed_only[1] |= second_changed && !first_changed;
+    }
+
+    assert!(changed_only.into_iter().all(|changed| changed), "each material responds independently to its own mixing mode");
+
+    let hidden = Frame { visible: vec![false, true], ..frame.clone() };
+    let other_material = draw(&hidden, heights);
+    for settings in [
+        ViewportHeight { method: HeightToNormalMethod::Sharp, ..smooth },
+        ViewportHeight { strength: 0.05, ..smooth },
+        ViewportHeight { y_factor: 0.5, ..smooth },
+    ] {
+        // Restore the full view before editing so the height change alone must invalidate it
+        draw(&frame, heights);
+        let edited = draw(&frame, [settings, replace]);
+
+        assert!(mixed.px.iter().zip(&edited.px).any(|(before, after)| before.abs_diff(*after) > 1), "the height setting affects its set in an unchanged frame");
+        assert_same(&other_material, &draw(&hidden, [settings, replace]), "the other material keeps its normal");
+    }
+}
+
+#[test]
+fn a_height_edit_updates_the_shadow_on_the_other_material() {
+    let Some(gpu) = Headless::for_required_tests() else { return };
+    let (mut headless, frame) = setup_scene(gpu);
+    upload_height_to_sets(&mut headless, &[0], |_, _| [0.8, 0.0, 0.0, 0.0]);
+    let unshadowed = shaded(&frame, |shade| {
+        shade.light = LIGHT;
+        shade.taa = false;
+        shade.displacement = true;
+        shade.height_strength = 0.0;
+    });
+    let shadowed = shaded(&unshadowed, |shade| shade.shadows = true);
+    let flat = ViewportHeight { strength: 0.0, y_factor: 1.0, in_normal: false, method: HeightToNormalMethod::Sharp };
+    let raised = ViewportHeight { strength: 1.0, ..flat };
+
+    let flat_unshadowed = render_with_heights(&mut headless, &unshadowed, &[flat, flat]);
+    let flat_shadowed = render_with_heights(&mut headless, &shadowed, &[flat, flat]);
+    let raised_shadowed = render_with_heights(&mut headless, &shadowed, &[raised, flat]);
+    let raised_unshadowed = render_with_heights(&mut headless, &unshadowed, &[raised, flat]);
+
+    // On pixels unchanged by the geometry edit, only the shadow can cause the extra darkening
+    let pixels = |image: &Img, offset| image.px[offset..offset + 3].iter().map(|&channel| i32::from(channel)).sum::<i32>();
+    let shadow_grew = (0..flat_unshadowed.px.len()).step_by(4).any(|offset| {
+        let flat_lit = pixels(&flat_unshadowed, offset);
+        let raised_lit = pixels(&raised_unshadowed, offset);
+        (flat_lit - raised_lit).abs() <= 1 && pixels(&flat_shadowed, offset) - pixels(&raised_shadowed, offset) > 12
+    });
+    assert!(shadow_grew, "raising the ball changes its shadow on the unmoved pedestal");
 }
 
 #[test]
@@ -573,7 +698,7 @@ fn bake_visualization_draws_the_high_poly_and_the_cage() {
     const COLOR_LEAD: i32 = 30;
 
     let Some((mut h, frame)) = setup() else { return };
-    let ball = primitives::material_ball();
+    let ball = primitives::material_ball().unwrap();
     let (low_min, low_max) = ball.bounds();
     let ball_center = (low_min + low_max) * 0.5;
     let mut high = primitives::sphere((low_max - low_min).max_element() * HIGH_POLY_RADIUS_PER_SIZE, 32, 16);
@@ -1229,7 +1354,7 @@ fn patch_diff(a: &Img, b: &Img, (x, y): (u32, u32), r: u32) -> f32 {
 
 /// View depth of the mesh under the view's center pixel.
 fn center_depth(frame: &Frame) -> f32 {
-    let mesh = primitives::material_ball();
+    let mesh = primitives::material_ball().unwrap();
     let bvh = texturecraft_geom::Bvh::new(&mesh);
     let cam = frame.camera;
     let ray = cam.ray(texturecraft_geom::glam::Vec2::ZERO, frame.size[0] as f32 / frame.size[1] as f32);

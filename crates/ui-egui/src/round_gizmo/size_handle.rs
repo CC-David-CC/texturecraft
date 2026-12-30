@@ -1,7 +1,8 @@
+use craft::behavior::{CursorIcon, HitShape};
 use egui::Pos2;
 
 use super::SIZE_ARROW;
-use crate::frame_gizmo::distance_to_segment;
+use crate::frame_gizmo::GRAB;
 
 /// A handle that resizes the projector
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -14,20 +15,20 @@ pub(crate) struct SizeHandle {
 }
 
 impl SizeHandle {
-    /// How far screen point `p` is from the handle (a double arrow: from anywhere along it)
-    pub(super) fn distance(&self, p: Pos2) -> f32 {
+    /// Where a press grabs the handle: a double arrow from anywhere along it, a dot round its centre, each within `GRAB`
+    pub(super) fn hit_shape(&self) -> HitShape {
         match self.along {
-            Some(along) => distance_to_segment(p, self.at - along * SIZE_ARROW, self.at + along * SIZE_ARROW),
-            None => self.at.distance(p),
+            Some(along) => HitShape::polyline_within(vec![self.at - along * SIZE_ARROW, self.at + along * SIZE_ARROW], false, GRAB),
+            None => HitShape::circle(self.at, GRAB),
         }
     }
 
     /// The resize cursor along its arrow, or a diagonal one for a dot
-    pub(super) fn cursor(&self) -> egui::CursorIcon {
+    pub(super) fn cursor(&self) -> CursorIcon {
         match self.along {
-            Some(along) if along.y.abs() >= along.x.abs() => egui::CursorIcon::ResizeVertical,
-            Some(_) => egui::CursorIcon::ResizeHorizontal,
-            None => egui::CursorIcon::ResizeNeSw,
+            Some(along) if along.y.abs() >= along.x.abs() => CursorIcon::ResizeVertical,
+            Some(_) => CursorIcon::ResizeHorizontal,
+            None => CursorIcon::ResizeNeSw,
         }
     }
 }

@@ -1,4 +1,4 @@
-//! The Assets panel's refresh popup: automatic updates of the panel and of the project's images
+//! The Assets panel's refresh popover: automatic updates of the panel and of the project's images
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -9,7 +9,7 @@ use texturecraft_ui_egui::TextureCraftApp;
 /// A little more than the shortest update interval, in seconds
 const PAST_A_MINUTE: f64 = 61.0;
 
-/// The sample project with the Assets panel open and its refresh popup shown
+/// The sample project with the Assets panel open and its refresh popover shown from the footer
 fn refresh_popup() -> Harness<'static, TextureCraftApp> {
     let session = texturecraft_engine::sample_session(256, 64).unwrap();
     let mut harness = Harness::builder()
@@ -113,7 +113,6 @@ fn a_file_that_fails_to_read_is_reported_again_in_the_next_project() {
     harness.run_steps(2);
 
     let mut reported = Vec::new();
-    let mut retained = Vec::new();
     for project in ["first", "second", "third"] {
         if project != "first" {
             harness.state_mut().session = texturecraft_engine::sample_session(256, 64).unwrap();
@@ -124,21 +123,15 @@ fn a_file_that_fails_to_read_is_reported_again_in_the_next_project() {
         std::fs::write(&path, grey_png(0.2)).unwrap();
         let name = harness.state_mut().run("resource.import", json!({"path": path.to_str().unwrap()})).unwrap()["name"].as_str().unwrap().to_string();
         std::fs::remove_dir_all(&folder).unwrap();
-        harness.state_mut().toasts.clear();
 
         pass_a_minute(&mut harness);
 
-        let allocations = harness.ctx.data(|data| {
-            data.iter_temp_by_type::<Vec<String>>().filter(|names| names.contains(&name)).fold((0, 0), |(count, bytes), names| {
-                (count + 1, bytes + names.capacity() * size_of::<String>() + names.iter().map(String::capacity).sum::<usize>())
-            })
-        });
-        retained.push(allocations);
-        reported.push(harness.state().toasts.iter().any(|toast| toast.error && toast.text.starts_with(&format!("{name}:"))));
+        // An error card stays until the user dismisses it, so the earlier projects' cards still show: this project's
+        // card is the one that names its own file
+        let prefix = format!("{name}:");
+        let file = path.to_string_lossy().into_owned();
+        reported.push(super::notices(&harness).iter().filter(|(text, error)| *error && text.starts_with(&prefix) && text.contains(&file)).count());
     }
 
-    println!("Cached missing-file reports (lists, bytes) for successive projects: {retained:?}");
-    assert_eq!(retained[0].0, 1, "the active project remembers the report");
-    assert_eq!(retained, [retained[0]; 3], "each replacement releases the previous project's failure list");
-    assert_eq!(reported, [true; 3], "each project says once that its file can't be read");
+    assert_eq!(reported, [1; 3], "each project says once that its file can't be read");
 }

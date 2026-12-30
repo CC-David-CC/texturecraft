@@ -1,6 +1,10 @@
 //! The paint tools' Grayscale section while a mask is painted: the slot of the gray a stroke lays down
 
-use egui_phosphor::regular as ic;
+use craft::behavior::IconId;
+use craft::ui::contract::{Bind, Props as _, ShowContainer as _, Sizing};
+use craft::ui::patterns::presets::PickerField;
+use craft::ui::sections::DropAction;
+use egui::Ui;
 use serde_json::json;
 use texturecraft_engine::Session;
 use texturecraft_engine::core::{NormalFormat, Source};
@@ -9,65 +13,62 @@ use crate::TextureCraftApp;
 use crate::fill_material_panel::{shown_color, source_line};
 use crate::i18n::{n_, tr};
 use crate::mask_source_choice::MaskSourceChoice;
+use crate::material_sheet::gray_ramp;
 use crate::picker_group::PickerGroup;
 use crate::picker_tab::PickerTab;
-use crate::property_sheet::PropertySheet;
 use crate::resource_picker;
 use crate::resource_picker_item::ResourcePickerItem;
-use crate::slot_thumbnail::{paint_thumbnail, thumbnail};
-use crate::theme::Tokens;
+use crate::shelf::{Asset, ShelfDrag};
+use crate::shelf_drop::{AssetZone, slot_takes};
 use crate::tile_picture::TilePicture;
 
-/// The GRAYSCALE section: a slot card for one gray (with its ramp and invert) or an image whose gray is painted
-pub(crate) fn grayscale_section(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>) {
+/// The Grayscale section's body: a slot card for one gray, with its ramp under it, or for an image whose gray is
+/// painted; the card takes a texture dropped from the shelf
+pub(crate) fn grayscale_section(app: &mut TextureCraftApp, ui: &mut Ui) {
     let gray = app.session.tool.mask_value;
-    let source = match &app.session.tool.mask_image {
-        Some(name) => Source::Image { name: name.clone(), normal_format: NormalFormat::default() },
-        None => Source::Uniform([gray; 3]),
+    let (current, source) = match &app.session.tool.mask_image {
+        Some(name) => (MaskSourceChoice::Image(name.clone()), Source::Image { name: name.clone(), normal_format: NormalFormat::default() }),
+        None => (MaskSourceChoice::Uniform, Source::Uniform([gray; 3])),
     };
-    let tokens = Tokens::get(sheet.ui.ctx());
-    let picture = thumbnail(app, &sheet.ui.ctx().clone(), &source);
-    let line = source_line(app, &source);
     let image = app.session.tool.mask_image.is_some();
-    let slot = sheet.slot(&|painter, rect| paint_thumbnail(painter, rect, &picture, &tokens), tr("Grayscale"), &line, None, image, false);
+    let detail = source_line(app, &source);
+    let tabs = source_tabs(&app.session, shown_color([gray; 3]));
 
-    let popup = sheet.ui.make_persistent_id("mask_paint_source");
-    if slot.pick.clicked() {
-        resource_picker::toggle(sheet.ui.ctx(), popup);
-    }
-    let current = match &app.session.tool.mask_image {
-        Some(name) => MaskSourceChoice::Image(name.clone()),
-        None => MaskSourceChoice::Uniform,
-    };
-    let ctx = sheet.ui.ctx().clone();
-    let tabs = || source_tabs(&app.session, shown_color([gray; 3]));
-    match resource_picker::show(&slot.pick, popup, &mut app.thumbs, Some(&current), image, tabs) {
-        Some(MaskSourceChoice::Import) => crate::menus::invoke(app, &ctx, "resource.import"),
-        Some(MaskSourceChoice::Image(name)) if app.session.tool.mask_image.as_deref() != Some(name.as_str()) => {
-            app.run("tool.material", json!({"maskImage": name}));
+    let shown = DropAction::new(slot_takes(AssetZone::ImageSlot)).sizing(Sizing::FillWidth).show(ui, |ui, _| {
+        resource_picker::show(ui, tr("Grayscale source"), Bind::given(Some(current.clone())), &tabs, &app.thumbs, |picker| {
+            let picker = picker.field(PickerField::Card).detail(detail.clone());
+            // Only an image can be cleared: clearing returns to the kept uniform gray.
+            if image { picker.clear_part(tr("Clear")) } else { picker }
+        })
+    });
+
+    if let Some(picker) = shown.inner {
+        match picker.picked {
+            Some(MaskSourceChoice::Import) => {
+                let ctx = ui.ctx().clone();
+                crate::menus::invoke(app, &ctx, "resource.import");
+            }
+            Some(MaskSourceChoice::Image(name)) if app.session.tool.mask_image.as_deref() != Some(name.as_str()) => {
+                app.run("tool.material", json!({"maskImage": name}));
+            }
+            Some(MaskSourceChoice::Uniform) if image => {
+                app.run("tool.material", json!({"maskImage": null}));
+            }
+            _ => {}
         }
-        Some(MaskSourceChoice::Uniform) if image => {
+        if picker.cleared {
             app.run("tool.material", json!({"maskImage": null}));
         }
-        _ => {}
     }
-    if slot.clear {
-        app.run("tool.material", json!({"maskImage": null}));
-    }
-    if let Some(name) = crate::dock::image_drop(sheet.ui, &slot.pick) {
+    if let Some(ShelfDrag { asset: Asset::Texture(name), .. }) = shown.output.dropped {
         app.run("tool.material", json!({"maskImage": name}));
     }
 
-    if !image {
-        let mut value = gray;
-        let edit = sheet.ramp(tr("Grayscale"), &mut value, 0.0..=1.0);
-        if edit.invert {
-            app.run("tool.material", json!({"maskValue": 1.0 - gray}));
-        } else if edit.changed.is_some() {
-            app.run("tool.material", json!({"maskValue": value}));
-        }
+    if !image && let Some(value) = gray_ramp(ui, tr("Grayscale"), gray, 0.0..=1.0) {
+        // PLAN: assumed gray_ramp -> Option<(f32, bool)>, the bool being the gesture's merge flag (pt.T13, decision 12)
+        let (value, merge) = value;
+        app.run("tool.material", json!({"maskValue": value, "merge": merge}));
     }
-    sheet.close_card();
 }
 
 /// The picker's one Resources tab: Textures (Import... first, then the project's images) and Uniform
@@ -77,5 +78,5 @@ fn source_tabs(session: &Session, uniform: egui::Color32) -> Vec<PickerTab<MaskS
         vec![ResourcePickerItem { id: MaskSourceChoice::Uniform, label: tr("Uniform value").to_owned(), caption: None, picture: TilePicture::Swatch(uniform) }];
     let groups =
         [(n_("Textures"), textures), (n_("Uniform"), uniform)].into_iter().map(|(header, items)| PickerGroup { header: Some(tr(header)), items }).collect();
-    vec![PickerTab { icon: ic::SQUARES_FOUR, name: tr("Resources"), groups }]
+    vec![PickerTab { icon: IconId::new("layout_grid"), name: tr("Resources"), groups }]
 }

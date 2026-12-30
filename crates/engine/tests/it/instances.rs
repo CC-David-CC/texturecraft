@@ -9,7 +9,7 @@ use texturecraft_engine::{Session, execute};
 
 /// Two texture sets (ball and base) at 256².
 fn session() -> Session {
-    let mut s = Session::new_project("t", primitives::material_ball(), "builtin:material_ball", None, 256).unwrap();
+    let mut s = Session::new_project("t", primitives::material_ball().unwrap(), "builtin:material_ball", None, 256).unwrap();
     s.viewport = Vec2::new(400.0, 400.0);
     s.update();
     s
@@ -459,4 +459,30 @@ fn an_inherited_mask_effect_moves_from_another_texture_set_with_no_layer_selecte
     let order: Vec<LayerId> = s.doc.project.layer(source).unwrap().mask.as_ref().unwrap().effects.iter().map(|effect| effect.id).collect();
     assert_eq!(order, [upper, lower]);
     assert_eq!(s.selected_layer(), None, "the selection stays as it was");
+}
+
+/// The Layers panel's folder caret folds a folder through `layer.set {collapsed}`: a view change
+/// that adds no undo step, so a caret click never lands on the history.
+#[test]
+fn layer_set_collapsed_folds_a_group_and_makes_no_undo_step() {
+    let mut s = session();
+    let fill = id(execute(&mut s, "layer.add.fill", &json!({"roughness": 0.4})).unwrap(), "layer");
+    let folder = id(execute(&mut s, "layer.group", &json!({"layer": fill.0})).unwrap(), "layer");
+    let folded = |s: &Session| matches!(s.doc.project.layer(folder).map(|layer| &layer.kind), Ok(LayerKind::Group { collapsed: true, .. }));
+    let (steps, modified) = (s.history_labels().len(), s.modified);
+    let was_folded = folded(&s);
+
+    execute(&mut s, "layer.set", &json!({"layer": folder.0, "collapsed": !was_folded})).unwrap();
+
+    assert_ne!(folded(&s), was_folded, "the caret's fold reaches the folder");
+    assert_eq!(s.history_labels().len(), steps, "a fold adds no history step");
+    assert_eq!(s.modified, modified, "a fold leaves the modified mark as it was");
+
+    // Undo takes back the grouping, the last real step, not the fold
+    execute(&mut s, "edit.undo", &Value::Null).unwrap();
+    assert!(s.doc.project.layer(folder).is_err(), "undo removed the folder the fold did not stack on");
+
+    assert!(execute(&mut s, "layer.set", &json!({"layer": fill.0, "collapsed": true})).is_err(), "only a folder folds");
+    assert!(execute(&mut s, "layer.set", &json!({"layer": fill.0, "collapsed": "yes"})).is_err(), "a fold is a bool");
+    assert!(execute(&mut s, "layer.set", &json!({"layer": fill.0})).is_err(), "a call with nothing to set is still refused");
 }

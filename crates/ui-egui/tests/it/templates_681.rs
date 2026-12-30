@@ -1,14 +1,13 @@
-//! Project templates: File > More Save Options (Save As Template, Save and Reduce File Size,
-//! Save As Copy), the New project list's reference names and the remembered template
+//! Project templates: File > More Save Options (Save As Template, Save As Copy), the New project
+//! list's reference names and the remembered template
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
-use std::cell::RefCell;
-use std::rc::Rc;
-use texturecraft_ui_egui::file_dialogs::{Answer, Request};
-use texturecraft_ui_egui::unavailable::NOT_AVAILABLE;
-use texturecraft_ui_egui::{TextureCraftApp, menus};
+use egui_kittest::kittest::Queryable;
+use serde_json::{Value, json};
+use texturecraft_ui_egui::TextureCraftApp;
+use texturecraft_ui_egui::state::NewProject;
 
+use super::notices;
 use super::temp_dir::TempDir;
 
 fn app() -> Harness<'static, TextureCraftApp> {
@@ -30,35 +29,57 @@ fn open_more_save_options(h: &mut Harness<'_, TextureCraftApp>) {
     h.run_steps(3);
 }
 
+/// The `result` of an automation request
+fn call(h: &mut Harness<'_, TextureCraftApp>, method: &str, params: Value) -> Value {
+    let ctx = h.ctx.clone();
+    let reply = texturecraft_ui_egui::control::handle(h.state_mut(), &ctx, method, &params);
+    assert_eq!(reply["ok"], true, "{method}: {reply}");
+    reply["result"].clone()
+}
+
+/// The open dialogs, the top one last
+fn open_dialogs(h: &mut Harness<'_, TextureCraftApp>) -> Vec<Value> {
+    let inspected = call(h, "ui.inspect", json!({}));
+    inspected["dialogs"].as_array().cloned().unwrap_or_default()
+}
+
+/// The values of the top open dialog, `Null` when none is open
+fn top_dialog_fields(h: &mut Harness<'_, TextureCraftApp>) -> Value {
+    open_dialogs(h).last().map(|dialog| dialog["fields"].clone()).unwrap_or(Value::Null)
+}
+
+fn open_new_project(h: &mut Harness<'_, TextureCraftApp>) {
+    call(h, "ui.menu.invoke", json!({"id": "ui.newProject"}));
+    h.run_steps(4);
+}
+
 #[test]
 fn save_as_template_asks_in_the_templates_folder_and_saves_without_a_message() {
     let dir = TempDir::new("save-template-destination");
     let mut h = app();
     let library = dir.join("templates");
     h.state_mut().session.templates.dir = Some(library.clone());
-    let asked: Rc<RefCell<Vec<Request>>> = Rc::default();
-    let seen = asked.clone();
     let destination = dir.join("My starter v1.2.json");
     let chosen = dir.join("My starter v1.2");
-    h.state_mut().file_dialogs.set_override(Some(Box::new(move |request: &Request| {
-        seen.borrow_mut().push(request.clone());
-        Answer::Paths(vec![chosen.clone()])
-    })));
 
     open_more_save_options(&mut h);
     h.get_by_label_contains("Save As Template").click();
     h.run_steps(4);
 
-    let asked = asked.borrow();
-    let Some(Request::File(dialog)) = asked.first() else { panic!("a file dialog was asked for: {asked:?}") };
-    assert_eq!(dialog.title.as_deref(), Some("Save template"));
+    let inspected = call(&mut h, "ui.inspect", json!({}));
+    let pick = &inspected["pick"];
+    assert!(pick.is_object(), "a file pick is pending: {inspected}");
     assert!(library.is_dir(), "the save picker can open a new library folder");
-    assert_eq!(dialog.directory, Some(library));
-    assert_eq!(dialog.filters.len(), 1, "one file type");
-    assert!(dialog.file_name.is_none(), "the name field starts empty");
+    assert_eq!(pick["directory"].as_str(), library.to_str());
+    assert_eq!(pick["filters"].as_array().map(Vec::len), Some(1), "one file type");
+    assert!(pick["file_name"].is_null(), "the name field starts empty");
+
+    call(&mut h, "ui.pick", json!({"save": chosen.display().to_string()}));
+    h.run_steps(4);
+
     assert!(h.state().session.templates.list.iter().any(|t| t.name == "My starter v1.2"), "the template is saved under the chosen file name");
     assert!(destination.is_file(), "the save dialog's chosen destination receives the template");
-    assert!(h.state().toasts.is_empty(), "no confirmation message");
+    assert!(notices(&h).is_empty(), "no confirmation message");
 }
 
 #[test]
@@ -72,9 +93,8 @@ fn reset_ui_and_loading_a_layout_keep_the_remembered_template() {
 #[test]
 fn a_saved_template_appears_in_new_project_with_the_your_assets_suffix() {
     let mut h = app();
-    h.state_mut().run("project.template.save", serde_json::json!({"name": "My starter"})).unwrap();
-    h.state_mut().ui.windows.new_project = true;
-    h.run_steps(4);
+    h.state_mut().run("project.template.save", json!({"name": "My starter"})).unwrap();
+    open_new_project(&mut h);
 
     h.get_by_value("Default (OpenPBR)").click();
     h.run_steps(3);
@@ -83,41 +103,25 @@ fn a_saved_template_appears_in_new_project_with_the_your_assets_suffix() {
 }
 
 #[test]
-fn save_and_reduce_file_size_is_greyed_with_the_hint() {
-    let mut h = app();
-    open_more_save_options(&mut h);
-    let item = h.get_by_label_contains("Save and Reduce File Size");
-    let at = item.rect().center();
-    h.hover_at(at);
-    h.run_steps(30);
-    assert!(h.query_by_label(NOT_AVAILABLE).is_some(), "the hint shows on hover");
-    assert!(h.get_by_label_contains("Save and Reduce File Size").accesskit_node().is_disabled(), "the item is greyed");
-    assert!(!menus::enabled(h.state(), "ui.saveReduced"));
-    assert!(!menus::implemented("ui.saveReduced"));
-}
-
-#[test]
 fn new_project_opens_on_the_template_of_the_last_project() {
     let dir = TempDir::new("last-template");
     let mesh = dir.join("quad.obj");
     std::fs::write(&mesh, "v 0 0 0\nv 1 0 0\nv 1 1 0\nf 1 2 3\n").unwrap();
     let mut h = app();
-    h.state_mut().run("project.template.save", serde_json::json!({"name": "My starter"})).unwrap();
-    let ctx = h.ctx.clone();
-    texturecraft_ui_egui::menus::invoke(h.state_mut(), &ctx, "ui.newProject");
-    h.run_steps(3);
-    assert_eq!(h.state().ui.new_project.template, "PBR - Metallic Roughness", "nothing remembered yet: the default");
-    h.state_mut().ui.new_project.template = "My starter".into();
-    h.state_mut().ui.new_project.file = Some(mesh.display().to_string());
-    h.state_mut().session.modified = false;
+    h.state_mut().run("project.template.save", json!({"name": "My starter"})).unwrap();
+    open_new_project(&mut h);
+    assert_eq!(top_dialog_fields(&mut h)["template"], json!(NewProject::default().template), "nothing remembered yet: the default");
+
+    call(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "template", "value": "My starter"}));
+    call(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "file", "value": mesh.display().to_string()}));
     h.run_steps(2);
-    h.get_by_role_and_label(egui::Role::Button, "Create").click();
+    call(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
     h.run_steps(4);
-    assert!(!h.state().ui.windows.new_project, "the project was created");
+    super::project_loading::settle(&mut h);
+    assert!(open_dialogs(&mut h).is_empty(), "the project was created and the dialog is gone");
     assert_eq!(h.state().ui.last_template, "My starter");
 
-    texturecraft_ui_egui::menus::invoke(h.state_mut(), &ctx, "ui.newProject");
-    h.run_steps(4);
-    assert_eq!(h.state().ui.new_project.template, "My starter");
-    assert!(h.query_by_value("My starter (your_assets)").is_some());
+    open_new_project(&mut h);
+    assert_eq!(top_dialog_fields(&mut h)["template"], json!(h.state().ui.last_template));
+    assert!(h.query_by_value("My starter (your_assets)").is_some(), "the reopened dialog shows the remembered template with its library suffix");
 }

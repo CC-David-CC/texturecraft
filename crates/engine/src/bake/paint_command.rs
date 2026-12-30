@@ -102,7 +102,7 @@ fn paint(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> 
         .filter(|points| !points.is_empty())
         .ok_or_else(|| bad("bake.paint", "points must contain at least one UV coordinate"))?;
 
-    let points = points
+    let mut points = points
         .iter()
         .map(|point| {
             let coordinate = |index| point.get(index).and_then(Value::as_f64).map(|value| value as f32).filter(|value| value.is_finite());
@@ -134,6 +134,14 @@ fn paint(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> 
         BakePaintTarget::Skew => "Paint Skew Correction",
     };
 
+    let layout = session.doc.project.texture_set(texture_set)?.block_scales();
+    let has_scaled_tiles = !layout.layout().2.is_empty();
+    if has_scaled_tiles {
+        for point in &mut points {
+            *point = Vec2::from_array(layout.view_uv(point.to_array(), point.to_array()));
+        }
+    }
+
     session.edit_merging(label, boolp(parameters, "continue") == Some(true), |session| {
         // Default to the Normal map so skew edits show in the rebake
         let first_skew = target == BakePaintTarget::Skew && !session.doc.bake_paint.contains_key(&(texture_set, target));
@@ -146,16 +154,17 @@ fn paint(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> 
         if map.values.len() == 1 {
             *map = Arc::new(map.resized(size as u32, size as u32).map_err(|error| bad("bake.paint", error.to_string()))?);
         }
-        Arc::make_mut(map).paint(&points, radius, value, hardness, strength).map_err(|error| bad("bake.paint", error.to_string()))
+        Arc::make_mut(map).paint_tiles(&points, radius, value, hardness, strength, &layout).map_err(|error| bad("bake.paint", error.to_string()))
     })?;
 
-    // Bilinear sampling extends each dab's reach by one paint texel
-    let paint_texel = session.doc.bake_paint.get(&(texture_set, target)).map_or(0.0, |map| 1.0 / map.width.min(map.height).max(1) as f32);
-    let reach = Vec2::splat(radius + paint_texel);
-    let uv_min = points.iter().fold(Vec2::INFINITY, |min, point| min.min(*point)) - reach;
-    let uv_max = points.iter().fold(Vec2::NEG_INFINITY, |max, point| max.max(*point)) + reach;
-
-    session.note_bake_paint(texture_set, Some((uv_min, uv_max)));
+    let region = (!has_scaled_tiles).then(|| {
+        // Bilinear sampling extends each dab's reach by one paint texel
+        let paint_texel = session.doc.bake_paint.get(&(texture_set, target)).map_or(0.0, |map| 1.0 / map.width.min(map.height).max(1) as f32);
+        let reach = Vec2::splat(radius + paint_texel);
+        let (uv_min, uv_max) = points.iter().fold((Vec2::INFINITY, Vec2::NEG_INFINITY), |(min, max), point| (min.min(*point), max.max(*point)));
+        (uv_min - reach, uv_max + reach)
+    });
+    session.note_bake_paint(texture_set, region);
 
     Ok(super::meshes_json(session))
 }

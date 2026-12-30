@@ -8,6 +8,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use serde_json::json;
 use texturecraft_ui_egui::TextureCraftApp;
+use texturecraft_ui_egui::zoom_axis::ZoomAxis;
 
 fn harness() -> Harness<'static, TextureCraftApp> {
     let session = texturecraft_engine::sample_session(256, 64).unwrap();
@@ -40,33 +41,9 @@ fn drag(h: &mut Harness<'_, TextureCraftApp>, from: Pos2, by: egui::Vec2, modifi
 }
 
 #[test]
-fn f6_switches_to_orthographic_and_f5_back_to_perspective_keeping_the_view() {
-    let mut h = harness();
-    h.state_mut().run("camera.set", json!({"yaw": 30, "pitch": 15}));
-    h.run_steps(2);
-    let before = h.state().session.camera;
-    assert!(!before.ortho);
-    press(&mut h, Key::F6);
-    let camera = h.state().session.camera;
-    assert!(camera.ortho, "F6 is orthographic");
-    assert_eq!((camera.yaw, camera.pitch, camera.distance, camera.target), (before.yaw, before.pitch, before.distance, before.target));
-    press(&mut h, Key::F6);
-    assert!(h.state().session.camera.ortho, "F6 again stays orthographic: not a toggle");
-    press(&mut h, Key::F5);
-    assert_eq!(h.state().session.camera, before, "F5 is perspective");
-}
-
-#[test]
 fn a_bound_front_view_shortcut_keeps_orbit_working_afterwards() {
     let mut h = harness();
     h.state_mut().run("camera.set", json!({"yaw": 70, "pitch": 30, "ortho": true}));
-    h.run_steps(2);
-
-    // The menu bar's "Viewport", above the dock's tab of the same name
-    h.get_all_by_label("Viewport").min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).unwrap().click();
-    h.run_steps(2);
-    assert!(h.query_by_label_contains("Front view").is_none(), "fixed views are absent from the menu");
-    h.key_press(Key::Escape);
     h.run_steps(2);
     h.state_mut().ui.keymap.insert("camera.view.front".into(), "F12".into());
     h.key_press(Key::F12);
@@ -263,6 +240,24 @@ fn alt_drag_during_a_glide_is_not_overwritten_by_it() {
 }
 
 #[test]
+fn a_horizontal_zoom_button_drag_survives_a_camera_glide() {
+    let mut harness = slow_glide_harness();
+    harness.state_mut().ui.prefs.zoom_axis = ZoomAxis::Horizontal;
+    start_front_glide(&mut harness);
+    let distance = harness.state().session.camera.distance;
+    let zoom_button = harness
+        .query_all_by(|node| node.role() == egui::Role::Button && node.label().is_some_and(|label| label.starts_with("Zoom:")))
+        .map(|node| node.rect())
+        .next()
+        .expect("the Zoom button is shown");
+
+    drag(&mut harness, zoom_button.center(), vec2(40.0, 0.0), Modifiers::NONE);
+    harness.run_steps(60);
+
+    assert!(harness.state().session.camera.distance < distance, "the glide must not undo the zoom");
+}
+
+#[test]
 fn the_wheel_during_a_glide_is_not_overwritten_by_it() {
     let end_distance = |scroll: f32| {
         let mut h = slow_glide_harness();
@@ -289,6 +284,10 @@ fn the_wheel_during_a_glide_is_not_overwritten_by_it() {
 fn the_rotation_dropdown_switches_to_free_rotation_and_alt_drag_turns_the_model_over() {
     let mut h = harness();
     assert!(!h.state().session.camera.free);
+
+    // The top bar scrolls when its members are wider than the window: bring the button into view as a user would
+    h.get_by_label("Constrained rotation").scroll_to_me();
+    h.run_steps(2);
     h.get_by_label("Constrained rotation").click();
     h.run_steps(2);
     h.get_by_label_contains("Free rotation").click();

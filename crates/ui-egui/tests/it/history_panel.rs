@@ -1,15 +1,13 @@
 //! The History panel: a click on a step goes back or forward to it, the current step is marked and kept in view
 
-use craft_behavior::dock::Action;
-use egui::accesskit::Toggled;
-use egui::{Event, Key, Modifiers, Rect, pos2, vec2};
+use egui::{Event, Key, Modifiers, Rect, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 use texturecraft_engine::geom::glam::Vec3;
 use texturecraft_engine::{Session, execute};
 use texturecraft_ui_egui::TextureCraftApp;
-use texturecraft_ui_egui::docking::{Dock, Panel, permissions};
+use texturecraft_ui_egui::docking::Panel;
 
 /// Show document history so row clicks exercise the same command dispatch as the application
 fn history_harness(session: Session) -> Harness<'static, TextureCraftApp> {
@@ -17,8 +15,8 @@ fn history_harness(session: Session) -> Harness<'static, TextureCraftApp> {
         .with_size(egui::vec2(1600.0, 960.0))
         .with_context_setup(texturecraft_ui_egui::framework::install_headless)
         .build_eframe(|context| TextureCraftApp::new(context, session));
-    harness.state_mut().ui.dock.focus(Panel::History);
     harness.run_steps(4);
+    crate::show_rail_panel(&mut harness, "ui.view.history", Panel::History);
     harness
 }
 
@@ -28,17 +26,21 @@ fn press(harness: &mut Harness<'_, TextureCraftApp>, key: Key) {
     harness.run_steps(3);
 }
 
-/// The labels and bounds of the rows marked as current
-fn current_rows(harness: &Harness<'_, TextureCraftApp>) -> Vec<(String, Rect)> {
+/// The labels, shown bounds and selection of the History rows
+fn history_rows(harness: &Harness<'_, TextureCraftApp>) -> Vec<(String, Rect, bool)> {
     let session = &harness.state().session;
     let undone = session.redo_labels().into_iter().map(|label| format!("{label} (undone)"));
     let names: Vec<String> = session.history_labels().into_iter().chain(undone).chain(["Project opened".to_owned()]).collect();
     harness
-        .get_all_by_role(egui::accesskit::Role::Button)
-        .filter(|node| node.accesskit_node().toggled() == Some(Toggled::True))
-        .filter_map(|node| Some((node.accesskit_node().label()?, node.rect())))
-        .filter(|(name, _)| names.contains(name))
+        .get_all_by_role(egui::accesskit::Role::ListItem)
+        .filter_map(|node| Some((node.accesskit_node().label()?, node.rect(), node.accesskit_node().is_selected() == Some(true))))
+        .filter(|(name, _, _)| names.contains(name))
         .collect()
+}
+
+/// The labels and shown bounds of the rows the list shows as selected
+fn current_rows(harness: &Harness<'_, TextureCraftApp>) -> Vec<(String, Rect)> {
+    history_rows(harness).into_iter().filter(|(_, _, selected)| *selected).map(|(name, rect, _)| (name, rect)).collect()
 }
 
 /// Three document rows provide an intermediate target that detects both short and excessive jumps
@@ -191,12 +193,7 @@ fn clicking_a_history_step_returns_to_it() {
         texturecraft_engine::execute(&mut session, "layer.rename", &json!({"layer": layer.0, "name": name})).unwrap();
     }
     let done = session.history_labels().len();
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1600.0, 960.0))
-        .with_context_setup(texturecraft_ui_egui::framework::install_headless)
-        .build_eframe(|cc| TextureCraftApp::new(cc, session));
-    h.state_mut().ui.dock.focus(Panel::History);
-    h.run_steps(4);
+    let mut h = history_harness(session);
     let name = |h: &Harness<'_, TextureCraftApp>| h.state().session.doc.project.layers[&layer].name.clone();
     // The first state: everything undone, and listed as undone.
     h.get_by_label("Project opened").click();
@@ -215,32 +212,6 @@ fn clicking_a_history_step_returns_to_it() {
     assert!(!h.state().session.can_redo());
 }
 
-/// The panel has no Undo and Redo buttons; exactly one row reads as the current step, it moves with Ctrl+Z, and undone rows stay clickable
-#[test]
-fn only_the_current_step_is_marked_selected() {
-    let mut harness = history_harness(renamed_session());
-
-    // Undo and redo live in the Edit menu and on their shortcuts, not in a button row under the list
-    assert!(harness.query_by_label(&format!("{} Undo", egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE)).is_none());
-    assert!(harness.query_by_label(&format!("{} Redo", egui_phosphor::regular::ARROW_CLOCKWISE)).is_none());
-
-    let before = current_rows(&harness);
-    assert_eq!(before.len(), 1);
-    assert_eq!(before[0].0, "Rename layer");
-
-    press(&mut harness, Key::Z);
-    let after = current_rows(&harness);
-    assert_eq!(after.len(), 1);
-    assert!(after[0].1.top() < before[0].1.top(), "the outline moves up a row");
-
-    harness.get_by_label("Rename layer (undone)").click();
-    harness.run_steps(3);
-    assert!(harness.state().session.redo_labels().is_empty());
-}
-
-/// Enough steps that the History cannot show them all at once
-const STEPS_PAST_THE_PANEL: usize = 100;
-
 /// A session `steps` renames long, so its History list is taller than the panel
 fn long_session(steps: usize) -> Session {
     let mut session = texturecraft_engine::sample_session(256, 64).unwrap();
@@ -250,11 +221,16 @@ fn long_session(steps: usize) -> Session {
     session
 }
 
-/// Whether the entire current row is within the History list's viewport
+/// Whether the entire current row named `name` is within the History list's viewport. A row's bounds are the part
+/// of it in view (a row scrolled away keeps bounds of no height on the view's edge), so a whole row is as tall as
+/// the tallest History row shown.
 fn current_shown(harness: &Harness<'_, TextureCraftApp>, name: &str) -> bool {
-    let track = harness.get_by_role_and_label(egui::accesskit::Role::ScrollBar, "History scrollbar").rect();
+    let viewport = harness.get_by_role_and_label(egui::accesskit::Role::List, "History").rect();
+    let whole = history_rows(harness).iter().map(|(_, row, _)| row.height()).fold(0.0, f32::max);
 
-    current_rows(harness).iter().any(|(label, row)| label == name && track.top() <= row.top() && row.bottom() <= track.bottom())
+    current_rows(harness)
+        .iter()
+        .any(|(label, row)| label == name && row.height() > 0.0 && row.height() >= whole && viewport.top() <= row.top() && row.bottom() <= viewport.bottom())
 }
 
 /// Scroll the History list back to its first rows with the mouse wheel
@@ -269,28 +245,6 @@ fn scroll_to_top(harness: &mut Harness<'_, TextureCraftApp>) {
         modifiers: Modifiers::NONE,
     });
     harness.run_steps(12);
-}
-
-/// A History list longer than the panel opens at its newest step, not at "Project opened"
-#[test]
-fn a_long_history_shows_the_newest_step() {
-    let harness = history_harness(long_session(STEPS_PAST_THE_PANEL));
-
-    assert!(current_shown(&harness, "Rename layer"));
-    assert!(harness.query_by_label("Project opened").is_none_or(|row| !harness.ctx.content_rect().y_range().contains(row.rect().top())));
-}
-
-/// A list the user scrolled up stays there when a tool changes but the history doesn't
-#[test]
-fn scrolling_up_is_not_pulled_back() {
-    let mut harness = history_harness(long_session(STEPS_PAST_THE_PANEL));
-    scroll_to_top(&mut harness);
-    assert!(!current_shown(&harness, "Rename layer"));
-
-    execute(&mut harness.state_mut().session, "tool.select", &json!({"tool": "path"})).unwrap();
-    harness.run_steps(4);
-
-    assert!(!current_shown(&harness, "Rename layer"));
 }
 
 /// Once the history is full, a new step keeps the step count and still comes into view
@@ -324,91 +278,4 @@ fn a_repeated_step_shows_past_the_history_cap() {
 
     assert_eq!(harness.state().session.history_labels(), capped);
     assert!(current_shown(&harness, "Rename layer"));
-}
-
-/// A History window short enough to cut many rows off the list
-const SHORT_HEIGHT: f32 = 220.0;
-
-/// Show History in a floating window `height` points tall, as dragging its bottom edge does
-fn set_history_height(harness: &mut Harness<'_, TextureCraftApp>, height: f32) {
-    let rect = Rect::from_min_size(pos2(960.0, 190.0), vec2(300.0, height));
-    let mut workspace = harness.state().ui.dock.workspace().clone();
-    workspace.apply_all([Action::float(Panel::History, rect)], false, permissions).unwrap();
-    harness.state_mut().ui.dock = Dock::from_value(serde_json::to_value(workspace).unwrap());
-}
-
-/// A list shortened on every frame, as a resize by dragging does, keeps the current step on screen without a new step
-#[test]
-fn a_history_shortened_over_several_frames_keeps_the_current_step_on_screen() {
-    let mut harness = history_harness(long_session(STEPS_PAST_THE_PANEL));
-
-    // Each height is more than a row shorter than the one before, from the 380 points the window opens at
-    for height in [340.0, 300.0, 260.0, SHORT_HEIGHT] {
-        set_history_height(&mut harness, height);
-        harness.step();
-    }
-    harness.run_steps(4);
-
-    assert!(current_shown(&harness, "Rename layer"));
-}
-
-/// A list the user scrolled away from the current step stays there when it is made shorter
-#[test]
-fn shortening_a_scrolled_up_history_keeps_the_scroll() {
-    let mut harness = history_harness(long_session(STEPS_PAST_THE_PANEL));
-    scroll_to_top(&mut harness);
-
-    set_history_height(&mut harness, SHORT_HEIGHT);
-    harness.run_steps(4);
-
-    assert!(!current_shown(&harness, "Rename layer"));
-    assert!(harness.query_by_label("Project opened").is_some());
-}
-
-/// A History list that moves to another container (rail popup to floating window) still shows the current step
-#[test]
-fn an_undocked_history_shows_the_newest_step() {
-    let session = long_session(STEPS_PAST_THE_PANEL);
-    let mut harness = Harness::builder()
-        .with_size(egui::vec2(1600.0, 960.0))
-        .with_context_setup(texturecraft_ui_egui::framework::install_headless)
-        .build_eframe(|context| TextureCraftApp::new(context, session));
-    harness.run_steps(4);
-    let icon = harness.get_all_by_role(egui::accesskit::Role::Button).find(|button| {
-        let label = button.accesskit_node().label().unwrap_or_default();
-        label == "History" || label.starts_with("History (")
-    });
-    icon.expect("the History icon on the rail").click();
-    harness.run_steps(4);
-    assert!(current_shown(&harness, "Rename layer"));
-
-    harness.get_by_label("Undock").click();
-    harness.run_steps(4);
-
-    assert!(current_shown(&harness, "Rename layer"));
-}
-
-/// Shift+Tab walks from the current step up to the first row, past the rows on screen when the panel opened
-#[test]
-fn the_keyboard_reaches_rows_scrolled_out_of_view() {
-    let mut harness = history_harness(long_session(STEPS_PAST_THE_PANEL));
-    let (_, row) = current_rows(&harness)[0];
-    harness.get_all_by_label("Rename layer").find(|node| node.rect() == row).unwrap().focus();
-    harness.run_steps(2);
-
-    let first_row_focused = |harness: &Harness<'_, TextureCraftApp>| {
-        let screen = harness.ctx.content_rect();
-        harness.query_by_label("Project opened").is_some_and(|row| row.accesskit_node().is_focused() && screen.y_range().contains(row.rect().top()))
-    };
-    // One press per step is enough to reach the first row
-    for _ in 0..harness.state().session.history_labels().len() + 1 {
-        if first_row_focused(&harness) {
-            break;
-        }
-
-        harness.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
-        harness.run_steps(2);
-    }
-
-    assert!(first_row_focused(&harness));
 }

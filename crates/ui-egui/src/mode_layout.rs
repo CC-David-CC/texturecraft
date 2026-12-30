@@ -41,7 +41,7 @@ impl ModeLayout {
         ui.split_ratio = self.split_ratio;
         ui.toolbar_docks = self.toolbar_docks;
         ui.toolbar_tools = self.toolbar_tools;
-        ui.rail_panel = None;
+        ui.flyout = None;
     }
 
     pub fn read(bytes: &[u8]) -> Result<Self, String> {

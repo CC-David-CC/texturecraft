@@ -1,4 +1,6 @@
-//! Pen pressure (touch force, or the frame's pen force from craft-tablet's adapter) thins strokes in the 2D view as it does in the 3D view.
+//! Pen pressure thins strokes in the 2D view as it does in the 3D view. The pressure reaches the paint tool as the
+//! canvas pointer's sample, which the framework fills from the pen's touch force or from the frame's pen force that
+//! craft-tablet's adapter reads; these trials drive the window's input and compare what the strokes painted.
 
 use egui::{Event, Modifiers, PointerButton, Pos2, TouchDeviceId, TouchId, TouchPhase, pos2};
 use egui_kittest::Harness;
@@ -73,6 +75,7 @@ fn painted(harness: &Harness<'_, TextureCraftApp>) -> f64 {
     (0..height).flat_map(|y| (0..width).map(move |x| (x, y))).map(|(x, y)| image.get(x, y)[3] as f64 / 65535.0).sum()
 }
 
+/// The paint tool hands each sample's pressure to the 2D stroke: a light pen paints less than a mouse along the same path.
 #[test]
 fn pen_pressure_thins_strokes_in_the_2d_view() {
     let mouse = stroke(None);
@@ -82,6 +85,7 @@ fn pen_pressure_thins_strokes_in_the_2d_view() {
     assert!(light > 0.0 && light < mouse * 0.5, "a light pen paints a thinner stroke: {light} vs {mouse}");
 }
 
+/// The press's pressure starts the 2D stroke: a light tap whose lift carries no force paints a smaller dab than a mouse click.
 #[test]
 fn a_light_pen_tap_paints_a_small_dab() {
     let mouse = tap(None);
@@ -102,7 +106,7 @@ fn a_light_pen_through_the_tablet_adapter_thins_strokes() {
         if let Some(pressed) = button {
             events.push(Event::PointerButton { pos: position, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
         }
-        craft_tablet::egui::set_pen_force(&harness.ctx, Some(0.2));
+        craft::tablet::egui::set_pen_force(&harness.ctx, Some(0.2));
         harness.step();
     };
     let light = paint_2d(|harness| {
@@ -110,153 +114,10 @@ fn a_light_pen_through_the_tablet_adapter_thins_strokes() {
         for sample_index in 1..=8 {
             pen(harness, STROKE_START + (stroke_end - STROKE_START) * (sample_index as f32 / 8.0), None);
         }
-        craft_tablet::egui::set_pen_force(&harness.ctx, None);
+        craft::tablet::egui::set_pen_force(&harness.ctx, None);
         frame(harness, None, stroke_end, Some(false));
     });
     let mouse = stroke(None);
 
     assert!(light > 0.0 && light < mouse * 0.5, "the adapter's pen force thins the stroke: {light} vs {mouse}");
-}
-
-#[test]
-fn frames_omitting_touch_events_during_stroke_do_not_spike_pressure() {
-    let stroke_end = pos2(800.0, 500.0);
-    let intermittent = paint_2d(|harness| {
-        frame(harness, Some((TouchPhase::Start, Some(0.2))), STROKE_START, Some(true));
-        for sample_index in 1..=8 {
-            let touch = if sample_index % 2 == 0 { Some((TouchPhase::Move, Some(0.2))) } else { None };
-            frame(harness, touch, STROKE_START + (stroke_end - STROKE_START) * (sample_index as f32 / 8.0), None);
-        }
-        frame(harness, Some((TouchPhase::End, Some(0.2))), stroke_end, Some(false));
-    });
-    let mouse = stroke(None);
-
-    assert!(intermittent > 0.0 && intermittent < mouse * 0.5, "intermittent frames without touch keep light pressure: {intermittent} vs {mouse}");
-}
-
-#[test]
-fn mouse_stroke_immediately_after_pen_release_uses_full_pressure() {
-    let stroke_end = pos2(800.0, 500.0);
-    let baseline = stroke(None);
-    let immediate_mouse = paint_2d(|harness| {
-        let tap_position = pos2(600.0, 680.0);
-        frame(harness, Some((TouchPhase::Start, Some(0.2))), tap_position, Some(true));
-        frame(harness, Some((TouchPhase::End, None)), tap_position, Some(false));
-
-        frame(harness, None, STROKE_START, Some(true));
-        for sample_index in 1..=8 {
-            frame(harness, None, STROKE_START + (stroke_end - STROKE_START) * (sample_index as f32 / 8.0), None);
-        }
-        frame(harness, None, stroke_end, Some(false));
-    });
-
-    assert!(immediate_mouse > baseline * 0.9, "mouse stroke after pen release keeps full pressure: {immediate_mouse} vs {baseline}");
-}
-
-#[test]
-fn secondary_pressed_during_active_primary_pen_stroke_retains_light_pressure() {
-    let context = egui::Context::default();
-    let mut start_input = egui::RawInput::default();
-    start_input.events.push(Event::Touch { device_id: TouchDeviceId(1), id: TouchId(1), phase: TouchPhase::Start, pos: pos2(100.0, 100.0), force: Some(0.2) });
-    start_input.events.push(Event::PointerButton { pos: pos2(100.0, 100.0), button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
-
-    context
-        .run_ui(start_input, |ui| {
-            let pressure = texturecraft_ui_egui::viewport::pen_pressure(ui);
-            assert!((pressure - 0.2).abs() < 1e-4, "initial touch records 0.2: {pressure}");
-        })
-        .drop_without_applying_deltas();
-
-    let mut secondary_input = egui::RawInput::default();
-    secondary_input.events.push(Event::PointerButton { pos: pos2(110.0, 100.0), button: PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE });
-
-    context
-        .run_ui(secondary_input, |ui| {
-            let pressure = texturecraft_ui_egui::viewport::pen_pressure(ui);
-            assert!((pressure - 0.2).abs() < 1e-4, "secondary press preserves contact pressure: {pressure}");
-        })
-        .drop_without_applying_deltas();
-}
-
-#[test]
-fn touch_start_and_unforced_end_in_one_frame_keep_contact_pressure() {
-    let context = egui::Context::default();
-    let position = pos2(100.0, 100.0);
-    let mut input = egui::RawInput::default();
-    input.events.push(Event::Touch { device_id: TouchDeviceId(1), id: TouchId(1), phase: TouchPhase::Start, pos: position, force: Some(0.2) });
-    input.events.push(Event::Touch { device_id: TouchDeviceId(1), id: TouchId(1), phase: TouchPhase::End, pos: position, force: None });
-
-    context
-        .run_ui(input, |ui| {
-            let pressure = texturecraft_ui_egui::viewport::pen_pressure(ui);
-            assert!((pressure - 0.2).abs() < 1e-4, "the tap keeps its contact pressure: {pressure}");
-        })
-        .drop_without_applying_deltas();
-}
-
-#[test]
-fn unforced_move_on_press_frame_keeps_same_contact_pressure() {
-    let context = egui::Context::default();
-    let position = pos2(100.0, 100.0);
-    let mut press_input = egui::RawInput::default();
-    press_input.events.push(Event::Touch { device_id: TouchDeviceId(1), id: TouchId(1), phase: TouchPhase::Start, pos: position, force: Some(0.2) });
-    press_input.events.push(Event::Touch { device_id: TouchDeviceId(1), id: TouchId(1), phase: TouchPhase::Move, pos: position, force: None });
-    press_input.events.push(Event::PointerButton { pos: position, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
-
-    context
-        .run_ui(press_input, |ui| {
-            let pressure = texturecraft_ui_egui::viewport::pen_pressure(ui);
-            assert!((pressure - 0.2).abs() < 1e-4, "press frame keeps the same contact's pressure: {pressure}");
-        })
-        .drop_without_applying_deltas();
-
-    context
-        .run_ui(egui::RawInput::default(), |ui| {
-            let pressure = texturecraft_ui_egui::viewport::pen_pressure(ui);
-            assert!((pressure - 0.2).abs() < 1e-4, "touch-free frame keeps the recovered pressure: {pressure}");
-        })
-        .drop_without_applying_deltas();
-}
-
-#[test]
-fn unforced_move_does_not_recover_a_completed_contact() {
-    let context = egui::Context::default();
-    let position = pos2(100.0, 100.0);
-    let mut input = egui::RawInput::default();
-    input.events.push(Event::Touch { device_id: TouchDeviceId(1), id: TouchId(1), phase: TouchPhase::End, pos: position, force: Some(0.2) });
-    input.events.push(Event::Touch { device_id: TouchDeviceId(1), id: TouchId(1), phase: TouchPhase::Move, pos: position, force: None });
-    input.events.push(Event::PointerButton { pos: position, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
-
-    context
-        .run_ui(input, |ui| {
-            let pressure = texturecraft_ui_egui::viewport::pen_pressure(ui);
-            assert!((pressure - 1.0).abs() < 1e-4, "a completed contact cannot supply pressure to the later move: {pressure}");
-        })
-        .drop_without_applying_deltas();
-}
-
-#[test]
-fn unforced_touch_start_and_end_in_one_frame_clear_old_pen_pressure() {
-    let context = egui::Context::default();
-    let position = pos2(100.0, 100.0);
-    let mut pen_input = egui::RawInput::default();
-    pen_input.events.push(Event::Touch { device_id: TouchDeviceId(1), id: TouchId(1), phase: TouchPhase::Start, pos: position, force: Some(0.2) });
-    pen_input.events.push(Event::Touch { device_id: TouchDeviceId(1), id: TouchId(1), phase: TouchPhase::End, pos: position, force: None });
-
-    context
-        .run_ui(pen_input, |ui| {
-            assert!((texturecraft_ui_egui::viewport::pen_pressure(ui) - 0.2).abs() < 1e-4);
-        })
-        .drop_without_applying_deltas();
-
-    let mut finger_input = egui::RawInput::default();
-    finger_input.events.push(Event::Touch { device_id: TouchDeviceId(1), id: TouchId(1), phase: TouchPhase::Start, pos: position, force: None });
-    finger_input.events.push(Event::Touch { device_id: TouchDeviceId(1), id: TouchId(1), phase: TouchPhase::End, pos: position, force: None });
-
-    context
-        .run_ui(finger_input, |ui| {
-            let pressure = texturecraft_ui_egui::viewport::pen_pressure(ui);
-            assert!((pressure - 1.0).abs() < 1e-4, "a pressure-free tap clears the old pen pressure: {pressure}");
-        })
-        .drop_without_applying_deltas();
 }

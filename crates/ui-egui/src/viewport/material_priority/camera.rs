@@ -18,6 +18,10 @@ use camera_priority::CameraPriority;
 /// small islands can fall between rays and still enter the ordinary background queue.
 const SAMPLES_ACROSS: u32 = 64;
 
+/// The active set's material pages the 3D camera sees in a `viewport` of device pixels (the Scene frame size
+/// `PendingSync::add` records), and whether a sample is still running.
+/// Sampling runs on a rayon worker, which wakes the UI with `Context::request_repaint` because a worker has no pass
+/// to ask for one through.
 pub(in crate::viewport) fn camera_tiles(ctx: &Context, session: &Session, viewport: [u32; 2], shift: u32) -> (Pages, bool) {
     let ts = session.ts();
     let sets = &session.doc.project.texture_sets;

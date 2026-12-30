@@ -35,8 +35,8 @@ artwork. Licence: see `LICENSE.txt`.
 
 ## How it reaches each OS
 
-- **macOS:** the app sets the Dock / app-switcher icon at runtime (`ViewportBuilder::with_icon`); the
-  `.app` from `packaging/macos/package.sh` carries `texturecraft.icns`.
+- **macOS:** stable and nightly bundles keep their own `.icns` in the Dock and app switcher.
+  Standalone runs centre the runtime tile on the same transparent grid.
 - **Windows:** `build.rs` embeds `texturecraft.ico` and VERSIONINFO with `winresource` (taskbar, Start
   menu, Explorer, Alt-Tab); the runtime icon covers the window and taskbar, and the MSI uses the
   same `.ico` for its shortcuts.

@@ -10,9 +10,9 @@ use super::cage_shell_key::CageShellKey;
 use super::reach_link::ReachLink;
 use super::shared_handle::SharedHandle;
 use crate::gpu::SceneSync;
+use crate::jobs::AppJobs;
 
 /// What the GPU has of bake mode's visualization: the high poly, each set's cage and the missing seams
-#[derive(Default)]
 pub struct BakeSceneLink {
     mesh_id: Option<u64>,
     clear_gpu: bool,
@@ -31,6 +31,22 @@ pub struct BakeSceneLink {
 }
 
 impl BakeSceneLink {
+    /// Nothing sent yet; the high poly's reach is worked out on a queue of `jobs`, whose wake asks for the frame that picks it up
+    pub(crate) fn new(jobs: &AppJobs) -> Self {
+        Self {
+            mesh_id: None,
+            clear_gpu: false,
+            high: SharedHandle::default(),
+            high_id: 0,
+            high_sent: false,
+            cages: Vec::new(),
+            sent_cage_count: None,
+            seams_mesh_id: None,
+            next_topology: 0,
+            reach: ReachLink::new(jobs),
+        }
+    }
+
     /// Send everything again (the GPU lost what it was sent); the cage shells and the reach worked out on the CPU stay
     pub fn resend(&mut self) {
         self.clear_gpu = true;
@@ -41,11 +57,6 @@ impl BakeSceneLink {
             link.max_frontal = f32::NAN;
         }
         self.reach.resend();
-    }
-
-    /// Whether something is still being worked out off the UI thread
-    pub fn busy(&self) -> bool {
-        self.reach.busy()
     }
 
     /// Add to `out` what the GPU needs to draw `visualization` this frame
@@ -191,6 +202,11 @@ mod tests {
         session
     }
 
+    /// A link whose reach runs on the host's default jobs, as in the app
+    fn link() -> BakeSceneLink {
+        BakeSceneLink::new(&AppJobs::new(craft::host::default_jobs(), craft::host::Wake::none()))
+    }
+
     fn sync(link: &mut BakeSceneLink, session: &Session, visualization: BakeVisualization) -> SceneSync {
         let mut out = SceneSync::default();
         link.sync(session, Some(visualization), &mut out);
@@ -215,7 +231,7 @@ mod tests {
 
     #[test]
     fn a_new_distance_moves_the_corners_and_new_settings_rebuild_the_cage() {
-        let (mut session, mut link) = (session(), BakeSceneLink::default());
+        let (mut session, mut link) = (session(), link());
         let first = sync(&mut link, &session, everything());
         assert!(first.bake_high.is_some() && first.missing_seams.is_some() && first.bake_cage_count == Some(session.doc.project.texture_sets.len()));
         let (_, Some(cage), topology) = first.bake_cages.first().unwrap() else { panic!("set 0 has a cage") };
@@ -242,12 +258,12 @@ mod tests {
         assert_eq!(resent.bake_cages.len(), rebuilt.bake_cages.len());
         assert_eq!(resent.bake_cages.first().unwrap().2, rebuilt.bake_cages.first().unwrap().2, "the cages are not rebuilt for a lost frame");
         assert_eq!(resent.bake_high.unwrap().1, first.bake_high.unwrap().1, "the high poly goes again under the same id");
-        assert!(!link.busy(), "a lost frame doesn't work out the reach again");
+        assert!(!link.reach.busy(), "a lost frame doesn't work out the reach again");
     }
 
     #[test]
     fn switching_projects_releases_hidden_cage_shells_and_renderer_buffers() {
-        let mut link = BakeSceneLink::default();
+        let mut link = link();
         for _ in 0..2 {
             let project = session();
             let mut frame = sync(&mut link, &project, everything());
@@ -268,7 +284,7 @@ mod tests {
 
     #[test]
     fn a_hidden_high_poly_leaves_the_gpu_and_comes_back_without_a_new_reach() {
-        let (session, mut link) = (session(), BakeSceneLink::default());
+        let (session, mut link) = (session(), link());
         let sent = |out: SceneSync| out.bake_high.map(|(high, id)| (high.is_some(), id));
         let hidden = BakeVisualization { high_poly: BakeVisualization::default().high_poly, ..everything() };
         let first = sent(sync(&mut link, &session, everything()));
@@ -276,7 +292,7 @@ mod tests {
         let dropped = sent(sync(&mut link, &session, hidden));
         assert!(sync(&mut link, &session, hidden).bake_high.is_none(), "dropped once");
         let back = sync(&mut link, &session, everything());
-        assert!(!link.busy(), "showing it again starts no new reach");
+        assert!(!link.reach.busy(), "showing it again starts no new reach");
         assert!(back.bake_high_missed.is_some(), "its colours are sent again with it");
 
         let (Some((true, first_id)), Some((false, dropped_id)), Some((true, back_id))) = (first, dropped, sent(back)) else {
@@ -291,14 +307,14 @@ mod tests {
         let session = session();
         let no_high_poly = BakeVisualization { high_poly: BakeVisualization::default().high_poly, ..everything() };
         for hidden in [None, Some(no_high_poly)] {
-            let mut link = BakeSceneLink::default();
+            let mut link = link();
             sync(&mut link, &session, everything());
-            assert!(link.busy(), "the first frame starts working out the reach");
+            assert!(link.reach.busy(), "the first frame starts working out the reach");
 
             let finished = (0..WAIT_FRAMES).any(|_| {
                 std::thread::sleep(WAIT_FRAME_PAUSE);
                 link.sync(&session, hidden, &mut SceneSync::default());
-                !link.busy()
+                !link.reach.busy()
             });
             assert!(finished, "the view stops redrawing for a reach once it is done: {hidden:?}");
         }
@@ -306,7 +322,7 @@ mod tests {
 
     #[test]
     fn the_red_follows_the_distances_and_the_selected_set() {
-        let (mut session, mut link) = (session(), BakeSceneLink::default());
+        let (mut session, mut link) = (session(), link());
         set_distances(&mut session, 0.0);
         let at_zero = red_share(&mut link, &session, everything());
         assert!(at_zero > 0.5, "at frontal 0 the high poly outside the low poly is red: {at_zero}");

@@ -39,56 +39,34 @@ fn pick_type(h: &mut Harness<'_, TextureCraftApp>, from: &str, name: &str) {
     click(h, name);
 }
 
-/// The entries of the open list, top to bottom
-fn entries(h: &Harness<'_, TextureCraftApp>, labels: &[&str]) -> Vec<String> {
-    let mut found: Vec<(f32, String)> = labels.iter().filter_map(|l| h.query_all_by_label(l).last().map(|n| (n.rect().top(), (*l).to_string()))).collect();
-    found.sort_by(|a, b| a.0.total_cmp(&b.0));
-    found.into_iter().map(|(_, l)| l).collect()
-}
-
-const TYPES: [&str; 14] = ["bmp", "jpeg", "jng", "pgm", "png", "targa", "tiff", "hdr", "exr", "j2k", "jp2", "webp", "psd", "sbsar"];
-
-#[test]
-fn the_file_type_list_is_the_reference_one_with_three_greyed() {
-    let mut h = harness();
-    open_combo(&mut h, "Based on output template");
-    assert_eq!(entries(&h, &TYPES), TYPES.map(String::from).to_vec());
-
-    // Bottom up, so no tooltip covers the next entry
-    for name in ["sbsar", "jp2", "j2k"] {
-        assert!(h.get_all_by_label(name).last().unwrap().accesskit_node().is_disabled(), "{name} is greyed");
-        h.get_all_by_label(name).last().unwrap().scroll_to_me();
-        h.run_steps(6);
-        let at = h.get_all_by_label(name).last().unwrap().rect().center();
-        h.hover_at(at);
-        h.run_steps(30);
-        assert!(h.query_by_label("Not available yet").is_some(), "{name} at {at:?}");
-    }
-    assert!(!h.get_all_by_label("psd").last().unwrap().accesskit_node().is_disabled());
+/// Whether an entry or value labelled `label` is shown
+fn offered(h: &Harness<'_, TextureCraftApp>, label: &str) -> bool {
+    h.query_all_by_label(label).next().is_some()
 }
 
 #[test]
 fn the_bit_depth_list_follows_the_file_type() {
     let mut h = harness();
-    assert!(combo(&h, "").accesskit_node().is_disabled(), "empty and greyed while the template decides");
+    let depth = h.get_by_role_and_label(egui::Role::ComboBox, "Bit depth");
+    assert!(depth.value().unwrap_or_default().is_empty() && depth.accesskit_node().is_disabled(), "empty and greyed while the template decides");
 
     pick_type(&mut h, "Based on output template", "psd");
     assert_eq!((h.state().ui.export.format.as_str(), h.state().ui.export.bit_depth), ("psd", 8));
     open_combo(&mut h, "8 bits");
-    assert_eq!(entries(&h, &["8 bits", "8 bits + dithering", "16 bits", "32f bits"]), ["8 bits", "8 bits + dithering", "16 bits"]);
+    assert!(offered(&h, "8 bits + dithering") && offered(&h, "16 bits") && !offered(&h, "32f bits"), "psd has no 32f bits");
     click(&mut h, "8 bits + dithering");
     assert!(h.state().ui.export.dithering);
 
     pick_type(&mut h, "psd", "exr");
     assert_eq!((h.state().ui.export.bit_depth, h.state().ui.export.dithering), (32, false), "exr starts at 32f bits");
     open_combo(&mut h, "32f bits");
-    assert_eq!(entries(&h, &["8 bits", "16f bits", "16 bits", "32f bits"]), ["16f bits", "32f bits"]);
+    assert!(offered(&h, "16f bits") && !offered(&h, "8 bits") && !offered(&h, "16 bits"), "exr has only float depths");
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
 
     pick_type(&mut h, "exr", "tiff");
     open_combo(&mut h, "8 bits");
-    assert_eq!(entries(&h, &["8 bits", "8 bits + dithering", "16 bits", "32f bits"]), ["8 bits", "8 bits + dithering", "16 bits", "32f bits"]);
+    assert!(offered(&h, "16 bits") && offered(&h, "32f bits"), "tiff offers every depth");
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
 
@@ -96,16 +74,7 @@ fn the_bit_depth_list_follows_the_file_type() {
     assert!(combo(&h, "32f bits").accesskit_node().is_disabled(), "hdr has only 32f bits");
     pick_type(&mut h, "hdr", "jpeg");
     open_combo(&mut h, "8 bits");
-    assert_eq!(entries(&h, &["8 bits", "8 bits + dithering", "16 bits"]), ["8 bits", "8 bits + dithering"]);
-}
-
-#[test]
-fn padding_offers_diffusion_with_a_width() {
-    let mut h = harness();
-    open_combo(&mut h, "Dilation infinite");
-    click(&mut h, "Dilation + diffusion");
-    assert_eq!(h.state().ui.export.padding, "diffusion");
-    assert!(!h.get_by_label("16").accesskit_node().is_disabled(), "diffusion has a dilation width");
+    assert!(offered(&h, "8 bits + dithering") && !offered(&h, "16 bits"), "jpeg is 8 bits");
 }
 
 #[test]

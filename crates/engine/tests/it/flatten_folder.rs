@@ -175,7 +175,7 @@ fn a_folder_flattened_inside_a_scaled_and_turned_folder_looks_the_same() {
 /// A fill reads one image again on every UV tile, so a folder of a set with several tiles is refused instead of baked wrong
 #[test]
 fn flattening_a_folder_over_several_uv_tiles_is_refused() {
-    let mut s = Session::new_project("t", primitives::udim_plane(), "builtin:udim_plane", None, 128).unwrap();
+    let mut s = Session::new_project("t", primitives::udim_plane().unwrap(), "builtin:udim_plane", None, 128).unwrap();
     let folder = id(execute(&mut s, "layer.add.group", &Value::Null).unwrap());
     let fill = id(execute(&mut s, "layer.add.fill", &json!({"color": [1.0, 0.2, 0.0]})).unwrap());
     execute(&mut s, "mask.add.black", &json!({"layer": fill})).unwrap();

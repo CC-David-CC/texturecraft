@@ -3,6 +3,7 @@
 mod auto_rebake;
 mod bake_cage_inputs;
 mod bake_checks;
+mod bake_distance_limits;
 mod bake_high_state;
 mod bake_log;
 mod bake_log_high;
@@ -22,6 +23,10 @@ mod mesh_map_command;
 mod model_patch;
 mod paint_command;
 mod painted_region;
+#[cfg(not(target_arch = "wasm32"))]
+mod prepared_cache;
+#[cfg(not(target_arch = "wasm32"))]
+mod prepared_cache_suppression;
 mod preserve_tiles;
 mod streamed_bake;
 mod streamed_map;
@@ -29,6 +34,7 @@ mod sync_command;
 mod tile_command;
 
 pub use bake_cage_inputs::BakeCageInputs;
+pub use bake_distance_limits::BakeDistanceLimits;
 pub use bake_high_state::BakeHighState;
 pub use bake_log::BakeLog;
 pub use bake_log_high::BakeLogHigh;
@@ -44,6 +50,8 @@ pub use merged_high::MergedHigh;
 pub use mesh_map_command::{install_gpu_tracer, meshes_json, set_gpu_raytracing, settings_params};
 pub use model_patch::settings_patch;
 pub use painted_region::PaintedRegion;
+#[cfg(not(target_arch = "wasm32"))]
+pub use prepared_cache::{set_prepared_cache, without_prepared_cache};
 pub use streamed_bake::StreamedBake;
 pub use streamed_map::StreamedMap;
 pub use texturecraft_bake::*;

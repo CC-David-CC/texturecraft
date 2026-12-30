@@ -41,6 +41,6 @@ tokio = { workspace = true }
 rustix = { workspace = true }
 
 [dev-dependencies]
-craft-usd.workspace = true
+craft = { workspace = true, features = ["usd"] }
 image = { workspace = true }
 zip = { workspace = true }

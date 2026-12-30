@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use rayon::prelude::*;
 
-use texturecraft_geom::glam::{Vec2, Vec3};
+use texturecraft_geom::glam::{DVec2, Vec2, Vec3};
 use texturecraft_geom::{Bvh, Mesh, NO_TRI, Surface, UvGBuffer, surface_at};
 use texturecraft_texel::{TILE, TileImage, from_u16, to_u16};
 
@@ -78,14 +78,8 @@ impl StrokeCanvas {
     }
 
     fn add_stamp_with(&mut self, center: [f32; 2], source: Option<StampSource>, deposited: impl FnOnce(&TileImage, &[(u32, u32, f32)])) {
+        limit_stamp(&mut self.texels, self.limit.as_ref());
         let mut texels = std::mem::take(&mut self.texels);
-        if let Some((mask, invert)) = &self.limit {
-            for (x, y, strength) in &mut texels {
-                let factor = from_u16(mask.get(*x, *y)[0]);
-                *strength *= if *invert { 1.0 - factor } else { factor };
-            }
-        }
-
         let painted = match &mut self.pickup {
             Some(pickup) => pickup.stamp(&mut self.alpha, &texels, center, source, self.stamp_blending),
             None => {
@@ -108,6 +102,15 @@ impl StrokeCanvas {
 
         texels.clear();
         self.texels = texels;
+    }
+}
+
+fn limit_stamp(texels: &mut [(u32, u32, f32)], limit: Option<&(TileImage, bool)>) {
+    if let Some((mask, invert)) = limit {
+        for (x, y, strength) in texels {
+            let factor = from_u16(mask.get(*x, *y)[0]);
+            *strength *= if *invert { 1.0 - factor } else { factor };
+        }
     }
 }
 
@@ -353,9 +356,14 @@ mod nearest;
 use nearest::Nearest;
 
 /// A texel-space triangle with less double area than this (texels squared) has no usable barycentrics.
-const MIN_UV_TRIANGLE_AREA: f32 = 1e-12;
-/// How far outside an edge a texel center may sit and still count as on it, as a share of the double area.
-const UV_EDGE_SLACK: f32 = 1e-6;
+const MIN_UV_TRIANGLE_AREA: f64 = 1e-12;
+/// Barycentric tolerance for identifying an indexed edge shared with the owner.
+const SHARED_EDGE_WEIGHT_SLACK: f32 = 1e-6;
+
+/// The G-buffer's edge slack in texels, with room for rounding at the atlas size.
+fn uv_edge_slack(max_side: u32) -> f64 {
+    1e-6 + 8.0 * f64::EPSILON * f64::from(max_side)
+}
 
 fn scan_triangle<T>(
     context: &RasterCtx,
@@ -388,8 +396,9 @@ fn scan_triangle<T>(
 
     // Layouts without UV overlaps only scan texels owned by this triangle
     let shared_uvs = context.gbuf.shared_surfaces;
-    let texel_size = Vec2::new(width as f32, height as f32);
-    let uv_texels = [*uv_a * texel_size, *uv_b * texel_size, *uv_c * texel_size];
+    let texel_size = DVec2::new(f64::from(width), f64::from(height));
+    let uv_texels = [*uv_a, *uv_b, *uv_c].map(|uv| uv.as_dvec2() * texel_size);
+    let edge_slack = uv_edge_slack(width.max(height));
 
     let mut texels = Vec::new();
     let mut center = Nearest::new();
@@ -404,7 +413,7 @@ fn scan_triangle<T>(
 
                 bary
             } else if owner != NO_TRI && shared_uvs {
-                let Some(bary) = uv_bary(uv_texels, [x as f32 + 0.5, y as f32 + 0.5]) else { continue };
+                let Some(bary) = uv_bary(uv_texels, (x, y), edge_slack) else { continue };
 
                 // An indexed edge belongs to one continuous surface
                 if shares_texel_edge(context.mesh, owner, [first, second, third], bary) {
@@ -469,37 +478,62 @@ fn shares_texel_edge(mesh: &Mesh, owner: u32, vertices: [usize; 3], [second_weig
 
     let weights = [1.0 - second_weight - third_weight, second_weight, third_weight];
     let mut unshared_weights = vertices.into_iter().zip(weights).filter_map(|(vertex, weight)| (!owner_vertices.contains(&vertex)).then_some(weight));
-    matches!((unshared_weights.next(), unshared_weights.next()), (Some(weight), None) if weight.abs() <= UV_EDGE_SLACK)
+    matches!((unshared_weights.next(), unshared_weights.next()), (Some(weight), None) if weight.abs() <= SHARED_EDGE_WEIGHT_SLACK)
 }
 
-/// Barycentric weights (of vertices 1 and 2) of texel point `p` in the texel-space triangle
-/// `uv`, edges included as in the G-buffer; None outside or for a degenerate triangle.
-fn uv_bary([first, second, third]: [Vec2; 3], center: [f32; 2]) -> Option<[f32; 2]> {
-    let edge = |start: Vec2, end: Vec2, point: Vec2| (end.x - start.x) * (point.y - start.y) - (end.y - start.y) * (point.x - start.x);
-    let signed_double_area = edge(first, second, third);
-    let double_area = signed_double_area.abs();
-    if double_area < MIN_UV_TRIANGLE_AREA {
+/// Barycentric weights of vertices 1 and 2, with the G-buffer's texel-space coverage rule.
+fn uv_bary([first, second, third]: [DVec2; 3], (x, y): (u32, u32), max_slack: f64) -> Option<[f32; 2]> {
+    let area = (second - first).perp_dot(third - first);
+    if !area.is_finite() || area.abs() < MIN_UV_TRIANGLE_AREA {
         return None;
     }
 
-    let center = Vec2::from(center);
-    let sign = signed_double_area.signum();
-    let first_weight = edge(second, third, center) * sign;
-    let second_weight = edge(third, first, center) * sign;
-    let third_weight = edge(first, second, center) * sign;
-    let outside_limit = -UV_EDGE_SLACK * double_area;
-    if first_weight < outside_limit || second_weight < outside_limit || third_weight < outside_limit {
+    let center = DVec2::new(f64::from(x) + 0.5, f64::from(y) + 0.5);
+    let edges = [(second, third), (third, first), (first, second)];
+    let weights = edges.map(|(start, end)| (end - start).perp_dot(center - start) * area.signum());
+    if weights.iter().all(|&weight| weight >= 0.0) {
+        return Some([(weights[1] / area.abs()) as f32, (weights[2] / area.abs()) as f32]);
+    }
+
+    let lengths = edges.map(|(start, end)| (end - start).length());
+    let longest_edge = lengths.into_iter().fold(0.0, f64::max);
+    // Limit the slack to a thousandth of the smallest height of a thin triangle
+    let slack = max_slack.min(1e-3 * (area.abs() / longest_edge));
+    if weights.into_iter().zip(lengths).any(|(weight, length)| weight < -slack * length) {
         return None;
     }
 
-    let inverse_area = double_area.recip();
-    Some([second_weight * inverse_area, third_weight * inverse_area])
+    // Slack follows the edge segments and stops at their ends
+    let mut nearest = None;
+    let mut nearest_distance = slack;
+    for (index, (start, end)) in edges.into_iter().enumerate() {
+        let edge = end - start;
+        let length = lengths[index];
+        let along = (center - start).dot(edge);
+        let (fraction, distance) = if along <= 0.0 {
+            (0.0, (center - start).length())
+        } else if (center - end).dot(edge) >= 0.0 {
+            (1.0, (center - end).length())
+        } else {
+            (along / (length * length), weights[index].abs() / length)
+        };
+        if distance <= nearest_distance {
+            let mut bary = [0.0; 3];
+            bary[(index + 1) % 3] = (1.0 - fraction) as f32;
+            bary[(index + 2) % 3] = fraction as f32;
+            nearest = Some([bary[1], bary[2]]);
+            nearest_distance = distance;
+        }
+    }
+
+    nearest
 }
 
 fn uv_texel_bounds([a, b, c]: [Vec2; 3], (width, height): (u32, u32)) -> (u32, u32, u32, u32) {
-    let size = Vec2::new(width as f32, height as f32);
-    let low = (a.min(b).min(c) * size).floor().max(Vec2::ZERO).as_uvec2();
-    let high = (a.max(b).max(c) * size).ceil().max(Vec2::ZERO).min(size).as_uvec2();
+    let size = DVec2::new(f64::from(width), f64::from(height));
+    let reach = 2.0 * uv_edge_slack(width.max(height));
+    let low = (a.min(b).min(c).as_dvec2() * size - 0.5 - reach).ceil().max(DVec2::ZERO).as_uvec2();
+    let high = ((a.max(b).max(c).as_dvec2() * size - 0.5 + reach).floor() + 1.0).clamp(DVec2::ZERO, size).as_uvec2();
     (low.x, low.y, high.x, high.y)
 }
 
@@ -578,6 +612,7 @@ fn fill_overlapping_texels(
     }
 
     canvas.fit(gbuf);
+    let edge_slack = uv_edge_slack(gbuf.width.max(gbuf.height));
     canvas.texels = gbuf
         .tri
         .par_chunks(band_texels)
@@ -602,7 +637,7 @@ fn fill_overlapping_texels(
                             continue;
                         }
 
-                        let Some(bary) = uv_bary(triangle.texel_uvs, [x as f32 + 0.5, y as f32 + 0.5]) else { continue };
+                        let Some(bary) = uv_bary(triangle.texel_uvs, (x, y), edge_slack) else { continue };
 
                         let alpha = coverage(first_texel + local, triangle.index, Some(bary)).min(1.0);
                         alphas[local] = alphas[local].max(alpha);
@@ -626,6 +661,7 @@ pub fn non_owner_covers(mesh: &Mesh, material: usize, gbuf: &UvGBuffer, max_entr
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
     let triangles: Vec<_> = mesh.triangles_of(material).filter_map(|index| FillTriangle::new(mesh, index as u32, gbuf.width, gbuf.height)).collect();
+    let edge_slack = uv_edge_slack(gbuf.width.max(gbuf.height));
     let entry_count = AtomicUsize::new(0);
     let batches = triangles
         .par_iter()
@@ -646,7 +682,7 @@ pub fn non_owner_covers(mesh: &Mesh, material: usize, gbuf: &UvGBuffer, max_entr
                         continue;
                     }
 
-                    let Some(bary) = uv_bary(triangle.texel_uvs, [x as f32 + 0.5, y as f32 + 0.5]) else { continue };
+                    let Some(bary) = uv_bary(triangle.texel_uvs, (x, y), edge_slack) else { continue };
 
                     if !shares_texel_edge(mesh, owner, vertices, bary) {
                         covers.push((texel, triangle.index, bary));
@@ -675,6 +711,89 @@ pub fn non_owner_covers(mesh: &Mesh, material: usize, gbuf: &UvGBuffer, max_entr
     Some(covers)
 }
 
+/// A dab in texture space (2D view painting): center and radius in UV units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UvStamp {
+    /// Half-open atlas bounds of the tile this part of a dab belongs to.
+    pub clip: Option<[u32; 4]>,
+    pub center: texturecraft_geom::glam::Vec2,
+    pub radius: f32,
+    pub angle: f32,
+    pub flow: f32,
+    pub hardness: f32,
+    pub seed: u32,
+    /// The symmetry copy this dab belongs to (None: the stroke itself), so a smudge's copies each
+    /// drag their own trail as in the 3D view
+    pub source: Option<StampSource>,
+}
+
+/// Accumulate UV-space stamps into `canvas` (only texels covered by the texture set).
+pub fn rasterize_uv(canvas: &mut StrokeCanvas, gbuf: &UvGBuffer, shape: Shape, stamps: &[UvStamp]) {
+    canvas.fit(gbuf);
+    for stamp in stamps {
+        if let Some(center) = uv_stamp_texels(&mut canvas.texels, gbuf, shape, stamp) {
+            canvas.add_stamp(center, stamp.source);
+        }
+    }
+}
+
+/// Smudge one mixed-resolution UV dab. Every tile part reads from the same pre-dab canvas.
+pub fn rasterize_uv_smudge(canvas: &mut StrokeCanvas, gbuf: &UvGBuffer, shape: Shape, source: Option<StampSource>, parts: impl IntoIterator<Item = UvStamp>) {
+    canvas.fit(gbuf);
+    let Some(mut pickup) = canvas.pickup.take() else { return };
+
+    let painted = pickup.dab(&mut canvas.alpha, source, canvas.stamp_blending, |gather| {
+        for part in parts {
+            let Some(center) = uv_stamp_texels(&mut canvas.texels, gbuf, shape, &part) else { continue };
+
+            limit_stamp(&mut canvas.texels, canvas.limit.as_ref());
+            gather(&canvas.texels, center);
+            canvas.texels.clear();
+        }
+    });
+
+    if painted {
+        for &(x, y, _) in pickup.deposits() {
+            canvas.touch(x, y);
+        }
+    }
+    canvas.pickup = Some(pickup);
+}
+
+fn uv_stamp_texels(texels: &mut Vec<(u32, u32, f32)>, gbuf: &UvGBuffer, shape: Shape, stamp: &UvStamp) -> Option<[f32; 2]> {
+    if stamp.radius.is_nan() || stamp.radius <= 0.0 || !stamp.center.is_finite() {
+        return None;
+    }
+
+    let (width, height) = (gbuf.width, gbuf.height);
+    let (cx, cy, radius) = (stamp.center.x * width as f32, stamp.center.y * height as f32, stamp.radius * width as f32);
+    let [left, top, right, bottom] = stamp.clip.unwrap_or([0, 0, width, height]);
+    let reach = radius * Stamp::PLANAR_RADIUS_SCALE;
+    let x0 = ((cx - reach).floor() as u32).max(left);
+    let x1 = ((cx + reach).ceil() as u32).min(width).min(right);
+    let y0 = ((cy - reach).floor() as u32).max(top);
+    let y1 = ((cy + reach).ceil() as u32).min(height).min(bottom);
+    let (sin, cos) = stamp.angle.to_radians().sin_cos();
+    let shape = shape.at_radius(radius);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if gbuf.tri.get((y * width + x) as usize).copied().unwrap_or(NO_TRI) == NO_TRI {
+                continue;
+            }
+
+            // Orient the brush with y up while texel rows grow downward
+            let (dx, dy) = ((x as f32 + 0.5 - cx) / radius, (cy - y as f32 - 0.5) / radius);
+            let (brush_x, brush_y) = (dx * cos + dy * sin, -dx * sin + dy * cos);
+            let alpha = shape.sample(brush_x, brush_y, stamp.hardness, stamp.seed) * stamp.flow;
+            if alpha > 0.0 {
+                texels.push((x, y, alpha));
+            }
+        }
+    }
+
+    Some([cx, cy])
+}
+
 #[cfg(test)]
 mod tests {
     /// A stamp centered on a texel corner ties four texels: the first row-major one is the
@@ -701,23 +820,25 @@ mod tests {
     #[test]
     fn disconnected_edges_through_texel_centers_fill_the_selected_surface() {
         let positions = [-Vec3::X, Vec3::X, Vec3::Z];
-        let uvs = [Vec2::ZERO, Vec2::ONE, Vec2::new(0.0, 0.001)];
+
+        // Slivers on opposite sides of the diagonal, each with its own vertices along it
+        let uvs = [Vec2::ZERO, Vec2::ONE, Vec2::new(0.0, 0.001), Vec2::ZERO, Vec2::ONE, Vec2::new(0.001, 0.0)];
         let mesh = Mesh::from_parts(
             positions.into_iter().chain(positions.map(|point| point + Vec3::Y)).collect(),
             Some(vec![Vec3::Y; 6]),
-            uvs.into_iter().cycle().take(6).collect(),
+            uvs.to_vec(),
             (0..6).collect(),
             "two thin parts",
         )
         .unwrap();
-        let gbuf = UvGBuffer::new(&mesh, 0, 256, 256);
+        let gbuf = UvGBuffer::new(&mesh, 0, 256, 256).unwrap();
         let center = 128 * gbuf.width as usize + 128;
         let mut canvas = StrokeCanvas::new(gbuf.width, gbuf.height);
 
         fill_triangle_surfaces(&mut canvas, &mesh, 0, &gbuf, &BTreeSet::from([0]));
 
         assert_eq!(gbuf.tri[center], 1);
-        assert_eq!(gbuf.overlaps, 0, "the bake diagnostic counts strict interiors");
+        assert_eq!(gbuf.overlaps, 0, "parts that only meet along an edge do not overlap");
         assert!(canvas.alpha.get(128, 128)[0] > 0, "the selected triangle shares the diagonal through this texel center");
     }
 
@@ -747,7 +868,7 @@ mod tests {
         let mesh = Mesh::from_parts(corners.into_iter().chain(source_corners).collect(), None, uvs, indices, "asymmetric mirror").unwrap();
         let camera = looking_down(45.0);
         let bvh = Bvh::new(&mesh);
-        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128);
+        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128).unwrap();
         let depth = EyeDepth::render(&mesh, &camera, 480, 270);
         let context = RasterCtx {
             mesh: &mesh,
@@ -792,7 +913,7 @@ mod tests {
         let mesh = Mesh::from_parts(positions, None, vec![texturecraft_geom::glam::Vec2::ZERO; 3], vec![0, 1, 2], "thin sheet").unwrap();
         let camera = looking_down(3.0);
         let mesh_bvh = Bvh::new(&mesh);
-        let uv_buffer = UvGBuffer::new(&mesh, 0, 4, 4);
+        let uv_buffer = UvGBuffer::new(&mesh, 0, 4, 4).unwrap();
         let depth = EyeDepth::render(&mesh, &camera, 480, 270);
         let context = RasterCtx {
             mesh: &mesh,
@@ -823,7 +944,7 @@ mod tests {
         let mesh = Mesh::from_parts(positions, None, vec![texturecraft_geom::glam::Vec2::ZERO; 3], vec![0, 1, 2], "blocker").unwrap();
         let camera = texturecraft_geom::OrbitCamera { pitch: 0.0, ortho: true, ..Default::default() };
         let mesh_bvh = Bvh::new(&mesh);
-        let uv_buffer = UvGBuffer::new(&mesh, 0, 4, 4);
+        let uv_buffer = UvGBuffer::new(&mesh, 0, 4, 4).unwrap();
         let depth = EyeDepth::render(&mesh, &camera, 128, 128);
         let context = RasterCtx {
             mesh: &mesh,
@@ -847,7 +968,7 @@ mod tests {
         let mesh = primitives::plane(2.0, 8);
         let camera = texturecraft_geom::OrbitCamera { ortho: true, ..Default::default() };
         let bvh = Bvh::new(&mesh);
-        let gbuf = UvGBuffer::new(&mesh, 0, 4, 4);
+        let gbuf = UvGBuffer::new(&mesh, 0, 4, 4).unwrap();
         let mut depth = EyeDepth::render(&mesh, &camera, 4, 4);
         depth.dist.fill(0.1);
         depth.dist[10] = f32::MAX;
@@ -908,7 +1029,7 @@ mod tests {
 
     fn painted_texels(mesh: &Mesh, camera: &texturecraft_geom::OrbitCamera, center: Vec3, radius: f32, culling: bool, visibility: bool) -> Vec<(u32, u32)> {
         let mesh_bvh = Bvh::new(mesh);
-        let uv_buffer = UvGBuffer::new(mesh, 0, 256, 256);
+        let uv_buffer = UvGBuffer::new(mesh, 0, 256, 256).unwrap();
         let mut canvas = StrokeCanvas::new(256, 256);
 
         // Half a 960×540 viewport, as the session renders it for a stroke
@@ -1039,7 +1160,7 @@ mod tests {
     fn benchmark_silhouette_stamps() {
         let sphere = primitives::sphere(1.0, 256, 128);
         let mesh_bvh = Bvh::new(&sphere);
-        let uv_buffer = UvGBuffer::new(&sphere, 0, 2048, 2048);
+        let uv_buffer = UvGBuffer::new(&sphere, 0, 2048, 2048).unwrap();
         let camera = looking_down(0.0);
         let depth = EyeDepth::render(&sphere, &camera, 960, 540);
         let context = RasterCtx {
@@ -1110,7 +1231,7 @@ mod tests {
     fn one_stamp_on_a_plane_paints_a_disc() {
         let mesh = primitives::plane(2.0, 8);
         let bvh = Bvh::new(&mesh);
-        let uv_buffer = UvGBuffer::new(&mesh, 0, 128, 128);
+        let uv_buffer = UvGBuffer::new(&mesh, 0, 128, 128).unwrap();
         let mut canvas = StrokeCanvas::new(128, 128);
         let context = RasterCtx {
             mesh: &mesh,
@@ -1167,13 +1288,13 @@ mod tests {
         let indices: Vec<u32> = part.indices.iter().copied().chain(part.indices.iter().map(|i| i + vertex_count)).collect();
         let mesh = Mesh::from_parts(positions, None, uvs, indices, "two parts").unwrap();
         let bvh = Bvh::new(&mesh);
-        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128);
+        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128).unwrap();
         assert!(gbuf.overlaps > 0, "both parts cover the same texels");
 
         // The lone quad supplies the reference footprint
         let lone = primitives::plane(2.0, 2);
         let lone_bvh = Bvh::new(&lone);
-        let lone_gbuf = UvGBuffer::new(&lone, 0, 128, 128);
+        let lone_gbuf = UvGBuffer::new(&lone, 0, 128, 128).unwrap();
 
         let stamp = |z: f32| Stamp {
             center: Vec3::new(0.0, 0.0, z),
@@ -1268,7 +1389,7 @@ mod tests {
     fn a_mesh_without_shared_uvs_never_takes_the_shared_path() {
         let mesh = primitives::plane(2.0, 8);
         let bvh = Bvh::new(&mesh);
-        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128);
+        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128).unwrap();
         assert_eq!(gbuf.overlaps, 0, "a plain subdivided plane has no overlapping UVs");
         assert!(scan_all_triangles(&mesh, &bvh, &gbuf, 0.6) > 500, "the stamp covers a good part of the plane");
     }
@@ -1287,7 +1408,7 @@ mod tests {
         let indices: Vec<u32> = plane.indices.iter().copied().chain([vertex_count, vertex_count + 1, vertex_count + 2]).collect();
         let mesh = Mesh::from_parts(positions, None, uvs, indices, "plane plus a shared-UV triangle").unwrap();
         let bvh = Bvh::new(&mesh);
-        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128);
+        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128).unwrap();
         assert!(gbuf.overlaps > 0, "the far-away triangle shares the first triangle's UVs");
         assert!(scan_all_triangles(&mesh, &bvh, &gbuf, 0.6) > 500, "the stamp covers a good part of the plane");
     }
@@ -1314,7 +1435,7 @@ mod tests {
             let indices: Vec<u32> = first.into_iter().chain(second).collect();
             let mesh = Mesh::from_parts(positions, Some(normals), uvs, indices, "double-sided card").unwrap();
             let bvh = Bvh::new(&mesh);
-            let gbuf = UvGBuffer::new(&mesh, 0, 128, 128);
+            let gbuf = UvGBuffer::new(&mesh, 0, 128, 128).unwrap();
             assert!(gbuf.overlaps > 0, "both sides cover the same texels");
 
             let stamp = Stamp {
@@ -1366,7 +1487,7 @@ mod tests {
             let indices: Vec<u32> = shell.indices.iter().copied().chain(shell.indices.iter().map(|i| i + vertex_count)).collect();
             let mesh = Mesh::from_parts(positions, None, uvs, indices, "close shells").unwrap();
             let bvh = Bvh::new(&mesh);
-            let gbuf = UvGBuffer::new(&mesh, 0, 256, 256);
+            let gbuf = UvGBuffer::new(&mesh, 0, 256, 256).unwrap();
             assert!(gbuf.overlaps > 0, "both shells cover the same texels");
 
             let stamp = Stamp {
@@ -1410,7 +1531,7 @@ mod tests {
         let (first, second) = mesh.positions.split_at_mut(vertices_per_part);
         let shift = Vec3::X * 0.0006;
         second.iter_mut().zip(first).for_each(|(destination, source)| *destination = *source + shift);
-        let gbuf = UvGBuffer::new(&mesh, 0, SIZE, SIZE);
+        let gbuf = UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap();
         let bvh = Bvh::new(&mesh);
         let texel = (TEXEL_ROW * SIZE + TEXEL_COLUMN) as usize;
         let owner = gbuf.surface(&mesh, texel).unwrap();
@@ -1463,7 +1584,7 @@ mod tests {
 
         let mesh = two_parts_sharing_uvs();
         let bvh = Bvh::new(&mesh);
-        let gbuf = UvGBuffer::new(&mesh, 0, 64, 64);
+        let gbuf = UvGBuffer::new(&mesh, 0, 64, 64).unwrap();
         let context = RasterCtx {
             mesh: &mesh,
             bvh: &bvh,
@@ -1527,7 +1648,7 @@ mod tests {
     #[test]
     fn a_fill_reaches_parts_sharing_uvs_that_do_not_own_the_texels() {
         let mesh = two_parts_sharing_uvs();
-        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128);
+        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128).unwrap();
         assert!(gbuf.overlaps > 0, "both parts cover the same texels");
 
         let half = mesh.triangle_count() / 2;
@@ -1569,7 +1690,7 @@ mod tests {
         let uvs: Vec<Vec2> = part.uvs.iter().chain(part.uvs.iter()).copied().collect();
         let indices: Vec<u32> = part.indices.iter().copied().chain(part.indices.iter().map(|i| i + vertex_count)).collect();
         let mesh = Mesh::from_parts(positions, None, uvs, indices, "coincident parts").unwrap();
-        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128);
+        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128).unwrap();
         assert!(gbuf.overlaps > 0, "both parts cover the same texels");
 
         let half = mesh.triangle_count() as u32 / 2;
@@ -1588,7 +1709,7 @@ mod tests {
         let first_part_vertices = mesh.positions.len() / 2;
         let (first, second) = mesh.positions.split_at_mut(first_part_vertices);
         second.copy_from_slice(first);
-        let gbuf = UvGBuffer::new(&mesh, 0, 129, 101);
+        let gbuf = UvGBuffer::new(&mesh, 0, 129, 101).unwrap();
         assert!(gbuf.overlaps > 0);
         let mut canvas = StrokeCanvas::new(gbuf.width, gbuf.height);
         let owner_alpha = 0.25;
@@ -1604,7 +1725,7 @@ mod tests {
     #[test]
     fn a_fill_without_overlapping_uvs_keeps_the_single_owner_path() {
         let mesh = primitives::plane(2.0, 8);
-        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128);
+        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128).unwrap();
         assert_eq!(gbuf.overlaps, 0, "a plain subdivided plane has no overlapping UVs");
         assert!(non_owner_covers(&mesh, 0, &gbuf, 0).unwrap().is_empty(), "no texel has a non-owner cover, so fills scan owners only");
 
@@ -1635,7 +1756,7 @@ mod tests {
         let uvs: Vec<Vec2> = plane.uvs.iter().copied().chain([a, b, c].iter().map(|&i| plane.uvs[i])).collect();
         let indices: Vec<u32> = plane.indices.iter().copied().chain([vertex_count, vertex_count + 1, vertex_count + 2]).collect();
         let mesh = Mesh::from_parts(positions, None, uvs, indices, "plane plus a shared-UV triangle").unwrap();
-        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128);
+        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128).unwrap();
         assert!(gbuf.overlaps > 0, "the far-away triangle shares the first triangle's UVs");
 
         let plane_triangles = plane.triangle_count() as u32;
@@ -1643,14 +1764,15 @@ mod tests {
         assert!(!covers.is_empty(), "the UV-sharing triangles cover texels the other part owns");
 
         // The distant copy adds covers only in the UV footprint of triangle zero
-        let size = Vec2::new(gbuf.width as f32, gbuf.height as f32);
-        let shared_uv = [plane.uvs[a] * size, plane.uvs[b] * size, plane.uvs[c] * size];
+        let size = DVec2::new(f64::from(gbuf.width), f64::from(gbuf.height));
+        let shared_uv = [plane.uvs[a], plane.uvs[b], plane.uvs[c]].map(|uv| uv.as_dvec2() * size);
+        let edge_slack = uv_edge_slack(gbuf.width.max(gbuf.height));
         let outside: Vec<usize> = covers
             .iter()
             .filter(|&&(texel, _, _)| {
                 let x = (texel as u32) % gbuf.width;
                 let y = (texel as u32) / gbuf.width;
-                uv_bary(shared_uv, [x as f32 + 0.5, y as f32 + 0.5]).is_none()
+                uv_bary(shared_uv, (x, y), edge_slack).is_none()
             })
             .map(|&(texel, _, _)| texel)
             .collect();
@@ -1658,9 +1780,40 @@ mod tests {
     }
 
     #[test]
+    fn non_owner_coverage_keeps_centers_on_edges_and_rejects_nearby_outside_centers() {
+        let (width, height) = (256, 32);
+        let y = height / 4;
+        let x = y;
+        let texel = (y * width + x) as usize;
+        let positions = vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z, Vec3::X + Vec3::Z, Vec3::Y + Vec3::Z];
+        for (offset, covered) in [(0.0, true), (1.4e-5, false)] {
+            // The diagonal crosses the center at zero offset
+            let uvs = vec![
+                Vec2::new(offset / width as f32, 0.0),
+                Vec2::X,
+                Vec2::new((height as f32 + offset) / width as f32, 1.0),
+                Vec2::splat(-1.0),
+                Vec2::new(2.0, -1.0),
+                Vec2::new(-1.0, 2.0),
+            ];
+            let mesh = Mesh::from_parts(positions.clone(), None, uvs, vec![0, 1, 2, 3, 4, 5], "shared UV triangles").unwrap();
+            let gbuf = UvGBuffer::new(&mesh, 0, width, height).unwrap();
+            assert!(gbuf.shared_surfaces);
+            assert_eq!(gbuf.tri[texel], 1);
+
+            let mut canvas = StrokeCanvas::new(width, height);
+            fill_triangle_surfaces(&mut canvas, &mesh, 0, &gbuf, &BTreeSet::from([0]));
+            assert_eq!(filled_texels(&canvas).contains(&(x, y)), covered);
+
+            let covers = non_owner_covers(&mesh, 0, &gbuf, usize::MAX).unwrap();
+            assert_eq!(covers.iter().any(|&(index, triangle, _)| index == texel && triangle == 0), covered);
+        }
+    }
+
+    #[test]
     fn shared_uv_covers_respect_the_entry_limit() {
         let mesh = two_parts_sharing_uvs();
-        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128);
+        let gbuf = UvGBuffer::new(&mesh, 0, 128, 128).unwrap();
         let full = non_owner_covers(&mesh, 0, &gbuf, usize::MAX).unwrap();
         assert!(full.len() > 1, "both surfaces share many texels");
 
@@ -1669,54 +1822,5 @@ mod tests {
 
         assert_eq!(fitting, Some(full));
         assert!(too_many.is_none());
-    }
-}
-
-/// A dab in texture space (2D view painting): center and radius in UV units.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct UvStamp {
-    pub center: texturecraft_geom::glam::Vec2,
-    pub radius: f32,
-    pub angle: f32,
-    pub flow: f32,
-    pub hardness: f32,
-    pub seed: u32,
-    /// The symmetry copy this dab belongs to (None: the stroke itself), so a smudge's copies each
-    /// drag their own trail as in the 3D view
-    pub source: Option<StampSource>,
-}
-
-/// Accumulate UV-space stamps into `canvas` (only texels covered by the texture set).
-pub fn rasterize_uv(canvas: &mut StrokeCanvas, gbuf: &UvGBuffer, shape: Shape, stamps: &[UvStamp]) {
-    let (w, h) = (gbuf.width, gbuf.height);
-    canvas.fit(gbuf);
-    for s in stamps {
-        if s.radius.is_nan() || s.radius <= 0.0 || !s.center.is_finite() {
-            continue;
-        }
-
-        let (cx, cy, r) = (s.center.x * w as f32, s.center.y * h as f32, s.radius * w as f32);
-        let x0 = (cx - r * Stamp::PLANAR_RADIUS_SCALE).floor().max(0.0) as u32;
-        let x1 = ((cx + r * Stamp::PLANAR_RADIUS_SCALE).ceil().max(0.0) as u32).min(w);
-        let y0 = (cy - r * Stamp::PLANAR_RADIUS_SCALE).floor().max(0.0) as u32;
-        let y1 = ((cy + r * Stamp::PLANAR_RADIUS_SCALE).ceil().max(0.0) as u32).min(h);
-        let (sn, cs) = s.angle.to_radians().sin_cos();
-        let shape = shape.at_radius(r);
-        for y in y0..y1 {
-            for x in x0..x1 {
-                if gbuf.tri.get((y * w + x) as usize).copied().unwrap_or(NO_TRI) == NO_TRI {
-                    continue;
-                }
-
-                // Local frame with y up on screen (texel rows grow downward), as in the 3D view
-                let (dx, dy) = ((x as f32 + 0.5 - cx) / r, (cy - y as f32 - 0.5) / r);
-                let (lx, ly) = (dx * cs + dy * sn, -dx * sn + dy * cs);
-                let a = shape.sample(lx, ly, s.hardness, s.seed) * s.flow;
-                if a > 0.0 {
-                    canvas.texels.push((x, y, a));
-                }
-            }
-        }
-        canvas.add_stamp([cx, cy], s.source);
     }
 }

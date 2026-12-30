@@ -327,13 +327,25 @@ impl TextureSet {
         (self.tile_resolution(udim) as f32 / self.block_resolution().max(1) as f32).clamp(1e-3, 1.0)
     }
 
+    /// Equal overrides still fill every block, so the atlas needs no coordinate conversion.
+    pub fn has_mixed_tile_sizes(&self) -> bool {
+        if self.tile_resolutions.is_empty() {
+            return false;
+        }
+
+        let mut sizes = self.uv_tiles.iter().map(|&tile| self.tile_resolution(tile));
+        let Some(first) = sizes.next() else { return false };
+        sizes.any(|size| size != first)
+    }
+
     /// [`TextureSet::tile_scale`] of every atlas block, to look up by atlas texel.
     pub fn block_scales(&self) -> BlockScales {
-        if self.tile_resolutions.is_empty() {
+        if !self.has_mixed_tile_sizes() {
             return BlockScales::default();
         }
 
         let Some(grid) = self.tile_grid() else { return BlockScales::default() };
+
         let block = self.block_resolution();
         let mut scales = vec![1.0; (grid.rows * grid.cols) as usize];
         for &tile in &self.uv_tiles {

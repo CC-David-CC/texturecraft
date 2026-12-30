@@ -26,10 +26,10 @@ cp -R "$bin" "$work/installed/bin"
 bin="$work/installed/bin"
 mv "$bin/texturecraft" "$bin/texturecraft-nightly"
 
-test ! -e "$stage/bin/.texturecraft-nightly"
+[[ ! -e "$stage/bin/.texturecraft-nightly" ]]
 cmp "$stage/bin/texturecraft" "$bin/.texturecraft-nightly/texturecraft"
 # A Nightly package is GUI-only: the handoff must not carry a CLI that would use Stable's brushes.
-test ! -e "$bin/texturecraft-nightly-cli" || { echo "FAIL: the Arch handoff still ships a Nightly CLI" >&2; exit 1; }
+[[ ! -e "$bin/texturecraft-nightly-cli" ]] || { echo "FAIL: the Arch handoff still ships a Nightly CLI" >&2; exit 1; }
 profile="${XDG_DATA_HOME:-${HOME:-}/.local/share}/TextureCraft-Nightly"
 # A launch adds the Launcher's literal selector/root pair and the file delimiter; a version query or
 # an already-formed protocol passes through untouched.

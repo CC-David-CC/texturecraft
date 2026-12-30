@@ -244,6 +244,11 @@ pub fn authorize_command(id: &str, params: &Value) -> Result<(), AutomationError
         )));
     }
 
+    // Without `dir` they use the window's own autosave folder, whose paths and saved projects lie outside the roots
+    if matches!(id, "project.autosaves" | "project.autosave.discard") {
+        return Err(bad(format!("`{id}` reads the autosave folder of this machine, so it is disabled for automation")));
+    }
+
     let has_path = names_host_path(params) || params.get("files").and_then(Value::as_array).is_some_and(|files| files.iter().any(names_host_path));
 
     // `file.save` is refused even without a path: a headless session's path is workspace-relative, not a host path
@@ -414,6 +419,12 @@ mod tests {
             assert!(error.contains("reads the image files"), "{id}: {error}");
         }
         assert!(authorize_command("layer.add.fill", &json!({"color": "#ff0000", "path": null})).is_ok());
+    }
+
+    #[test]
+    fn the_autosave_folder_is_denied_even_without_a_dir() {
+        assert!(authorize_command("project.autosaves", &json!({})).is_err());
+        assert!(authorize_command("project.autosave.discard", &json!({"path": "copy.tcraft"})).is_err());
     }
 
     #[test]

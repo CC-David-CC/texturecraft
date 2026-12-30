@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use texturecraft_bake::NamePair;
 use texturecraft_core::MeshMatchMode;
-use texturecraft_geom::{Mesh, SubMesh, UvGBuffer, glam::Vec2};
+use texturecraft_geom::{GBufferLimits, Mesh, SubMesh, UvGBuffer, glam::Vec2};
 
 use crate::{Result, Session};
 
@@ -15,7 +15,7 @@ const OVERLAP_CHECK_RESOLUTION: u32 = 512;
 const BLOCK_MATERIAL: usize = 0;
 
 impl Session {
-    /// About the share (0..1) of texture set `texture_set`'s UV layout the bake sees covered more than once, over the UV tiles it bakes: a texel under three triangles counts twice
+    /// The share (0..1) of texture set `texture_set`'s UV layout the bake sees covered more than once, over the UV tiles it bakes: each texel counts once, however many triangles cover it
     pub fn bake_uv_overlap(&self, texture_set: usize) -> Result<f32> {
         let set = self.doc.project.texture_set(texture_set)?;
         let mesh = self.bake_mesh(texture_set)?;
@@ -24,12 +24,12 @@ impl Session {
                 let baked_blocks: BTreeSet<(u32, u32)> =
                     set.uv_tiles.iter().filter(|tile| !set.bake_excluded_tiles.contains(tile)).filter_map(|tile| grid.block(*tile)).collect();
                 let blocks = triangles_by_block(&mesh, set.material, (grid.cols, grid.rows), &baked_blocks);
-                blocks
-                    .values()
-                    .map(|block| overlap_counts(block, BLOCK_MATERIAL))
-                    .fold((0, 0), |(overlaps, covered), (block_overlaps, block_covered)| (overlaps + block_overlaps, covered + block_covered))
+                blocks.values().try_fold((0, 0), |(overlaps, covered), block| -> Result<(usize, usize)> {
+                    let (block_overlaps, block_covered) = overlap_counts(block, BLOCK_MATERIAL)?;
+                    Ok((overlaps + block_overlaps, covered + block_covered))
+                })?
             }
-            None => overlap_counts(&mesh, set.material),
+            None => overlap_counts(&mesh, set.material)?,
         };
 
         Ok(if covered == 0 { 0.0 } else { (overlaps as f32 / covered as f32).min(1.0) })
@@ -67,16 +67,16 @@ impl Session {
 }
 
 /// Texels covered more than once and texels covered, rasterizing material `material`'s UVs over 0..1
-fn overlap_counts(mesh: &Mesh, material: usize) -> (usize, usize) {
-    let gbuffer = UvGBuffer::new(mesh, material, OVERLAP_CHECK_RESOLUTION, OVERLAP_CHECK_RESOLUTION);
-    (gbuffer.overlaps as usize, gbuffer.covered_count())
+fn overlap_counts(mesh: &Mesh, material: usize) -> Result<(usize, usize)> {
+    let gbuffer = UvGBuffer::with_limits(mesh, material, OVERLAP_CHECK_RESOLUTION, OVERLAP_CHECK_RESOLUTION, GBufferLimits::UNLIMITED)?;
+    Ok((gbuffer.overlaps as usize, gbuffer.covered_count()))
 }
 
 /// Material `material`'s triangles sorted into the `baked_blocks` of a `grid` (columns, rows) atlas their UVs reach, one UV-only mesh per block with the block's UVs over 0..1: a single pass, however many blocks
 fn triangles_by_block(mesh: &Mesh, material: usize, grid: (u32, u32), baked_blocks: &BTreeSet<(u32, u32)>) -> BTreeMap<(u32, u32), Mesh> {
     let scale = Vec2::new(grid.0 as f32, grid.1 as f32);
     let mut blocks: BTreeMap<(u32, u32), Mesh> = BTreeMap::new();
-    for triangle in mesh.triangles_of(material) {
+    for triangle in mesh.listed_triangles(material) {
         let Some([first, second, third]) = mesh.tri(triangle) else { continue };
         let (Some(first_uv), Some(second_uv), Some(third_uv)) = (mesh.uvs.get(first), mesh.uvs.get(second), mesh.uvs.get(third)) else { continue };
         let uvs = [*first_uv * scale, *second_uv * scale, *third_uv * scale];

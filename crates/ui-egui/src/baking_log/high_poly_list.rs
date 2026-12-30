@@ -1,108 +1,112 @@
 //! The Baking Log's High Poly Parameters tab: each texture set of the latest bake and the high poly files it loads
 
-use egui::{Align2, CornerRadius, FontId, Id, Role, Sense, Ui, WidgetInfo, pos2, vec2};
-use egui_phosphor::regular as ic;
+use std::collections::BTreeSet;
+
+use craft::behavior::{DisplayOrder, ItemSource};
+use craft::theme::variant::Tone;
+use craft::ui::contract::{CollectionEvent, SelectMode, ShowCollection as _};
+use craft::ui::list::{List, ListRow, RowInk};
+use egui::Ui;
 use texturecraft_engine::bake::{BakeHighState, BakeLogHigh};
 
-use super::{GLYPH_CENTER, GLYPH_SIZE, HOVER_INSET, NAME_LEFT, NAME_SIZE, ROW_HEIGHT};
-use crate::i18n::{tr, trf};
-use crate::theme::{Tokens, semibold};
+use super::{BakingLogTab, StateLook, list_name};
+use crate::i18n::tr;
 
-/// How far a file's row sits right of its texture set's row
-const FILE_INDENT: f32 = 22.0;
+/// A row of the tree: a texture set, or one of its files by the set and its name
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum HighKey {
+    Set(usize),
+    File(usize, String),
+}
 
-/// A row per texture set that loads high polys, folding open onto a row per file (with an issue, if `issues_only`)
-pub(super) fn high_poly_list(ui: &mut Ui, highs: &[BakeLogHigh], issues_only: bool) {
+/// One shown row: a set with whether it is open and its name, or a file
+enum HighRow<'a> {
+    Set { texture_set: usize, name: &'a str, open: bool },
+    File(&'a BakeLogHigh),
+}
+
+/// The tree's rows in display order: each set, and under an open one its files
+struct HighRows<'a>(Vec<HighRow<'a>>);
+
+impl DisplayOrder<HighKey> for HighRows<'_> {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn key(&self, at: usize) -> HighKey {
+        match &self.0[at] {
+            HighRow::Set { texture_set, .. } => HighKey::Set(*texture_set),
+            HighRow::File(file) => HighKey::File(file.texture_set, file.file.clone()),
+        }
+    }
+
+    fn depth(&self, at: usize) -> usize {
+        usize::from(matches!(self.0[at], HighRow::File(_)))
+    }
+
+    fn has_children(&self, at: usize) -> bool {
+        matches!(self.0[at], HighRow::Set { .. })
+    }
+
+    fn open(&self, at: usize) -> bool {
+        matches!(self.0[at], HighRow::Set { open: true, .. })
+    }
+}
+
+impl ItemSource<HighKey> for HighRows<'_> {}
+
+/// A row per texture set that loads high polys, folding open onto a row per file (with an issue, if `issues_only`).
+/// Sets in `folded` start closed; returns each set the user opened or closed this pass, with its new state.
+pub(super) fn high_poly_list(ui: &mut Ui, highs: &[BakeLogHigh], issues_only: bool, folded: &BTreeSet<usize>) -> Vec<(usize, bool)> {
+    let mut rows = Vec::new();
     let mut start = 0;
-
     while start < highs.len() {
         let set = highs[start].texture_set;
         let end = highs[start..].iter().position(|row| row.texture_set != set).map_or(highs.len(), |length| start + length);
         let files: Vec<&BakeLogHigh> = highs[start..end].iter().filter(|row| !issues_only || row.state.is_issue()).collect();
         start = end;
 
-        if files.is_empty() {
-            continue;
-        }
-
-        if set_row(ui, set, &files[0].set_name) {
-            for row in files {
-                file_row(ui, row);
-            }
+        let Some(first) = files.first() else { continue };
+        let open = !folded.contains(&set);
+        rows.push(HighRow::Set { texture_set: set, name: &first.set_name, open });
+        if open {
+            rows.extend(files.into_iter().map(HighRow::File));
         }
     }
+    let rows = HighRows(rows);
+
+    let out =
+        List::new(list_name(BakingLogTab::HighPolyParameters).to_owned()).tree(true).select(SelectMode::None).show_items(
+            ui,
+            &rows,
+            &mut |_, item| match &rows.0[item.at] {
+                HighRow::Set { name, open, .. } => ListRow::new(name.to_string()).depth(0).group(*open),
+                HighRow::File(file) => file_row(file).depth(1),
+            },
+        );
+    out.events
+        .into_iter()
+        .filter_map(|event| match event {
+            CollectionEvent::Open(change) => match change.key {
+                HighKey::Set(set) => Some((set, change.open)),
+                HighKey::File(..) => None,
+            },
+            _ => None,
+        })
+        .collect()
 }
 
-/// A texture set's row: a caret and its name in SemiBold, named for what it holds; a click folds it. Returns whether it is open
-fn set_row(ui: &mut Ui, set: usize, name: &str) -> bool {
-    let tokens = Tokens::get(ui.ctx());
-    let id = Id::unique(("baking_log_high_poly_set", set));
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::hover());
-    let response = ui.interact(rect, id, Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, trf("{set}, High poly files", &[("set", &name)])));
-
-    let mut open = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(true);
-    if response.clicked() {
-        open = !open;
-        ui.data_mut(|data| data.insert_temp(id, open));
-    }
-
-    ui.ctx().accesskit_node_builder(response.id, |node| node.set_expanded(open));
-
-    let painter = ui.painter();
-    if response.hovered() {
-        painter.rect_filled(rect.shrink2(vec2(HOVER_INSET, 0.0)), CornerRadius::ZERO, tokens.row_hover);
-    }
-
-    let center_y = rect.center().y;
-    let caret = if open { ic::CARET_DOWN } else { ic::CARET_RIGHT };
-    painter.text(pos2(rect.left() + GLYPH_CENTER, center_y), Align2::CENTER_CENTER, caret, FontId::proportional(GLYPH_SIZE), tokens.text_dim);
-    painter.text(pos2(rect.left() + NAME_LEFT, center_y), Align2::LEFT_CENTER, name, semibold(NAME_SIZE), tokens.text);
-    if response.has_focus() {
-        crate::property_sheet::paint_focus_outline(painter, rect, tokens.text_strong);
-    }
-
-    open
-}
-
-/// A high poly file's row under its texture set: glyph and file name; a file not loaded tells why on hover
-fn file_row(ui: &mut Ui, row: &BakeLogHigh) {
-    let tokens = Tokens::get(ui.ctx());
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::hover());
-    let (glyph, glyph_color, state) = match &row.state {
-        BakeHighState::Waiting => (ic::CIRCLE_DASHED, tokens.text_dim, tr("Waiting")),
-        BakeHighState::Loading => (ic::DOTS_THREE, tokens.accent, tr("Loading")),
-        BakeHighState::Loaded => (ic::CHECK, tokens.text, tr("Loaded")),
-        BakeHighState::Failed(_) => (ic::X_CIRCLE, tokens.danger, tr("Not loaded")),
-        BakeHighState::Canceled => (ic::WARNING, tokens.warning, tr("Canceled")),
+/// A high poly file's row under its texture set: its name and how loading it went; a file not loaded tells why in its description
+fn file_row(row: &BakeLogHigh) -> ListRow<'static> {
+    let look = |icon, tone, word, reason: Option<String>, ink| StateLook { icon, tone, word, reason, ink, strong: false };
+    let state = match &row.state {
+        BakeHighState::Waiting => look("circle_dashed", Tone::Neutral, tr("Waiting"), None, RowInk::Dimmed),
+        BakeHighState::Loading => look("dots_three", Tone::Accent, tr("Loading"), None, RowInk::Normal),
+        BakeHighState::Loaded => look("check", Tone::Neutral, tr("Loaded"), None, RowInk::Normal),
+        BakeHighState::Failed(reason) => look("x_circle", Tone::Bad, tr("Not loaded"), Some(reason.clone()), RowInk::Normal),
+        BakeHighState::Canceled => {
+            look("warning", Tone::Warn, tr("Canceled"), Some(tr("The bake was canceled before this file was loaded.").to_owned()), RowInk::Normal)
+        }
     };
-    let reason = match &row.state {
-        BakeHighState::Failed(reason) => Some(reason.as_str()),
-        BakeHighState::Canceled => Some(tr("The bake was canceled before this file was loaded.")),
-        _ => None,
-    };
-
-    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{}, {state}", row.file)));
-    super::describe(ui, &response, reason);
-
-    let painter = ui.painter();
-    if response.hovered() {
-        painter.rect_filled(rect.shrink2(vec2(HOVER_INSET, 0.0)), CornerRadius::ZERO, tokens.row_hover);
-    }
-
-    let center_y = rect.center().y;
-    painter.text(pos2(rect.left() + GLYPH_CENTER + FILE_INDENT, center_y), Align2::CENTER_CENTER, glyph, FontId::proportional(GLYPH_SIZE), glyph_color);
-    let (font, color) = match row.state {
-        BakeHighState::Loading => (semibold(NAME_SIZE), tokens.text),
-        BakeHighState::Waiting => (FontId::proportional(NAME_SIZE), tokens.text_dim),
-        _ => (FontId::proportional(NAME_SIZE), tokens.text),
-    };
-    painter.text(pos2(rect.left() + NAME_LEFT + FILE_INDENT, center_y), Align2::LEFT_CENTER, &row.file, font, color);
-
-    if let Some(reason) = reason {
-        response.on_hover_ui(|ui| {
-            ui.label(egui::RichText::new(state).font(semibold(NAME_SIZE)).color(tokens.text));
-            ui.label(egui::RichText::new(reason).size(NAME_SIZE).color(tokens.text_dim));
-        });
-    }
+    state.apply(ListRow::new(row.file.clone()))
 }

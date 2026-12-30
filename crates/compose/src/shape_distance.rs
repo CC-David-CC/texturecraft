@@ -369,7 +369,7 @@ mod tests {
                         (back, (x - direction[0] * back + 0.5).floor(), (y - direction[1] * back + 0.5).floor())
                     })
                     .take_while(|(_, sample_x, sample_y)| *sample_x >= 0.0 && *sample_y >= 0.0 && (*sample_x as usize) < width && (*sample_y as usize) < height)
-                    .find_map(|(back, sample_x, sample_y)| inside[sample_y as usize * width + sample_x as usize].then(|| back / reach))
+                    .find_map(|(back, sample_x, sample_y)| inside[sample_y as usize * width + sample_x as usize].then_some(back / reach))
             })
             .collect()
     }

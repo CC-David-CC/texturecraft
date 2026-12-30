@@ -1,7 +1,7 @@
 //! Menu parity with the target menu tree: which catalog items are live. `cargo test -p texturecraft-ui-egui
 //! parity` checks the floor; with `TC_UPDATE_PARITY=1` it rewrites `docs/parity.md`.
 
-use crate::menus::{CATALOG, implemented};
+use crate::menus::{CATALOG, Item, implemented};
 
 /// Live menu items must never drop below this (raise it when parity rises).
 pub const FLOOR: usize = 51;
@@ -29,7 +29,7 @@ pub const HEADLESS: &[(&str, &str, &str, &str)] = &[
     ("ui.layout.save.rendering", "no", "window", "desktop window layout"),
     ("ui.layout.save.baking", "no", "window", "desktop window layout"),
     ("ui.layout.load", "no", "window", "desktop window layout"),
-    ("ui.hideUi", "no", "window", "desktop window layout"),
+    ("window.toggle_panels", "no", "window", "desktop window layout"),
     ("ui.resetUi", "no", "window", "desktop window layout"),
     ("ui.help.releaseNotes", "no", "os", "opens a web page in the browser"),
     ("ui.help.docs", "no", "os", "opens a web page in the browser"),
@@ -40,6 +40,10 @@ pub const HEADLESS: &[(&str, &str, &str, &str)] = &[
     ("ui.help.showLog", "no", "window", "a desktop window"),
     ("ui.help.exportLog", "no", "window", "saves the desktop app's log"),
     ("ui.about", "no", "window", "a desktop window"),
+    ("ui.export.includeAll", "no", "window", "a button of the desktop Export window"),
+    ("ui.export.openOutputDirectory", "no", "window", "a button of the desktop Export window"),
+    ("ui.export.resetParameters", "no", "window", "a button of the desktop Export window"),
+    ("ui.export.renameTemplate", "no", "window", "renames a template in the desktop Export window"),
 ];
 
 /// Prefixes whose every id opens or arranges a desktop panel (`no`, `window`).
@@ -118,18 +122,33 @@ pub fn report() -> String {
     for top in crate::menus::TOP {
         out.push_str(&format!("## {top}\n\n| Item | Id | Shortcut | Status | Headless |\n|---|---|---|---|---|\n"));
         for i in CATALOG.iter().filter(|i| i.menu == top && i.label != "-") {
-            let label = match i.sub {
-                Some(s) => format!("{s} ▸ {}", i.label),
-                None => i.label.to_string(),
-            };
-            let status = if implemented(i.id) { "live" } else { "missing" };
-            let (value, reach, why) = headless_of(i.id, texturecraft_engine::find(i.id).is_some());
-            let headless = reach.map_or_else(|| value.to_string(), |r| format!("{value}, reach: {r} ({why})"));
-            out.push_str(&format!("| {label} | `{}` | {} | {status} | {headless} |\n", i.id, i.shortcut.unwrap_or("")));
+            out.push_str(&report_row(i));
+        }
+        out.push('\n');
+    }
+
+    // Every counted id has a row, so the commands that buttons and panel scopes run are listed too
+    let commands: Vec<_> = CATALOG.iter().filter(|i| i.menu.is_empty()).collect();
+    if !commands.is_empty() {
+        out.push_str("## Commands without a menu item\n\n| Item | Id | Shortcut | Status | Headless |\n|---|---|---|---|---|\n");
+        for i in commands {
+            out.push_str(&report_row(i));
         }
         out.push('\n');
     }
     out
+}
+
+/// One item's row of the report.
+fn report_row(i: &Item) -> String {
+    let label = match i.sub {
+        Some(s) => format!("{s} ▸ {}", i.label),
+        None => i.label.to_string(),
+    };
+    let status = if implemented(i.id) { "live" } else { "missing" };
+    let (value, reach, why) = headless_of(i.id, texturecraft_engine::find(i.id).is_some());
+    let headless = reach.map_or_else(|| value.to_string(), |r| format!("{value}, reach: {r} ({why})"));
+    format!("| {label} | `{}` | {} | {status} | {headless} |\n", i.id, i.shortcut.unwrap_or(""))
 }
 
 #[cfg(test)]

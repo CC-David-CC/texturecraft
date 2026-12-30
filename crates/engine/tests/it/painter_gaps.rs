@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use texturecraft_engine::core::{Channel, Decal, EffectKind, Filter, LayerId, LayerKind, Projection, Projector, Source};
 use texturecraft_engine::geom::NO_TRI;
 use texturecraft_engine::geom::glam::Vec2;
-use texturecraft_engine::geom::primitives;
+use texturecraft_engine::geom::{primitives, texel_at};
 use texturecraft_engine::{Session, execute};
 
 fn session() -> Session {
@@ -26,8 +26,8 @@ fn id(v: Value, key: &str) -> LayerId {
 fn at(s: &mut Session, c: Channel, x: f32, y: f32) -> [f32; 3] {
     s.update();
     let hit = s.pick(Vec2::new(x, y), s.viewport).unwrap();
-    let (w, h) = s.caches[0].size;
-    s.caches[0].composite.value(c, (hit.uv.x * w as f32) as u32, (hit.uv.y * h as f32) as u32)
+    let (x, y) = texel_at(hit.uv, s.caches[0].size);
+    s.caches[0].composite.value(c, x, y)
 }
 
 fn red(v: [f32; 3]) -> bool {
@@ -459,7 +459,7 @@ fn anchors_inside_a_content_stack_read_the_content_there() {
 
 #[test]
 fn instances_show_their_source_in_sets_of_another_resolution() {
-    let mut s = Session::new_project("t", primitives::material_ball(), "builtin:material_ball", None, 256).unwrap();
+    let mut s = Session::new_project("t", primitives::material_ball().unwrap(), "builtin:material_ball", None, 256).unwrap();
     s.update();
     let src = id(execute(&mut s, "layer.add.paint", &Value::Null).unwrap(), "layer");
     execute(&mut s, "tool.material", &json!({"channel": "baseColor", "color": [1.0, 0.0, 0.0]})).unwrap();
@@ -514,7 +514,7 @@ fn decal_drags_merge_into_one_undo_step() {
 /// A decal dropped on another texture set lands there and selects it, in one undo step
 #[test]
 fn a_decal_on_another_texture_set_selects_that_set() {
-    let mut s = Session::new_project("t", primitives::material_ball(), "builtin:material_ball", None, 256).unwrap();
+    let mut s = Session::new_project("t", primitives::material_ball().unwrap(), "builtin:material_ball", None, 256).unwrap();
     s.viewport = Vec2::new(400.0, 400.0);
     s.update();
     let name = s.import_resource_bytes("logo.png", png(8, 8, |_, _| [255, 0, 0, 255])).unwrap();
@@ -589,7 +589,7 @@ fn a_decal_image_fills_a_chosen_channel_or_a_mask() {
 #[test]
 fn editing_a_decal_checks_its_own_texture_set_after_selection_changes() {
     for channel in ["baseColor", "mask"] {
-        let mut session = Session::new_project("t", primitives::material_ball(), "builtin:material_ball", None, 256).unwrap();
+        let mut session = Session::new_project("t", primitives::material_ball().unwrap(), "builtin:material_ball", None, 256).unwrap();
         session.viewport = Vec2::new(400.0, 400.0);
         session.update();
         let image = session.import_resource_bytes("logo.png", png(8, 8, |_, _| [255; 4])).unwrap();
@@ -1053,7 +1053,7 @@ fn decal_of(s: &Session, layer: LayerId) -> texturecraft_engine::core::Decal {
 #[test]
 fn a_decal_with_symmetry_also_covers_the_mirrored_side_and_follows_its_edits() {
     use texturecraft_engine::core::{DecalFlip, DecalSymmetry};
-    let mut s = Session::new_project("t", primitives::cube(2.0), "builtin:cube", None, 256).unwrap();
+    let mut s = Session::new_project("t", primitives::cube(2.0).unwrap(), "builtin:cube", None, 256).unwrap();
     let name = s.import_resource_bytes("logo.png", png(8, 8, |_, _| [255, 0, 0, 255])).unwrap();
     let place = json!({"image": name, "position": [1.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "up": [0.0, 1.0, 0.0], "size": 0.6});
     let layer = id(execute(&mut s, "layer.add.decal", &place).unwrap(), "layer");
@@ -1133,7 +1133,7 @@ fn plane_up(decal: &Value) -> texturecraft_engine::geom::glam::Vec3 {
 #[test]
 fn a_decal_moved_onto_another_facing_surface_keeps_a_valid_frame_with_the_carried_up() {
     use texturecraft_engine::geom::glam::Vec3;
-    let mut s = Session::new_project("t", primitives::cube(2.0), "builtin:cube", None, 256).unwrap();
+    let mut s = Session::new_project("t", primitives::cube(2.0).unwrap(), "builtin:cube", None, 256).unwrap();
     s.viewport = Vec2::new(400.0, 400.0);
     let name = s.import_resource_bytes("logo.png", png(8, 4, |_, _| [255, 0, 0, 255])).unwrap();
 

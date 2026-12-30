@@ -86,7 +86,7 @@ mod tests {
         let channel = Channel::BaseColor;
         project.insert_layer(0, Layer::new(owner, "Paint", LayerKind::Paint, &[channel]), None, false).unwrap();
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let mut grid = UvGBuffer::new(&mesh, 0, SIDE, SIDE);
+        let mut grid = UvGBuffer::new(&mesh, 0, SIDE, SIDE).unwrap();
         let mut pixels = PixelStore::default();
         let paint = pixels.layer_mut(owner, channel, (SIDE, SIDE));
         let mut expected = EffectHistogram::new(HISTOGRAM_BINS, true);
@@ -142,7 +142,7 @@ mod tests {
         layer.mask = Some(mask);
         project.insert_layer(0, layer, None, false).unwrap();
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let mut grid = UvGBuffer::new(&mesh, 0, 128, 128);
+        let mut grid = UvGBuffer::new(&mesh, 0, 128, 128).unwrap();
         grid.tri[..128 * 32].fill(texturecraft_geom::NO_TRI);
         let covered = (0..128).step_by(2).flat_map(|y| (0..128).step_by(2).map(move |x| y * 128 + x)).filter(|&i| grid.covered(i)).count() as u32;
 

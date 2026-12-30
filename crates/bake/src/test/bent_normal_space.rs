@@ -9,7 +9,7 @@ const TOLERANCE: f32 = 0.04;
 /// The packed bent normal of every covered texel, with the low poly's surface normal there
 fn bent_texels(mesh: &Mesh, out: &BakeOutput) -> Vec<(Vec3, [f32; 3])> {
     let res = out.resolution;
-    let g = UvGBuffer::new(mesh, 0, res, res);
+    let g = UvGBuffer::new(mesh, 0, res, res).unwrap();
     let bent = &out.maps[&BakedMap::BentNormal];
     (0..(res * res) as usize).filter_map(|i| g.surface(mesh, i).map(|s| (s.nrm, [bent[i * 3], bent[i * 3 + 1], bent[i * 3 + 2]]))).collect()
 }
@@ -20,7 +20,7 @@ fn near(value: [f32; 3], expected: [f32; 3]) -> bool {
 
 #[test]
 fn every_face_of_an_open_cube_bakes_the_straight_up_tangent_value() {
-    let cube = primitives::cube(2.0);
+    let cube = primitives::cube(2.0).unwrap();
     let out = run(&cube, &settings(64, &[BakedMap::BentNormal])).unwrap();
 
     let texels = bent_texels(&cube, &out);
@@ -55,7 +55,7 @@ fn a_floor_under_a_sphere_tilts_its_bent_normals_up_the_texture() {
         "Floor",
     )
     .unwrap();
-    mesh.append(&floor);
+    mesh.append(&floor).unwrap();
     let mut parameters = settings(128, &[BakedMap::BentNormal]);
     parameters.maps.bent_normal.parameters.rays =
         RaySettings { rays: 128, max_distance: 4.0, relative_to_bounding_box: false, ..parameters.maps.bent_normal.parameters.rays };

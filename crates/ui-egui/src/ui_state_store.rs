@@ -300,7 +300,8 @@ pub(crate) mod tests {
     use super::memory_storage::MemoryStorage;
     use super::*;
     use crate::docking::{Dock, Panel, default_workspace, permissions};
-    use craft_behavior::dock::{Action, DockPlacement};
+    use crate::uv_view::SavedUvView;
+    use craft::behavior::dock::{Action, DockPlacement};
 
     /// Save `ui` and load it back, as closing and reopening the app does
     pub(crate) fn restart(ui: &UiState) -> UiState {
@@ -375,6 +376,46 @@ pub(crate) mod tests {
         let loaded = UiStateStore::default().load(Some(&storage)).expect("the legacy state loads");
 
         assert_eq!(loaded.shelf_tab, TEXTURES_TAB);
+    }
+
+    #[test]
+    fn an_old_saved_2d_view_opens_where_it_was_on_screen() {
+        use craft::behavior::kurbo::Point;
+
+        let (old_zoom, old_pan, old_rotation) = (2.5_f32, [0.3_f32, -0.2_f32], 0.6_f32);
+        let legacy =
+            include_str!("../tests/fixture/ui_state_before_json.ron").replace("uv_zoom:1.0,uv_pan:(0.0,0.0)", "uv_zoom:2.5,uv_pan:(0.3,-0.2),uv_rotation:0.6");
+        assert!(legacy.contains("uv_rotation:0.6"), "the fixture keeps the old 2D view keys");
+        let mut storage = MemoryStorage::default();
+        storage.values.insert(RON_STORAGE_KEY.into(), legacy);
+
+        // A save before any 2D pass keeps the old view for the pass that knows the pane
+        let mut store = UiStateStore::default();
+        let loaded = store.load(Some(&storage)).expect("the old state loads");
+        store.save(&loaded, &mut storage);
+        let mut reloaded = UiStateStore::default().load(Some(&storage)).expect("the saved state loads");
+        let old = reloaded.take_legacy_uv().expect("the saved state still holds the old 2D view");
+
+        // The same calls `view_2d::show` makes, in a pane off the origin with an atlas wider than tall
+        let atlas = (2048, 1024);
+        let rect = egui::Rect::from_min_size(egui::pos2(40.0, 30.0), egui::vec2(800.0, 500.0));
+        let view = SavedUvView::migrate(old.zoom, old.pan, old.rotation, atlas, rect).into_view(rect, atlas);
+
+        // The old 2D view's mapping: the texture fitted (`uv_view_scale`), turned counter-clockwise, then panned
+        let half = rect.size() * 0.5;
+        let scale = texturecraft_render::uv_view_scale(rect.width() / rect.height(), old_zoom, atlas);
+        let old_screen = |u: f32, v: f32| {
+            let (sin, cos) = old_rotation.sin_cos();
+            let (x, y) = ((u * 2.0 - 1.0) * scale[0] * half.x, (1.0 - v * 2.0) * scale[1] * half.y);
+            let (turned_x, turned_y) = (cos * x - sin * y, sin * x + cos * y);
+            egui::pos2(rect.center().x + turned_x + old_pan[0] * half.x, rect.center().y - (turned_y + old_pan[1] * half.y))
+        };
+
+        for (u, v) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+            let before = old_screen(u, v);
+            let after = view.to_screen(Point::new(f64::from(u) * f64::from(atlas.0), f64::from(v) * f64::from(atlas.1)));
+            assert!(before.distance(after) < 0.05, "corner ({u}, {v}) moved from {before:?} to {after:?}");
+        }
     }
 
     #[test]
@@ -542,7 +583,8 @@ pub(crate) mod tests {
         store.save(&UiState { split_ratio: 0.3, ..UiState::default() }, &mut storage);
         let saved = storage.values[STORAGE_KEY].clone();
 
-        store.save(&UiState { uv_pan: [f32::NAN, 0.0], ..UiState::default() }, &mut storage);
+        let uv_view = SavedUvView { center: [f64::NAN, 0.0], ..SavedUvView::default() };
+        store.save(&UiState { uv_view, ..UiState::default() }, &mut storage);
         assert_eq!(storage.values[STORAGE_KEY], saved);
     }
 
@@ -700,11 +742,12 @@ pub(crate) mod tests {
         let folder = test_folder("nonfinite-ron");
         for file in [None, Some(folder.join("ui.json"))] {
             let mut storage = MemoryStorage::default();
-            eframe::set_value(&mut storage, RON_STORAGE_KEY, &UiState { uv_pan: [f32::NAN, 1.0], ..UiState::default() });
+            let uv_view = SavedUvView { center: [f64::NAN, 1.0], ..SavedUvView::default() };
+            eframe::set_value(&mut storage, RON_STORAGE_KEY, &UiState { uv_view, ..UiState::default() });
             let original = storage.values[RON_STORAGE_KEY].clone();
             let mut store = UiStateStore::new(file.clone());
             let loaded = store.load(Some(&storage)).unwrap();
-            assert!(loaded.uv_pan[0].is_nan());
+            assert!(loaded.uv_view.center[0].is_nan());
 
             store.save(&loaded, &mut storage);
             assert_eq!(storage.values[RON_STORAGE_KEY], original);
@@ -712,7 +755,7 @@ pub(crate) mod tests {
             assert!(!storage.values.contains_key(STORAGE_KEY));
             assert!(!file.as_ref().is_some_and(|file| file.exists()));
             let restarted = UiStateStore::new(file).load(Some(&storage)).unwrap();
-            assert!(restarted.uv_pan[0].is_nan());
+            assert!(restarted.uv_view.center[0].is_nan());
         }
         std::fs::remove_dir_all(folder).unwrap();
     }

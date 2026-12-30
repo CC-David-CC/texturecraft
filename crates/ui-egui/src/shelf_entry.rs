@@ -16,7 +16,12 @@ use crate::TextureCraftApp;
 use crate::i18n::{n_, tr};
 use crate::shelf::{Asset, Tab, apply};
 use crate::shelf_preview::ShelfPreview;
-use crate::thumbs::Thumbs;
+use crate::thumbs::AppThumbKey;
+use craft::behavior::IconId;
+use craft::theme::variant::Tone;
+use craft::ui::contract::{MemoKey, MemoProps};
+use craft::ui::patterns::presets::PresetRow;
+use craft::ui::tile_grid::{BadgeKind, BadgeSlot, TileBadge};
 
 /// Probes per side of the grid that compares a procedural under two seeds, off the pattern's grid lines
 const SEED_PROBES: usize = 4;
@@ -30,6 +35,39 @@ pub(crate) const STARTER: &str = "starter";
 pub(crate) const USER: &str = "user";
 /// The libraries in the picker's order: id and (English, translated where shown) name
 pub(crate) const LIBRARIES: [(&str, &str); 3] = [(PROJECT, "Project"), (STARTER, "Starter assets"), (USER, "Your assets")];
+
+/// What the preset browser names a shelf tile by: its [`ShelfEntry::identity`]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct ShelfKey {
+    kind: &'static str,
+    id: String,
+}
+
+impl MemoProps for ShelfKey {
+    fn key(&self, key: &mut MemoKey) {
+        key.feed_hash(self.kind);
+        key.feed_hash(&self.id);
+    }
+}
+
+impl ShelfKey {
+    /// The kind and id this key names, as [`ShelfEntry::identity`] gives them
+    pub(crate) fn identity(&self) -> (&'static str, &str) {
+        (self.kind, &self.id)
+    }
+
+    /// The entry a drag of this key carries, found without the session: only the kinds that drag (`ShelfEntry::asset`) resolve
+    pub(crate) fn dragged(&self) -> Option<ShelfEntry> {
+        match self.kind {
+            "material" => MATERIALS.iter().find(|material| material.id == self.id).map(ShelfEntry::Material),
+            "mask" => SMART_MASKS.iter().find(|mask| mask.id == self.id).map(ShelfEntry::SmartMask),
+            "filter" => FILTERS.iter().find(|filter| filter.id == self.id).map(ShelfEntry::Filter),
+            "alpha" => alphas::library().iter().find(|alpha| alpha.id == self.id).map(ShelfEntry::Alpha),
+            "image" => Some(ShelfEntry::Image(self.id.clone())),
+            _ => None,
+        }
+    }
+}
 
 /// A shelf tile's asset
 pub(crate) enum ShelfEntry {
@@ -155,42 +193,48 @@ impl ShelfEntry {
         }
     }
 
-    /// Whether `filter` (lowercase) matches the asset's name, id or category, in English or translated
-    pub(crate) fn matches(&self, filter: &str) -> bool {
-        let texts: &[&str] = match self {
-            ShelfEntry::Material(material) => &[material.label, material.category, material.id],
-            ShelfEntry::SavedBrush { .. } => &[self.label()],
-            ShelfEntry::SmartMask(mask) => &[mask.label, mask.id],
-            ShelfEntry::Filter(filter) => &[filter.label, filter.group, filter.id, tr(filter.label), tr(filter.group)],
-            ShelfEntry::Brush(preset) => &[preset.label, preset.category, preset.id],
-            ShelfEntry::Alpha(alpha) => &[&alpha.label, alpha.category, &alpha.id],
-            ShelfEntry::Procedural(kind) => &[kind.label(), tr(kind.label())],
-            ShelfEntry::Environment(name) => &[name],
-            ShelfEntry::Image(name) => &[name],
-        };
-        crate::shelf::matches(filter, texts)
+    /// What the browser's key names the asset by
+    pub(crate) fn key(&self) -> ShelfKey {
+        let (kind, id) = self.identity();
+        ShelfKey { kind, id: id.to_owned() }
     }
 
-    /// The thumbnail, or None while it renders
-    pub(crate) fn thumbnail(&self, thumbs: &mut Thumbs, session: &Session, ctx: &egui::Context) -> Option<egui::TextureHandle> {
-        match self {
-            ShelfEntry::Material(material) => thumbs.material(ctx, material.id),
-            ShelfEntry::SmartMask(mask) => thumbs.smart_mask(ctx, mask.id),
-            ShelfEntry::Filter(filter) => thumbs.filter(ctx, filter.id),
-            ShelfEntry::Brush(preset) => thumbs.brush_preset(ctx, preset),
-            ShelfEntry::SavedBrush { path: Some(path), .. } => thumbs.saved_brush(ctx, path, &session.images),
-            ShelfEntry::SavedBrush { path: None, name, index } => {
-                let brush = &session.brush_presets.list.get(*index)?.brush;
-                thumbs.session_brush(ctx, name, brush, &session.images)
-            }
-            ShelfEntry::Alpha(alpha) => thumbs.alpha(ctx, alpha),
-            ShelfEntry::Procedural(kind) => thumbs.procedural(ctx, *kind),
-            ShelfEntry::Environment(name) => thumbs.environment(ctx, name),
-            ShelfEntry::Image(name) => {
-                let image = session.images.get(name)?;
-                Some(thumbs.image(ctx, name, image))
-            }
+    /// The name under the tile, and the other names the search also matches (id, category, English and translated names) joined by spaces
+    pub(crate) fn search_texts(&self) -> (String, String) {
+        let names: Vec<&str> = match self {
+            ShelfEntry::Material(material) => vec![material.category, material.id],
+            ShelfEntry::SmartMask(mask) => vec![mask.id],
+            ShelfEntry::Filter(filter) => vec![filter.label, filter.group, filter.id, tr(filter.group)],
+            ShelfEntry::Brush(preset) => vec![preset.category, preset.id],
+            ShelfEntry::Alpha(alpha) => vec![alpha.category, &alpha.id],
+            ShelfEntry::Procedural(kind) => vec![kind.label()],
+            ShelfEntry::SavedBrush { .. } | ShelfEntry::Environment(_) | ShelfEntry::Image(_) => Vec::new(),
+        };
+        (self.label().to_owned(), names.join(" "))
+    }
+
+    /// The asset's row in the preset browser, badged as a favorite (`rank`) and as including randomness
+    pub(crate) fn row(&self, rank: Option<usize>) -> PresetRow<ShelfKey> {
+        let (label, search_name) = self.search_texts();
+        let mut row = PresetRow::item(self.key(), label, 0);
+        row.search_name = (!search_name.is_empty()).then_some(search_name);
+        if rank.is_some() {
+            row = row.badge(TileBadge::new(BadgeSlot::EndTop, BadgeKind::Glyph(IconId::new("star")), Tone::Warn, Some(tr("Favorite").into())));
         }
+        if self.includes_randomness() {
+            row = row.badge(TileBadge::new(
+                BadgeSlot::EndBottom,
+                BadgeKind::Glyph(IconId::new("shuffle")),
+                Tone::Neutral,
+                Some(tr("Includes randomness").into()),
+            ));
+        }
+        row
+    }
+
+    /// The tile's picture, or None for an image that is gone; the app's own picture of the asset, which the user's custom preview replaces (`shelf::picture`)
+    pub(crate) fn picture(&self, session: &Session) -> Option<AppThumbKey> {
+        self.preview(session).map(AppThumbKey::shelf)
     }
 
     /// What the hover popup renders; None for an image that is gone
@@ -200,7 +244,8 @@ impl ShelfEntry {
             ShelfEntry::SmartMask(mask) => ShelfPreview::SmartMask(mask.id),
             ShelfEntry::Filter(filter) => ShelfPreview::Filter(filter.id),
             ShelfEntry::Brush(preset) => ShelfPreview::Brush(preset),
-            ShelfEntry::SavedBrush { path: Some(path), .. } => ShelfPreview::saved_brush(path, &session.images),
+            // PLAN: assumed assets-w6's `ShelfPreview::SavedBrush { path, settings, image }`: the worker reads the file and resolves the alpha
+            ShelfEntry::SavedBrush { path: Some(path), .. } => ShelfPreview::SavedBrush { path: path.clone(), settings: None, image: None },
             ShelfEntry::SavedBrush { path: None, name, index } => {
                 let brush = &session.brush_presets.list.get(*index)?.brush;
                 ShelfPreview::session_brush(name, brush, &session.images)

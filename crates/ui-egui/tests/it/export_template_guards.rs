@@ -1,7 +1,6 @@
 //! Export dialog > Output templates: deleting a template asks first, and switching away from a
 //! template whose last edit does not validate (so is not saved) asks before dropping that edit.
 
-use egui::Key;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
@@ -45,41 +44,92 @@ fn selected(h: &Harness<'_, TextureCraftApp>) -> String {
     h.state().ui.export.preset.clone()
 }
 
-#[test]
-fn delete_asks_and_cancel_keeps_the_template() {
-    let library = Library::new("delete-cancel");
-    let mut h = harness(&library);
-    assert_eq!(library.files(), 2);
-    h.get_by_label("Delete the selected template").click();
+/// Delete the selected template from the Presets row
+fn remove(h: &mut Harness<'_, TextureCraftApp>) {
+    h.get_by_role_and_label(egui::Role::Button, "Delete the selected template").click();
     h.run_steps(3);
-    assert_eq!(library.files(), 2, "nothing is deleted before the answer");
-
-    // The export dialog has a Cancel too; the question's comes last
-    h.get_all_by_label("Cancel").last().unwrap().click();
-    h.run_steps(3);
-    assert!(h.state().ui.windows.export, "the export dialog stays open");
-    assert_eq!(library.files(), 2, "Cancel keeps the file");
-    assert!(h.state().session.export_presets.list.iter().any(|p| p.name == "Alpha tpl"));
-    assert!(h.state().ui.export.ask.is_none());
 }
 
+/// Start a new template while the selected one's edit does not validate
+fn new_with_broken_draft(h: &mut Harness<'_, TextureCraftApp>) {
+    break_draft(h);
+    h.get_by_role_and_label(egui::Role::Button, "New template").click();
+    h.run_steps(3);
+}
+
+/// Pick `name` in the Settings tab's template select, which shows "Alpha tpl"
+fn settings_select(h: &mut Harness<'_, TextureCraftApp>, name: &str) {
+    h.get_by_role_and_label(egui::Role::Tab, "Settings").click();
+    h.run_steps(3);
+
+    h.get_all_by_role(egui::Role::ComboBox)
+        .find(|select| select.value().as_deref() == Some("Alpha tpl"))
+        .unwrap_or_else(|| panic!("no template select showing Alpha tpl"))
+        .click();
+    h.run_steps(3);
+    h.get_all_by_label(name).last().unwrap_or_else(|| panic!("no {name} entry")).click();
+    h.run_steps(3);
+}
+
+/// Pick "Beta tpl" in the Settings tab's select while the selected template's edit does not validate
+fn settings_select_with_broken_draft(h: &mut Harness<'_, TextureCraftApp>) {
+    break_draft(h);
+    settings_select(h, "Beta tpl");
+}
+
+/// A guard case: its name, the action, the question's button that keeps everything
+type GuardCase = (&'static str, fn(&mut Harness<'_, TextureCraftApp>), &'static str);
+
 #[test]
-fn escape_keeps_the_template_being_deleted() {
-    let library = Library::new("delete-escape");
+fn actions_that_leave_or_delete_ask_first_and_cancel_keeps_everything() {
+    // (case, the action, the question's button that keeps everything)
+    let cases: [GuardCase; 3] = [
+        ("remove", remove, "Cancel"),
+        ("new-broken", new_with_broken_draft, "Keep editing"),
+        ("select-broken", settings_select_with_broken_draft, "Keep editing"),
+    ];
+    for (case, act, keep) in cases {
+        let library = Library::new(&format!("ask-{case}"));
+        let mut h = harness(&library);
+        assert_eq!(library.files(), 2);
+        act(&mut h);
+
+        assert!(h.state().ui.export.ask.is_some(), "{case}: asks first");
+        assert_eq!(library.files(), 2, "{case}: nothing changes before the answer");
+        assert_eq!(selected(&h), "Alpha tpl", "{case}: the selection waits for the answer");
+
+        // The export dialog has a Cancel too; the question's comes last
+        h.get_all_by_label(keep).last().unwrap().click();
+        h.run_steps(3);
+
+        assert!(h.state().ui.windows.export, "{case}: the export dialog stays open");
+        assert!(h.state().ui.export.ask.is_none(), "{case}: the question closed");
+        assert_eq!(library.files(), 2, "{case}: Cancel keeps the files");
+        let names: Vec<&str> = h.state().session.export_presets.list.iter().map(|p| p.name.as_str()).collect();
+        assert!(names.contains(&"Alpha tpl") && names.contains(&"Beta tpl") && names.len() == 2, "{case}: the list is kept: {names:?}");
+        assert_eq!(selected(&h), "Alpha tpl", "{case}: the selection is kept");
+    }
+
+    // A valid edit leaves through the select without a question
+    let library = Library::new("ask-select-valid");
     let mut h = harness(&library);
-    h.get_by_label("Delete the selected template").click();
-    h.run_steps(3);
-    h.key_press(Key::Escape);
-    h.run_steps(3);
-    assert_eq!(library.files(), 2);
-    assert!(h.state().ui.export.ask.is_none(), "Escape closes the question");
+    let first = h.state().ui.export.draft.as_ref().unwrap().maps[0].file.clone();
+    h.get_all_by_role(egui::Role::TextInput)
+        .find(|field| field.value().as_deref() == Some(first.as_str()))
+        .unwrap_or_else(|| panic!("no file name field holding {first}"))
+        .set_text_value_accesskit("$mesh_ok");
+    h.run_steps(4);
+    assert_eq!(h.state().session.export_preset("Alpha tpl").unwrap().maps[0].file, "$mesh_ok", "the valid edit is saved");
+    settings_select(&mut h, "Beta tpl");
+    assert!(h.state().ui.export.ask.is_none(), "nothing to ask: the edit is saved");
+    assert_eq!(selected(&h), "Beta tpl");
 }
 
 #[test]
 fn delete_ok_removes_the_template_and_its_file() {
     let library = Library::new("delete-ok");
     let mut h = harness(&library);
-    h.get_by_label("Delete the selected template").click();
+    h.get_by_role_and_label(egui::Role::Button, "Delete the selected template").click();
     h.run_steps(3);
     h.get_by_label("Delete").click();
     h.run_steps(3);
@@ -125,20 +175,6 @@ fn unfinished_edit_discard_switches_to_the_other_template() {
 }
 
 #[test]
-fn unfinished_edit_also_asks_before_new_template() {
-    let library = Library::new("new");
-    let mut h = harness(&library);
-    break_draft(&mut h);
-    h.get_by_label("New template").click();
-    h.run_steps(3);
-    assert_eq!(library.files(), 2, "no template is added before the answer");
-    h.key_press(Key::Escape);
-    h.run_steps(3);
-    assert_eq!(selected(&h), "Alpha tpl");
-    assert_eq!(library.files(), 2);
-}
-
-#[test]
 fn a_saved_edit_switches_without_asking() {
     let library = Library::new("saved");
     let mut h = harness(&library);
@@ -154,20 +190,6 @@ fn a_saved_edit_switches_without_asking() {
     assert!(h.state().ui.export.ask.is_none(), "nothing to ask: the edit is saved");
     assert_eq!(selected(&h), "Beta tpl");
     assert_eq!(h.state().session.export_preset("Alpha tpl").unwrap().maps[0].file, "$mesh_Edited");
-}
-
-#[test]
-fn the_settings_dropdown_asks_about_an_unfinished_edit_too() {
-    let library = Library::new("dropdown");
-    let mut h = harness(&library);
-    break_draft(&mut h);
-    texturecraft_ui_egui::export_templates::select(h.state_mut(), "Beta tpl".into());
-    assert_eq!(selected(&h), "Alpha tpl");
-    assert!(h.state().ui.export.ask.is_some());
-    h.state_mut().ui.export.ask = None;
-    h.state_mut().ui.export.draft.as_mut().unwrap().maps[0].file = "$mesh_ok".into();
-    texturecraft_ui_egui::export_templates::select(h.state_mut(), "Beta tpl".into());
-    assert_eq!(selected(&h), "Beta tpl", "a valid edit switches at once");
 }
 
 #[test]

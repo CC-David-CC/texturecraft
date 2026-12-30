@@ -28,6 +28,8 @@ fn shift_f_frames_the_painted_object_and_f_the_whole_scene() {
     let mut h = harness();
     let whole = h.state().session.camera;
 
+    h.state_mut().ui.keymap.insert("viewport.frameSelection".into(), "Shift+F".into());
+    h.run_steps(2);
     press(&mut h, Key::F, Modifiers::SHIFT);
     let framed = h.state().session.camera;
     assert!((framed.target - texturecraft_engine::geom::glam::Vec3::new(0.5, 0.5, 0.0)).length() < 1e-4, "{:?}", framed.target);

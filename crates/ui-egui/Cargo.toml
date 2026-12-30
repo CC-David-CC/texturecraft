@@ -9,19 +9,13 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+craft = { workspace = true, features = ["automation", "color-ui", "image-codecs", "imaging", "keymap-egui", "layers", "menu", "platform", "ui", "window"] }
 chrono = { workspace = true }
 texturecraft-engine = { workspace = true }
 texturecraft-render = { workspace = true }
-# egui's default fonts: on desktop from egui; the web build uses craft-ui's deflated copies (`fonts::egui_default_definitions`).
+# egui's default fonts: on desktop from egui; the web build uses craft-ui's deflated copies.
 eframe = { workspace = true, features = ["wgpu", "persistence"] }
 egui = { workspace = true }
-craft-ui = { workspace = true }
-craft-behavior = { workspace = true }
-craft-i18n = { workspace = true }
-craft-window = { workspace = true }
-craft-keymap = { workspace = true }
-craft-host = { workspace = true }
-craft-theme = { workspace = true }
 egui-phosphor = { version = "0.14", features = ["regular", "fill"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -29,58 +23,38 @@ rayon = { workspace = true }
 log = { workspace = true }
 base64 = "0.22"
 image = { workspace = true }
-craft-image-codecs = { workspace = true }
 
 # The OS UI language for the first run (MIT OR Apache-2.0; the browser asks `navigator.language`).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-# The pen force craft-tablet's adapter hands each frame (`viewport.rs`); the desktop app starts the adapter.
-craft-tablet = { workspace = true }
 eframe = { workspace = true, features = ["default_fonts"] }
 sys-locale = "0.3"
-# Help > Check for Updates and the check at start (updates_ui.rs).
-craft-update = { workspace = true }
-# Native file dialogs (file_dialogs.rs); the browser build has none.
-craft-dialogs = { workspace = true }
+# Help > Check for Updates and the check at start (updates_ui.rs: `update`); native file dialogs
+# (file_dialogs.rs: `dialogs`), the browser build has none. Agents in the open window: the agent link
+# (control server, token, connection file), the launcher's switch and the Agents page of Settings
+# (agents.rs: `automation-agents`, `control-agents`); the web build has no control server. The pen force
+# craft-tablet's adapter hands each frame (viewport.rs: `tablet-egui`); the desktop app starts the adapter.
+craft = { workspace = true, features = ["automation-agents", "control-agents", "dialogs", "tablet-egui", "update"] }
 tempfile = "3"
-# Whether the app runs in a real window, where an eyedropper pick may take clicks outside it (screen_pick).
+# Whether the app runs in a real window (Wayland or not).
 raw-window-handle = "0.6"
-# Agents in the open window: the agent link (control server, token, connection file), the launcher's
-# switch and the Agents page of Settings (agents.rs); the agent folders and the file tools' code the
-# window runs agent requests with. The web build has no control server.
-craft-automation = { workspace = true, features = ["ui", "agents"] }
-craft-control = { workspace = true, features = ["agents"] }
+# The agent folders and the file tools' code the window runs agent requests with.
 texturecraft-automation = { workspace = true }
 
 [target.'cfg(all(not(unix), not(target_arch = "wasm32")))'.dependencies]
 # Compare filesystem identities on native platforms without Unix device and inode metadata
 same-file = "1"
 
-# An eyedropper click outside the window (screen_pick): a low-level mouse hook and the eyedropper as the system pointer
-# (winsafe, MIT) and one desktop pixel through GDI (xcap, Apache-2.0).
-[target.'cfg(windows)'.dependencies]
-winsafe = { version = "0.0.29", default-features = false, features = ["gdi", "user"] }
-xcap = { version = "0.9", default-features = false }
-
-# The same on X11 (a pointer grab with the eyedropper pointer and one root-window pixel; x11rb, MIT OR Apache-2.0) and on Wayland (the desktop's colour
-# picker portal; zbus, MIT).
-[target.'cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))'.dependencies]
-x11rb = { version = "0.13", features = ["render"] }
-zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
-
-# build.rs: the interface faces lose their Private Use Area, where the icon font draws (the
-# versions craft-libs' craft-fonts-build subsets with).
+# build.rs: the catalogs and craft-fonts faces; the interface faces lose their Private Use Area, where the icon
+# font draws (the versions craft-libs' craft-fonts-build subsets with).
 [build-dependencies]
-craft-i18n = { workspace = true }
-# The web build embeds its fonts and catalogs deflated (build.rs, `fonts::CraftFont`, `i18n`).
-flate2 = { workspace = true }
+craft-fonts-build = { workspace = true, features = ["subset"] }
+craft-i18n-build = { workspace = true }
 skera = "0.8"
 skrifa = { version = "0.48", default-features = false, features = ["std"] }
 
 # Browser file I/O (web_files.rs): async pickers and Blob downloads.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-craft-zip = { workspace = true }
-# Inflates the embedded fonts and catalogs of the web build.
-flate2 = { workspace = true }
+craft = { workspace = true, features = ["zip"] }
 rfd = { workspace = true }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
@@ -88,20 +62,16 @@ js-sys = "0.3"
 web-sys = { version = "0.3", features = ["Window", "IdleRequestOptions", "Document", "HtmlElement", "HtmlAnchorElement", "Blob", "BlobPropertyBag", "Url", "CssStyleDeclaration", "Navigator"] }
 
 [dev-dependencies]
-# build.rs's `i18n_build.rs`, which tests/it/i18n_build.rs includes.
-flate2 = { workspace = true }
-craft-zip = { workspace = true }
+craft = { workspace = true, features = ["screen-testing", "zip"] }
 # GPU tests share one device and its compiled pipelines on software adapters (llvmpipe, lavapipe)
 texturecraft-render = { workspace = true, features = ["test-support"] }
 zip = { workspace = true }
 
-# winit needs a window system on Linux, so the crate's own tests build with X11.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-craft-usd.workspace = true
+craft = { workspace = true, features = ["usd"] }
 eframe = { workspace = true, features = ["x11"] }
-# Offscreen pictures of the whole window (tests/ui_snapshots.rs).
+# Offscreen pictures of the whole window.
 egui_kittest = { version = "0.37", features = ["wgpu", "eframe"] }
 # Fallible setup of the exact GPU device used by rendering regression tests.
 pollster = "0.4"
 image = { workspace = true }
-craft-image-codecs = { workspace = true }

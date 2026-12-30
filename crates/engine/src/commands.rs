@@ -32,8 +32,11 @@ impl CommandSpec {
     /// open project (the menu asks to save first).
     pub fn bindable(&self) -> bool {
         const NOT_FROM_A_KEY: &[&str] = &[
+            // The menu can prompt for a replacement path when there is no source mesh.
+            "file.reimportMesh",
             "project.inspect",
             "project.templates",
+            "project.autosaves",
             "project.new",
             "tool.state",
             "text.fonts",
@@ -129,6 +132,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(crate::tool_cmds::specs());
         v.extend(crate::brush_preset_cmds::specs());
         v.extend(crate::path_tool::specs());
+        v.extend(crate::lasso_fill_cmds::specs());
         v.extend(crate::view_cmds::specs());
         v.extend(crate::solo::specs());
         v.extend(crate::camera_cmds::specs());
@@ -140,6 +144,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(crate::uv_tile_cmds::specs());
         v.extend(crate::template_cmds::specs());
         v.extend(crate::project_cmds::specs());
+        v.extend(crate::autosave_cmds::specs());
         v.extend(crate::bake::specs());
         v.extend(crate::bake_preview::specs());
         v.extend(crate::bake_log_cmds::specs());
@@ -170,6 +175,8 @@ fn works_without_project(id: &str) -> bool {
             | "project.new"
             | "project.sample"
             | "project.inspect"
+            | "project.autosaves"
+            | "project.autosave.discard"
             | "viewport.frame"
             | "project.templates"
             | "export.presets"
@@ -245,6 +252,11 @@ pub fn execute(s: &mut Session, id: &str, params: &Value) -> Result<Value> {
     check_enabled_for(spec, s, params).map_err(|why| EngineError::Disabled { cmd: id.to_string(), why })?;
     let outer = std::mem::replace(&mut s.merge_edits, boolp(params, "merge").unwrap_or(false));
     let result = (spec.run)(s, params);
+
+    // Commands write the symmetry offset (`tool.brush`, brush presets, `path.edit`)
+    s.sync_symmetry_cuts();
+    // Commands add, edit and delete stored paths (`path.*`, layer and effect edits, undo)
+    s.sync_path_samples();
     s.merge_edits = outer;
     result
 }

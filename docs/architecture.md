@@ -11,7 +11,8 @@ L0  core      document model: Project, TextureSet, Layer (paint / fill / group),
               Channel, 32 BlendModes with the CPU reference math (blend1/blend3)
 L0  texel     TileImage (sparse copy-on-write 64x64 tiles of u16), DilationMap (UV padding),
               deterministic noise, sRGB transfer
-L0  geom      Mesh (+ MikkTSpace tangents), primitives, SAH BVH, UvGBuffer, OrbitCamera, auto-unwrap
+L0  geom      SAH BVH, auto-unwrap and UV seams, over craft-mesh-ops from craft-libs: Mesh (+ MikkTSpace
+              tangents), primitives, UvGBuffer, OrbitCamera
 L1  compose   the layer-stack compositor (CPU, per tile, rayon), patterns, display conversion
 L1  bake      AO, curvature, thickness, world normal, position, ID, normal and height bakers
               (rays batched through a Tracer: CPU oracle or the render crate's GPU baker)
@@ -128,15 +129,15 @@ layer is drawn. Instances use their source's channels. Paint and fill layers are
 encoded linear to sRGB, data channels raw. Everything is evaluated on a 64 px G-buffer of the mesh
 (painted tiles are resampled), never at the set's resolution, and the main composite is never touched.
 
-`engine::thumbs::ThumbService` runs it off the UI thread: an immutable `ThumbSnapshot` (the
-project, copy-on-write pixel tiles, baked maps, images and the cached 64 px G-buffer) is rebuilt
-only when the document really differs (compared at most every 120 ms while it keeps changing), a
-worker thread renders one job at a time (inline, one per frame, on wasm32), results of an older
-snapshot are dropped. At most two jobs, including stale generations, retain snapshots in the worker.
-Collecting a result requests another frame to display it. An LRU of 96 pictures keeps the out-of-date
-picture on screen until its replacement arrives. Only rows on screen ask for pictures; queued rows
-that scrolled away are dropped. Baked-map changes are checked by shared buffer identity, without
-scanning full-resolution float arrays on the UI thread. Run `perf::bench_layer_thumbs_4k` in release mode to measure snapshot
+`engine::thumbs::ThumbSnapshots` keeps the inputs: an immutable `ThumbSnapshot` (the project,
+copy-on-write pixel tiles, baked maps, images and the cached 64 px G-buffer) is rebuilt only when
+the document really differs (compared at most every 120 ms while it keeps changing, and not while a
+stroke runs). A rebuild for paint alone moves only the revisions of the pictures that read the
+painted layers, so the other pictures stay. The UI's framework thumbnail store renders the pictures
+as jobs off the UI thread (stepped inline on wasm32), keeps the out-of-date picture on screen until
+its replacement arrives, asks only for rows on screen and drops the jobs of rows that scrolled away;
+a replaced snapshot cancels its running renders. Baked-map changes are checked by shared buffer
+identity, without scanning full-resolution float arrays on the UI thread. Run `perf::bench_layer_thumbs_4k` in release mode to measure snapshot
 construction and content, mask and stage rendering on a ten-layer 4096 set. Run
 `thumbs::tests::benchmark_unchanged_4k_baked_snapshot` to measure comparisons with 256 MiB of baked maps.
 

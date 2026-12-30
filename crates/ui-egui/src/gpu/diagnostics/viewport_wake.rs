@@ -3,7 +3,6 @@ pub(crate) struct ViewportWake {
     pub(crate) composite_changed: bool,
     pub(crate) display_pending: bool,
     pub(crate) composite_pending: bool,
-    pub(crate) bake_busy: bool,
     pub(crate) warmup_pending: bool,
     pub(crate) camera_pending: bool,
 }

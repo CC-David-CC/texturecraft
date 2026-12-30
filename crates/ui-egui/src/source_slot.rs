@@ -74,13 +74,4 @@ impl SourceSlot {
             SourceSlot::Input(input) => json!({"input": input.id}),
         }
     }
-
-    /// A key for the slot's own widget state
-    pub(crate) fn key(self) -> &'static str {
-        match self {
-            SourceSlot::Channel(channel) => channel.id(),
-            SourceSlot::Grayscale => "grayscale",
-            SourceSlot::Input(input) => input.id,
-        }
-    }
 }

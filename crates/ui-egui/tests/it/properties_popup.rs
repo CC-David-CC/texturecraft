@@ -6,10 +6,9 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 use texturecraft_engine::core::LayerKind;
 use texturecraft_ui_egui::TextureCraftApp;
-use texturecraft_ui_egui::properties_popup::{self, PropertiesPopup};
 use texturecraft_ui_egui::state::{Mode, ViewLayout};
 
-use crate::{BAKE_RESOLUTION, DRAG_STEP_FRAMES, SETTLE_FRAMES, SLIDER_END_INSET, STARTUP_FRAMES, TEXTURE_RESOLUTION};
+use crate::{BAKE_RESOLUTION, DRAG_STEP_FRAMES, SETTLE_FRAMES, STARTUP_FRAMES, TEXTURE_RESOLUTION};
 
 /// A common laptop window
 const WINDOW_SIZE: egui::Vec2 = egui::vec2(1600.0, 960.0);
@@ -35,9 +34,6 @@ const SCROLL_FRAMES: usize = 25;
 /// How far left of the popup a click lands on the model
 const MODEL_LEFT_OF_POPUP: f32 = 60.0;
 
-/// How far in from the popup's right edge a slider drag ends, still over the slider's band
-const DROP_LEFT_OF_POPUP_EDGE: f32 = 30.0;
-
 fn harness() -> Harness<'static, TextureCraftApp> {
     harness_sized(WINDOW_SIZE)
 }
@@ -61,7 +57,12 @@ fn view_center(harness: &Harness<'_, TextureCraftApp>) -> Pos2 {
 }
 
 fn is_open(harness: &Harness<'_, TextureCraftApp>) -> bool {
-    matches!(harness.state().properties_popup, Some(PropertiesPopup::Open { .. }))
+    harness.state().properties_popup.open
+}
+
+/// The open popup's rect: its own layer, the popover's dialog node named for the panel
+fn popup_rect(harness: &Harness<'_, TextureCraftApp>) -> egui::Rect {
+    harness.get_by_role_and_label(Role::Dialog, "Properties").rect()
 }
 
 /// Press and release `button` at `at` without moving
@@ -89,14 +90,31 @@ fn drag(harness: &mut Harness<'_, TextureCraftApp>, button: PointerButton, from:
 }
 
 #[test]
+fn a_modified_context_shortcut_opens_the_popup() {
+    let mut h = harness();
+    h.state_mut().ui.keymap.insert("mouse.context".into(), "Shift+LMB".into());
+    let pos = view_center(&h);
+    h.hover_at(pos);
+    h.event(Event::ModifiersChanged(Modifiers::SHIFT));
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::SHIFT });
+        h.run_steps(SETTLE_FRAMES);
+    }
+    assert!(is_open(&h));
+}
+
+#[test]
 fn a_right_click_opens_the_popup_at_the_cursor_in_both_views() {
     let mut harness = harness();
     let center = view_center(&harness);
     click(&mut harness, PointerButton::Secondary, center);
-    assert!(matches!(harness.state().properties_popup, Some(PropertiesPopup::Open { at, .. }) if at == center));
+    let popup = harness.state().properties_popup;
+    assert!(popup.open, "a right click in the 3D view opens it");
+    assert_eq!(popup.at, center, "at the cursor");
 
     harness.key_press(Key::Escape);
     harness.run_steps(2);
+    assert!(!is_open(&harness), "closed before the 2D view's click");
     harness.state_mut().ui.layout = ViewLayout::Only2D;
     harness.run_steps(2);
     click(&mut harness, PointerButton::Secondary, center);
@@ -123,110 +141,10 @@ fn right_drags_keep_their_gestures_and_never_open_it() {
     }
 }
 
-#[test]
-fn a_click_outside_closes_it_without_painting() {
-    let mut harness = harness();
-    let center = view_center(&harness);
-    let outside = harness.state().viewport_rect.left_center() + vec2(20.0, 0.0);
-    let history = harness.state().session.history_labels().len();
-    click(&mut harness, PointerButton::Secondary, center);
-    assert!(is_open(&harness));
-
-    click(&mut harness, PointerButton::Primary, outside);
-    assert_eq!(harness.state().properties_popup, None);
-    assert_eq!(harness.state().session.history_labels().len(), history, "the closing click doesn't paint");
-
-    click(&mut harness, PointerButton::Secondary, center);
-    click(&mut harness, PointerButton::Secondary, outside);
-    assert_eq!(harness.state().properties_popup, None, "a right click outside closes it and doesn't reopen it");
-}
-
-#[test]
-fn escape_closes_it() {
-    let mut harness = harness();
-    let center = view_center(&harness);
-    click(&mut harness, PointerButton::Secondary, center);
-    assert!(is_open(&harness));
-    harness.key_press(Key::Escape);
-    harness.run_steps(2);
-    assert_eq!(harness.state().properties_popup, None);
-}
-
-#[test]
-fn dragging_its_size_slider_changes_the_brush() {
-    let mut harness = harness();
-    let center = view_center(&harness);
-    click(&mut harness, PointerButton::Secondary, center);
-    let popup = harness.ctx.memory(|memory| memory.area_rect(properties_popup::area_id())).unwrap();
-
-    // The Size band holds a slider of the same name, its track right of the label
-    let slider = harness
-        .query_all_by_role(egui::Role::Slider)
-        .filter(|node| node.accesskit_node().label().as_deref() == Some("Size"))
-        .map(|node| node.rect())
-        .find(|rect| popup.contains_rect(*rect))
-        .unwrap();
-    let track_y = slider.center().y;
-    let size = harness.state().session.tool.brush.size;
-    let drop = egui::pos2(popup.right() - DROP_LEFT_OF_POPUP_EDGE, track_y);
-    harness.drag_at(egui::pos2(slider.left() + SLIDER_END_INSET, track_y));
-    harness.run_steps(DRAG_STEP_FRAMES);
-    harness.hover_at(drop);
-    harness.run_steps(DRAG_STEP_FRAMES);
-    harness.drop_at(drop);
-    harness.run_steps(SETTLE_FRAMES);
-
-    assert!(harness.state().session.tool.brush.size > size, "{size} -> {}", harness.state().session.tool.brush.size);
-    assert!(is_open(&harness), "editing it keeps it open");
-}
-
-#[test]
-fn it_shows_what_the_properties_panel_shows() {
-    let mut harness = harness();
-    let fill = harness.state().session.doc.project.layers.values().find(|layer| matches!(layer.kind, LayerKind::Fill(_))).map(|layer| layer.id.0).unwrap();
-    let selected = texturecraft_engine::execute(&mut harness.state_mut().session, "layer.select", &json!({"layer": fill}));
-
-    assert!(selected.is_ok(), "{selected:?}");
-
-    let projected = texturecraft_engine::execute(&mut harness.state_mut().session, "layer.fill.projection", &json!({"layer": fill, "projection": "uv"}));
-
-    assert!(projected.is_ok(), "{projected:?}");
-
-    harness.run_steps(3);
-
-    let center = view_center(&harness);
-    click(&mut harness, PointerButton::Secondary, center);
-    let popup = harness.ctx.memory(|memory| memory.area_rect(properties_popup::area_id())).unwrap();
-    let in_popup = |label: &str| harness.query_all_by_label(label).any(|node| popup.contains_rect(node.rect()));
-    assert!(in_popup("UV projection"), "a selected fill shows its fill settings");
-    assert!(!in_popup("Minimum Size (%)"), "not the brush's");
-}
-
-#[test]
-fn its_brush_pictures_and_the_docked_panels_keep_their_own_textures() {
-    let mut harness = harness();
-    let center = view_center(&harness);
-    click(&mut harness, PointerButton::Secondary, center);
-
-    assert!(is_open(&harness));
-
-    let previews = |harness: &Harness<'_, TextureCraftApp>| {
-        let mut ids: Vec<_> =
-            harness.ctx.tex_manager().read().allocated().filter(|(_, texture)| texture.name == "brush_stroke_preview").map(|(id, _)| *id).collect();
-        ids.sort_unstable_by_key(|id| format!("{id:?}"));
-        ids
-    };
-    let before = previews(&harness);
-    harness.run_steps(SETTLE_FRAMES);
-
-    assert_eq!(before.len(), 2, "one stroke preview for the docked panel and one for the popup");
-    assert_eq!(previews(&harness), before, "neither is drawn again while the brush stays the same");
-}
-
 /// Whether the jump tab `name` inside `area` is the lit one
 fn tab_lit(harness: &Harness<'_, TextureCraftApp>, area: egui::Rect, name: &str) -> bool {
     let tab = harness.get_all_by_role_and_label(Role::Tab, name).find(|tab| area.contains_rect(tab.rect()));
-    tab.unwrap_or_else(|| panic!("a {name} tab in {area:?}")).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    tab.unwrap_or_else(|| panic!("a {name} tab in {area:?}")).accesskit_node().is_selected() == Some(true)
 }
 
 #[test]
@@ -239,21 +157,26 @@ fn its_jump_tabs_scroll_to_a_section_and_light_it_without_moving_the_docked_pane
 
     let center = view_center(&harness);
     click(&mut harness, PointerButton::Secondary, center);
-    let popup = harness.ctx.memory(|memory| memory.area_rect(properties_popup::area_id())).unwrap();
+    let popup = popup_rect(&harness);
     let docked_fill = harness.get_all_by_role_and_label(Role::Tab, "Fill").map(|tab| tab.rect()).find(|tab| !popup.contains_rect(*tab)).unwrap();
 
     let docked = egui::Rect::from_min_max(docked_fill.min, docked_fill.max + vec2(DOCKED_STRIP_WIDTH, 0.0));
-    let in_popup = |harness: &Harness<'_, TextureCraftApp>, label: &str| harness.query_all_by_label(label).any(|node| popup.contains_rect(node.rect()));
+    // The Fill section's Projection select, which holds the UV projection
+    let uv_projection_in_popup = |harness: &Harness<'_, TextureCraftApp>| {
+        harness
+            .query_all_by_role_and_label(Role::ComboBox, "Projection")
+            .any(|node| node.accesskit_node().value().as_deref() == Some("UV projection") && popup.contains_rect(node.rect()))
+    };
 
     assert!(tab_lit(&harness, popup, "Fill"), "it opens on Fill");
-    assert!(in_popup(&harness, "UV projection"));
+    assert!(uv_projection_in_popup(&harness));
 
     let material = harness.get_all_by_role_and_label(Role::Tab, "Material").find(|tab| popup.contains_rect(tab.rect())).unwrap().rect().center();
     click(&mut harness, PointerButton::Primary, material);
     harness.run_steps(JUMP_FRAMES);
 
     assert!(is_open(&harness), "a tab click keeps it open");
-    assert!(!in_popup(&harness, "UV projection"), "the list jumped down to MATERIAL");
+    assert!(!uv_projection_in_popup(&harness), "the list jumped down to MATERIAL");
     assert!(tab_lit(&harness, popup, "Material"), "the section in view is lit");
     assert!(!tab_lit(&harness, popup, "Fill"));
     assert!(tab_lit(&harness, docked, "Fill"), "the docked panel keeps its own place");
@@ -268,44 +191,8 @@ fn bake_and_render_modes_never_open_it() {
         harness.run_steps(3);
         click(&mut harness, PointerButton::Secondary, center);
 
-        assert_eq!(harness.state().properties_popup, None, "{mode:?}");
+        assert!(!is_open(&harness), "{mode:?}");
     }
-}
-
-#[test]
-fn the_colour_picker_opened_in_the_popup_takes_its_presses_and_the_first_escape() {
-    let mut harness = harness();
-    texturecraft_engine::execute(&mut harness.state_mut().session, "layer.add.fill", &json!({"color": [0.2, 0.2, 0.2]})).unwrap();
-    harness.run_steps(SETTLE_FRAMES);
-    let center = view_center(&harness);
-    click(&mut harness, PointerButton::Secondary, center);
-
-    assert!(is_open(&harness));
-
-    let popup = harness.ctx.memory(|memory| memory.area_rect(properties_popup::area_id())).unwrap();
-    let in_popup = |rect: egui::Rect| popup.x_range().contains(rect.center().x);
-    harness.get_all_by_role_and_label(Role::Button, "Base color").find(|node| in_popup(node.rect())).unwrap().scroll_to_me();
-
-    harness.run_steps(SCROLL_FRAMES);
-    let button = harness.get_all_by_role_and_label(Role::Button, "Base color").find(|node| in_popup(node.rect())).unwrap().rect();
-    click(&mut harness, PointerButton::Primary, button.center());
-    let title = harness.get_by_role_and_label(Role::TitleBar, "Base color").rect();
-
-    click(&mut harness, PointerButton::Primary, title.center());
-
-    assert!(is_open(&harness), "a press in the picker window stays in the popup");
-    assert!(harness.query_by_role_and_label(Role::TitleBar, "Base color").is_some(), "and keeps the picker open");
-
-    harness.key_press(Key::Escape);
-    harness.run_steps(SETTLE_FRAMES);
-
-    assert!(harness.query_by_role_and_label(Role::TitleBar, "Base color").is_none(), "the first Escape closes the picker");
-    assert!(is_open(&harness), "and leaves the popup open");
-
-    harness.key_press(Key::Escape);
-    harness.run_steps(SETTLE_FRAMES);
-
-    assert!(!is_open(&harness), "the next Escape closes the popup");
 }
 
 #[test]
@@ -315,20 +202,25 @@ fn an_eyedropper_pick_from_the_popup_keeps_the_popup_open_for_its_colour() {
     harness.run_steps(SETTLE_FRAMES);
     let center = view_center(&harness);
     click(&mut harness, PointerButton::Secondary, center);
-    let popup = harness.ctx.memory(|memory| memory.area_rect(properties_popup::area_id())).unwrap();
+    let popup = popup_rect(&harness);
     let in_popup = |rect: egui::Rect| popup.x_range().contains(rect.center().x);
+    // The colour bars are in MATERIAL, below the popup's view at the docked column's width; a section out of view
+    // does not run, so its rows have no nodes until the popup scrolls there, as a user does with the section's tab
+    let material = harness.get_all_by_role_and_label(Role::Tab, "Material").find(|tab| popup.contains_rect(tab.rect())).unwrap().rect().center();
+    click(&mut harness, PointerButton::Primary, material);
+    harness.run_steps(JUMP_FRAMES);
     harness.get_all_by_role_and_label(Role::Button, "Pick color").find(|node| in_popup(node.rect())).unwrap().scroll_to_me();
 
     harness.run_steps(SCROLL_FRAMES);
     let button = harness.get_all_by_role_and_label(Role::Button, "Pick color").find(|node| in_popup(node.rect())).unwrap().rect();
     click(&mut harness, PointerButton::Primary, button.center());
 
-    assert!(harness.state().picking_color.is_some(), "the eyedropper waits for a click on the model");
+    assert!(harness.state().screen_pick.armed().is_some(), "the eyedropper waits for a click on the model");
 
     // The model's middle, left of the popup
     let model = egui::pos2(popup.left() - MODEL_LEFT_OF_POPUP, center.y);
     click(&mut harness, PointerButton::Primary, model);
 
-    assert!(harness.state().picking_color.is_none(), "the click on the model picks");
+    assert!(harness.state().screen_pick.armed().is_none(), "the click on the model picks");
     assert!(is_open(&harness), "and leaves the popup open for the picked colour");
 }

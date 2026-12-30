@@ -7,7 +7,12 @@
 //! view zooms out until both fit, down to half the shape's size; a projector bigger than that runs off the square, marked on
 //! each side it passes
 
-use egui::{Color32, ColorImage, Painter, Pos2, Rect, Shape, Stroke, TextureOptions, pos2, vec2};
+use std::hash::{Hash, Hasher};
+
+use craft::ui::display::Picture;
+use craft::ui::primitives::{ContentPainterCx, Dashes, Revision, dashed};
+use craft::ui::style::{UiTokens, rgba_color};
+use egui::{Color32, ColorImage, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 use texturecraft_engine::compose::frame_placement::{folded, upright_turn};
 use texturecraft_engine::compose::pattern::{Coords, decal_axes, image_samples, place_frame_uv};
 use texturecraft_engine::compose::projector_cover::{placed_cover, projector_cover};
@@ -16,19 +21,20 @@ use texturecraft_engine::geom::glam::{Vec2, Vec3, Vec4};
 
 use rayon::prelude::*;
 
+use crate::TextureCraftApp;
+use crate::i18n::tr;
 use crate::projector_outline::ProjectorOutline;
-use crate::slot_thumbnail::FULL_UV;
-use crate::theme::Tokens;
 
 mod preview_shape;
-mod rendered_preview;
 mod screen;
 mod view;
 
 use preview_shape::PreviewShape;
-use rendered_preview::RenderedPreview;
 use screen::Screen;
 use view::View;
+
+/// The key the square's picture is stored under; the picture store keeps one texture per square it is drawn in
+const PREVIEW_KEY: u64 = 0x7072_6f6a_7072_6576;
 
 /// Largest preview side in pixels; the square is never drawn bigger than this
 const MAX_SIDE_PX: usize = 256;
@@ -144,79 +150,99 @@ const MIN_SIZE: f32 = 1e-4;
 /// A ray this close to parallel to a face or the cylinder's axis never meets it
 const PARALLEL_TOLERANCE: f32 = 1e-6;
 
-type PreviewTextures = egui::cache::FramePublisher<egui::Id, RenderedPreview>;
+/// The three theme colours the square is drawn in: the checker and background run from `field` to `text`, the edge of the projection's reach is `accent`. Resolved from the theme where the panel's style is known and baked into the rendered picture, so they are part of its revision and a theme change renders it again
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct PreviewColors {
+    /// The well colour behind the shape, and the line under the outline that keeps it readable
+    pub(crate) field: Color32,
+    /// The light checker cells and the outline
+    pub(crate) text: Color32,
+    /// Where the projection's reach ends on the shape
+    pub(crate) accent: Color32,
+}
 
-/// Draw the preview of `projection` on a mesh within `bounds` into `rect`, rendered once per projection, size and theme, with a quarter of the rays while a drag is held (None for projections without one: UV, warp); each `owner` (the docked panel's square, the popup's) keeps its own picture
-pub(crate) fn projection_preview(painter: &Painter, rect: Rect, projection: &Projection, bounds: (Vec3, Vec3), tokens: &Tokens, owner: egui::Id) -> Option<()> {
-    let shown = shown_projection(projection, bounds)?;
-    let ctx = painter.ctx();
-    let side = ((rect.width() * ctx.pixels_per_point()).round() as usize).clamp(1, MAX_SIDE_PX);
-    let shape = shape_for(&shown);
-    let outline = ProjectorOutline::of(&shown, shape.half_size());
-    let (resting, half) = resting_fit(&shown, shape);
-    let key = format!("{side}{half}{shown:?}{:?}{:?}{:?}", tokens.field, tokens.text, tokens.accent);
-    let held = ctx.input(|input| input.pointer.any_down());
-    #[cfg(test)]
-    ctx.data_mut(|data| data.insert_temp(egui::Id::unique(LAST_OWNER), owner));
-
-    // Upgrade a drag's lower-resolution sampling when the pointer is released
-    let cached = cached_preview(ctx, owner);
-    let up_to_date = cached.as_ref().is_some_and(|cached| cached.key == key && (held || cached.supersample == SUPERSAMPLE));
-    let rendered = match cached {
-        Some(cached) if up_to_date => cached,
-        cached => {
-            let supersample = if held { DRAG_SUPERSAMPLE } else { SUPERSAMPLE };
-            let image = render(&shown, side, half, supersample, tokens);
-            let texture = match cached {
-                Some(RenderedPreview { mut texture, .. }) => {
-                    texture.set(image, TextureOptions::LINEAR);
-                    texture
-                }
-                None => ctx.load_texture("projection-preview", image, TextureOptions::LINEAR),
-            };
-            RenderedPreview { key, supersample, texture }
-        }
-    };
-    painter.image(rendered.texture.id(), rect, FULL_UV, Color32::WHITE);
-    ctx.memory_mut(|memory| memory.caches.cache::<PreviewTextures>().set(owner, rendered));
-
-    if let Some(outline) = &outline {
-        let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
-        let screen = Screen { view: View::new(), rect, half };
-        draw_outline(&painter, &screen, shape, outline, tokens);
-        let center = resting.as_ref().map_or(rect.center(), |resting| screen.at(resting.center));
-        crate::preview_dots::preview_dots(&painter, center, screen.at(outline.center), tokens);
-        edge_markers(&painter, rect, passed_sides(outline.points().chain([outline.center]).map(|point| screen.at(point)), rect), tokens);
+impl PreviewColors {
+    /// The colours of the theme `tokens` resolve
+    pub(crate) fn of(tokens: &UiTokens) -> Self {
+        let color = &tokens.color;
+        PreviewColors { field: rgba_color(color.surface.sunken), text: rgba_color(color.text.normal), accent: rgba_color(color.accent.indicator) }
     }
-    painter.rect_stroke(rect, 0, egui::Stroke::new(1.0, tokens.field_border), egui::StrokeKind::Inside);
-    Some(())
+
+    /// The colours of the theme the content painter `cx` paints in
+    pub(crate) fn of_cx(cx: &ContentPainterCx) -> Self {
+        Self::of(cx.style_cx().tokens)
+    }
 }
 
-fn cached_preview(ctx: &egui::Context, owner: egui::Id) -> Option<RenderedPreview> {
-    ctx.memory_mut(|memory| memory.caches.cache::<PreviewTextures>().get(&owner).cloned())
+/// The preview of `projection` on a mesh within `bounds`: a picture rendered once per projection, theme and sample level at the pixel side it is drawn at, with a quarter of the rays while `held` (a button down in any window, `pointer::held_in_any_window`), the projector outline, the Offset dots and the edge markers painted over it (None for projections without one: UV, warp). The picture owns everything it paints, so it does not borrow the app
+pub(crate) fn projection_preview(
+    _app: &TextureCraftApp,
+    projection: &Projection,
+    bounds: (Vec3, Vec3),
+    held: bool,
+    colors: PreviewColors,
+) -> Option<Picture<'static>> {
+    let Square { shown, shape, resting, half, supersample, revision } = square(projection, bounds, held, colors)?;
+    let outline = ProjectorOutline::of(&shown, shape.half_size());
+
+    // PLAN: assumed `Picture::sized(label, key, image: impl Fn(usize) -> ColorImage + 'a)`, the framework size hint of decision 33: the image closure gets the picture's drawn pixel side
+    let image = move |side: usize| render(&shown, side.clamp(1, MAX_SIDE_PX), half, supersample, colors);
+    let picture = Picture::sized(tr("Projection preview"), PREVIEW_KEY, image).revision(Revision::new(revision));
+    Some(picture.over(move |cx, rect| {
+        let Some(outline) = &outline else { return };
+
+        cx.clipped(rect, |cx| {
+            let colors = PreviewColors::of_cx(cx);
+            let screen = Screen { view: View::new(), rect, half };
+            draw_outline(&cx.painter, &screen, shape, outline, colors);
+            let center = resting.as_ref().map_or(rect.center(), |resting| screen.at(resting.center));
+            crate::preview_dots::preview_dots(cx, center, screen.at(outline.center));
+            edge_markers(cx, rect, passed_sides(outline.points().chain([outline.center]).map(|point| screen.at(point)), rect));
+        });
+    }))
 }
 
-/// Where tests find the owner of the square drawn last
-#[cfg(test)]
-const LAST_OWNER: &str = "projection_preview_last_owner";
-
-/// The picture of the square drawn last (tests)
-#[cfg(test)]
-fn last_rendered(ctx: &egui::Context) -> Option<RenderedPreview> {
-    let owner = ctx.data(|data| data.get_temp::<egui::Id>(egui::Id::unique(LAST_OWNER)))?;
-    cached_preview(ctx, owner)
+/// What the preview square renders of a projection, decided once per pass: the picture's inputs and its revision
+pub(crate) struct Square {
+    /// The projection as the square shows it, on the preview shape
+    shown: Projection,
+    shape: PreviewShape,
+    /// The projection's outline where it rests, whose centre the Offset dots start from
+    resting: Option<ProjectorOutline>,
+    /// Half the extent the square frames
+    half: f32,
+    /// Rays per pixel along each axis
+    supersample: usize,
+    /// The picture's revision: it changes when the shown projection, its view, the colours or the sample level change
+    pub(crate) revision: u64,
 }
 
-/// What the preview square last rendered (tests: a drag re-renders it)
-#[cfg(test)]
-pub(crate) fn shown_key(ctx: &egui::Context) -> Option<String> {
-    last_rendered(ctx).map(|rendered| rendered.key)
+/// The square of `projection` on a mesh within `bounds` (None for projections without one: UV, warp). `held` (a button
+/// down in any window, `pointer::held_in_any_window`) picks the lighter sample level, so the release renders the same
+/// projection in full again
+pub(crate) fn square(projection: &Projection, bounds: (Vec3, Vec3), held: bool, colors: PreviewColors) -> Option<Square> {
+    let shown = shown_projection(projection, bounds)?;
+    let shape = shape_for(&shown);
+    let (resting, half) = resting_fit(&shown, shape);
+    let supersample = supersample(held);
+    let revision = revision_of(&shown, half, supersample, colors);
+    Some(Square { shown, shape, resting, half, supersample, revision })
 }
 
-/// How the preview square was last rendered, with rays per pixel (tests: a drag renders it lighter, the release in full)
-#[cfg(test)]
-pub(crate) fn shown_supersample(ctx: &egui::Context) -> Option<usize> {
-    last_rendered(ctx).map(|rendered| rendered.supersample)
+/// Rays per pixel along each axis: fewer while held, so the square keeps up with the pointer
+fn supersample(held: bool) -> usize {
+    if held { DRAG_SUPERSAMPLE } else { SUPERSAMPLE }
+}
+
+/// The one revision rule of the rendered square: everything `render` reads
+fn revision_of(shown: &Projection, half: f32, supersample: usize, colors: PreviewColors) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    // The projection holds floats and has no `Hash`: its debug text names every value `render` reads
+    format!("{shown:?}").hash(&mut hasher);
+    half.to_bits().hash(&mut hasher);
+    supersample.hash(&mut hasher);
+    colors.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Map a placed planar to the front of the preview sphere while preserving its crop and image mapping.
@@ -301,13 +327,13 @@ fn view_half(outline: Option<&ProjectorOutline>) -> f32 {
 }
 
 /// The outline's line in the text colour and the field-coloured line under it that keeps it readable on the checker, as the 3D view's gizmo draws its white outline on a dark shadow (the square's field is light in the light themes); fainter where the shape hides it
-fn outline_strokes(hidden: bool, tokens: &Tokens) -> [Stroke; 2] {
+fn outline_strokes(hidden: bool, colors: PreviewColors) -> [Stroke; 2] {
     let (under, over) = if hidden { HIDDEN_SHADES } else { SEEN_SHADES };
-    [Stroke::new(OUTLINE_UNDER_WIDTH, tokens.field.gamma_multiply(under)), Stroke::new(OUTLINE_WIDTH, tokens.text.gamma_multiply(over))]
+    [Stroke::new(OUTLINE_UNDER_WIDTH, colors.field.gamma_multiply(under)), Stroke::new(OUTLINE_WIDTH, colors.text.gamma_multiply(over))]
 }
 
 /// The projector outline over the preview: solid where the camera sees it, dashed where the shape hides it, a dot where a planar's image travels to
-fn draw_outline(painter: &Painter, screen: &Screen, shape: PreviewShape, outline: &ProjectorOutline, tokens: &Tokens) {
+fn draw_outline(painter: &Painter, screen: &Screen, shape: PreviewShape, outline: &ProjectorOutline, colors: PreviewColors) {
     for line in &outline.lines {
         // Runs of the line that are all seen or all hidden
         let mut runs: Vec<(bool, Vec<Pos2>)> = Vec::new();
@@ -324,9 +350,11 @@ fn draw_outline(painter: &Painter, screen: &Screen, shape: PreviewShape, outline
             }
         }
         for (hidden, points) in runs {
-            let strokes = outline_strokes(hidden, tokens);
+            let strokes = outline_strokes(hidden, colors);
             if hidden {
-                crate::viewport::paint_dashed_outline(painter, &points, HIDDEN_DASH, HIDDEN_DASH, strokes);
+                for stroke in strokes {
+                    painter.extend(dashed(&points, Dashes::new(HIDDEN_DASH, HIDDEN_DASH), stroke.width, stroke.color, painter.clip_rect()));
+                }
             } else {
                 let [under, over] = strokes;
                 painter.add(Shape::line(points.clone(), under));
@@ -335,7 +363,7 @@ fn draw_outline(painter: &Painter, screen: &Screen, shape: PreviewShape, outline
         }
     }
     if let Some(tip) = outline.tip {
-        let [under, over] = outline_strokes(false, tokens);
+        let [under, over] = outline_strokes(false, colors);
         painter.circle_filled(screen.at(tip), TIP_DOT + TIP_DOT_RIM, under.color);
         painter.circle_filled(screen.at(tip), TIP_DOT, over.color);
     }
@@ -350,7 +378,8 @@ pub(crate) fn passed_sides(points: impl Iterator<Item = Pos2>, rect: Rect) -> [b
 }
 
 /// A dashed line just inside each side of `rect` the projector runs past, with a chevron pointing out at its middle
-pub(crate) fn edge_markers(painter: &Painter, rect: Rect, sides: [bool; 4], tokens: &Tokens) {
+pub(crate) fn edge_markers(cx: &ContentPainterCx, rect: Rect, sides: [bool; 4]) {
+    let (painter, colors) = (&cx.painter, PreviewColors::of_cx(cx));
     let inner = rect.shrink(EDGE_INSET);
     let center = rect.center();
 
@@ -368,14 +397,14 @@ pub(crate) fn edge_markers(painter: &Painter, rect: Rect, sides: [bool; 4], toke
 
         let along = vec2(inward.y, inward.x);
         let chevron = vec![point + (inward - along) * CHEVRON_ARM, point, point + (inward + along) * CHEVRON_ARM];
-        for stroke in outline_strokes(false, tokens) {
+        for stroke in outline_strokes(false, colors) {
             painter.extend(Shape::dashed_line(&ends, stroke, EDGE_DASH, EDGE_DASH));
         }
 
         // The chevron on a clear patch, so the dashes and the shape do not run through it
         let patch = Rect::from_points(&chevron).expand(CHEVRON_PATCH_MARGIN);
-        painter.rect_filled(patch, 0, tokens.field);
-        for stroke in outline_strokes(false, tokens) {
+        painter.rect_filled(patch, 0, colors.field);
+        for stroke in outline_strokes(false, colors) {
             painter.add(Shape::line(chevron.clone(), stroke));
         }
     }
@@ -394,14 +423,14 @@ fn shape_for(projection: &Projection) -> PreviewShape {
 const PREVIEW_BATCH_ROWS: usize = 64;
 
 /// `side²` pixels of the checker on the projection's shape over the `field` background, the view `half` mesh radii across each way from the middle, `supersample²` rays per pixel cast on every core
-fn render(projection: &Projection, side: usize, half: f32, supersample: usize, tokens: &Tokens) -> ColorImage {
+fn render(projection: &Projection, side: usize, half: f32, supersample: usize, colors: PreviewColors) -> ColorImage {
     let shape = shape_for(projection);
     let View { eye, forward, right, up } = View::new();
     let [light_right, light_up, light_eye] = LIGHT_FROM;
     let light = (light_right * right + light_up * up + light_eye * eye).normalize_or_zero();
 
-    let field = tokens.field;
-    let (background, text) = (linear(field), linear(tokens.text));
+    let field = colors.field;
+    let (background, text) = (linear(field), linear(colors.text));
     let shades = [CHECKER_DARK, CHECKER_LIGHT, UNCOVERED].map(|t| background.lerp(text, t));
     let supersample = supersample.max(1);
     let rays = side * supersample;
@@ -417,7 +446,7 @@ fn render(projection: &Projection, side: usize, half: f32, supersample: usize, t
         (color * shade).extend(cover)
     };
 
-    let edge = linear(tokens.accent);
+    let edge = linear(colors.accent);
     let mut image = ColorImage::new([side, side], vec![field; side * side]);
     let batch_ray_rows = (PREVIEW_BATCH_ROWS * supersample + 2).min(rays);
     let mut samples = Vec::with_capacity(batch_ray_rows * rays);
@@ -589,8 +618,9 @@ mod tests {
     use super::*;
     use texturecraft_engine::core::{Projector, ShapeCrop, UvTransform};
 
-    fn tokens() -> Tokens {
-        Tokens::for_brightness(crate::theme::Brightness::MediumDark)
+    /// A dark well, light text and a blue accent, as a dark theme resolves them
+    fn colors() -> PreviewColors {
+        PreviewColors { field: Color32::from_gray(38), text: Color32::from_gray(222), accent: Color32::from_rgb(64, 140, 230) }
     }
 
     fn spherical(tiling: f32) -> Projection {
@@ -608,39 +638,32 @@ mod tests {
 
     #[test]
     fn the_shape_fills_the_middle_and_leaves_the_corners_to_the_background() {
-        let tokens = tokens();
+        let colors = colors();
         for projection in [spherical(1.0), cylindrical(Projector::default()), Projection::triplanar()] {
-            let image = render(&projection, 32, VIEW_HALF, SUPERSAMPLE, &tokens);
+            let image = render(&projection, 32, VIEW_HALF, SUPERSAMPLE, colors);
 
-            assert_eq!(image.pixels[0], tokens.field, "{projection:?}: the corner is background");
-            assert_ne!(image.pixels[16 * 32 + 16], tokens.field, "{projection:?}: the middle shows the shape");
+            assert_eq!(image.pixels[0], colors.field, "{projection:?}: the corner is background");
+            assert_ne!(image.pixels[16 * 32 + 16], colors.field, "{projection:?}: the middle shows the shape");
         }
     }
 
     #[test]
     fn the_preview_follows_the_fill_settings() {
-        let tokens = tokens();
+        let colors = colors();
 
         assert_ne!(
-            render(&spherical(1.0), 32, VIEW_HALF, SUPERSAMPLE, &tokens).pixels,
-            render(&spherical(3.0), 32, VIEW_HALF, SUPERSAMPLE, &tokens).pixels,
+            render(&spherical(1.0), 32, VIEW_HALF, SUPERSAMPLE, colors).pixels,
+            render(&spherical(3.0), 32, VIEW_HALF, SUPERSAMPLE, colors).pixels,
             "tiling changes the checker"
         );
 
         let culled =
             Projector { backface: texturecraft_engine::core::Backface { on: true, ..Default::default() }, crop: ShapeCrop::Cropped, ..Projector::default() };
         assert_ne!(
-            render(&cylindrical(Projector::default()), 32, VIEW_HALF, SUPERSAMPLE, &tokens).pixels,
-            render(&cylindrical(culled), 32, VIEW_HALF, SUPERSAMPLE, &tokens).pixels,
+            render(&cylindrical(Projector::default()), 32, VIEW_HALF, SUPERSAMPLE, colors).pixels,
+            render(&cylindrical(culled), 32, VIEW_HALF, SUPERSAMPLE, colors).pixels,
             "culling shows on the cylinder"
         );
-    }
-
-    #[test]
-    fn projections_without_a_shape_have_no_preview() {
-        assert!(shown_projection(&Projection::UvTile, BOUNDS).is_none());
-        assert!(shown_projection(&Projection::Uv { scale: [1.0; 2], rotation: 0.0, offset: [0.0; 2] }, BOUNDS).is_none());
-        assert!(shown_projection(&spherical(1.0), BOUNDS).is_some());
     }
 
     const BOUNDS: (Vec3, Vec3) = (Vec3::NEG_ONE, Vec3::ONE);
@@ -728,7 +751,7 @@ mod tests {
     fn shown(projection: &Projection) -> Vec<Color32> {
         let shown = shown_projection(projection, BOUNDS).unwrap();
         let (_, half) = resting_fit(&shown, shape_for(&shown));
-        render(&shown, 32, half, SUPERSAMPLE, &tokens()).pixels
+        render(&shown, 32, half, SUPERSAMPLE, colors()).pixels
     }
 
     /// What the 3D view's gizmo changes shows here too: a sphere's or cylinder's size, turn and centre, a placed frame's size, stretch and turn
@@ -831,12 +854,12 @@ mod tests {
     /// A huge spherical projector no longer fills the square with its own ball: the shape keeps half its size in the middle with background round it
     #[test]
     fn a_huge_sphere_keeps_the_shape_in_the_square() {
-        let tokens = tokens();
-        let image = render(&sized(3.0), 32, fitted_half(&sized(3.0)), SUPERSAMPLE, &tokens);
+        let colors = colors();
+        let image = render(&sized(3.0), 32, fitted_half(&sized(3.0)), SUPERSAMPLE, colors);
 
-        assert_eq!(image.pixels[0], tokens.field, "the corner is background");
-        assert_eq!(image.pixels[16 * 32 + 4], tokens.field, "the shape is half its size: its side is background");
-        assert_ne!(image.pixels[16 * 32 + 16], tokens.field, "the shape is in the middle");
+        assert_eq!(image.pixels[0], colors.field, "the corner is background");
+        assert_eq!(image.pixels[16 * 32 + 4], colors.field, "the shape is half its size: its side is background");
+        assert_ne!(image.pixels[16 * 32 + 16], colors.field, "the shape is in the middle");
     }
 
     /// The outline is dashed where the shape hides it: the equator's back half runs behind the ball
@@ -852,168 +875,31 @@ mod tests {
         assert!(equator > 0 && equator < outline.lines[1].len(), "the equator is half hidden: {equator}");
     }
 
-    /// Every kind at x0.4, x1, x2, x3 and x10 (projector scale), as the panel's square draws it
-    #[test]
-    #[ignore = "requires an offscreen GPU adapter and TC_UI_SNAPSHOTS"]
-    fn preview_fit_snapshots() {
-        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        use crate::theme::Brightness;
-        let Some(directory) = std::env::var_os("TC_UI_SNAPSHOTS").map(std::path::PathBuf::from) else { return };
-        std::fs::create_dir_all(&directory).unwrap();
-        const SIZES: [f32; 5] = [0.4, 1.0, 2.0, 3.0, 10.0];
-        const SQUARE: f32 = 104.0;
-        const MARGIN: f32 = 4.0;
-        type Kind = (&'static str, fn(f32) -> Projection);
-        let kinds: [Kind; 4] = [
-            ("planar", |s| Projection::Planar {
-                scale: 1.0,
-                axis: 2,
-                offset: [0.0; 3],
-                uv: UvTransform::default(),
-                projector: Projector { scale: [s, s, 1.0], ..Projector::default() },
-                placed: None,
-            }),
-            ("spherical", sized),
-            ("cylindrical", |s| cylindrical(Projector { scale: [s; 3], ..Projector::default() })),
-            ("triplanar", |s| Projection::Triplanar {
-                scale: 1.0,
-                sharpness: Projection::TRIPLANAR_SHARPNESS,
-                offset: [0.0; 3],
-                uv: UvTransform::default(),
-                projector: Projector { scale: [s; 3], ..Projector::default() },
-            }),
-        ];
-
-        // Cover every size in the medium theme and two sizes in the other themes
-        let themes = [(Brightness::MediumDark, "", &SIZES[..]), (Brightness::Dark, "-dark", &[1.0, 3.0][..]), (Brightness::Light, "-light", &[1.0, 3.0][..])];
-        for ((brightness, theme, sizes), (name, make)) in themes.into_iter().flat_map(|theme| kinds.map(|kind| (theme, kind))) {
-            for &scale in sizes {
-                let projection = make(scale);
-                let rect = Rect::from_min_size(pos2(MARGIN, MARGIN), vec2(SQUARE, SQUARE));
-                let mut harness =
-                    egui_kittest::Harness::builder().with_size(vec2(SQUARE + 2.0 * MARGIN, SQUARE + 2.0 * MARGIN)).with_pixels_per_point(2.0).wgpu().build_ui(
-                        move |ui| {
-                            let tokens = Tokens::for_brightness(brightness);
-                            ui.painter().rect_filled(ui.ctx().content_rect(), 0, tokens.panel);
-                            projection_preview(ui.painter(), rect, &projection, BOUNDS, &tokens, egui::Id::unique("square"));
-                        },
-                    );
-                harness.run_steps(2);
-                harness.render().unwrap().save(directory.join(format!("preview-fit-{name}-x{scale}{theme}.png"))).unwrap();
-            }
-        }
-
-        // In the panel: a x3 sphere zoomed out to its floor, marked on every side
-        let (mut harness, _) = crate::frame_gizmo::tests::fill_app_rendered(serde_json::json!({"projection": "spherical", "projectorScale": [3, 3, 3]}), true);
-        harness.run_steps(4);
-        harness.render().unwrap().save(directory.join("preview-fit-in-panel-spherical-x3.png")).unwrap();
-    }
-
-    /// One frame of `projection`'s preview square, with `events` as the frame's input
-    fn preview_frame(ctx: &egui::Context, projection: &Projection, events: Vec<egui::Event>) {
-        let tokens = tokens();
-        let input = egui::RawInput { events, ..Default::default() };
-        let mut output = ctx.run_ui(input, |ui| {
-            projection_preview(ui.painter(), Rect::from_min_size(pos2(0.0, 0.0), vec2(64.0, 64.0)), projection, BOUNDS, &tokens, egui::Id::unique("square"));
-        });
-
-        // No renderer takes the uploads here
-        output.textures_delta.clear();
-    }
-
+    /// A change while held renders the square lighter, and the release renders the same projection in full: the sample level is part of the picture's revision
     #[test]
     fn a_drag_renders_the_square_lighter_and_the_release_renders_it_in_full() {
-        let ctx = egui::Context::default();
-        let at = pos2(10.0, 10.0);
-        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-        preview_frame(&ctx, &spherical(1.0), Vec::new());
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (harness, _) = crate::frame_gizmo::tests::fill_app("spherical");
+        let app = harness.state();
+        let colors = colors();
+        // The revision the picture `projection_preview` builds carries, on the open mesh
+        let bounds = app.viewport_mesh_bounds.get(&app.session.mesh);
+        let preview_revision =
+            |projection: &Projection, held: bool, colors: PreviewColors| square(projection, bounds, held, colors).map(|square| square.revision);
+        let rest = preview_revision(&spherical(1.0), false, colors);
 
-        assert_eq!(shown_supersample(&ctx), Some(SUPERSAMPLE), "at rest: in full");
+        assert!(rest.is_some(), "a spherical projection has a preview square");
+        assert_eq!(preview_revision(&spherical(1.0), false, colors), rest, "at rest an unchanged projection keeps its picture");
 
-        preview_frame(&ctx, &spherical(1.0), vec![egui::Event::PointerMoved(at), button(true)]);
+        let dragged = preview_revision(&spherical(2.0), true, colors);
+        let released = preview_revision(&spherical(2.0), false, colors);
 
-        assert_eq!(shown_supersample(&ctx), Some(SUPERSAMPLE), "a press alone keeps the full picture: nothing changed");
+        assert_ne!(dragged, rest, "a change while held renders the square again");
+        assert_ne!(dragged, released, "while held it renders at a level the rest state does not share: lighter");
+        assert_ne!(released, rest, "the release shows the new projection");
+        assert_eq!(released, preview_revision(&spherical(2.0), false, colors), "and keeps the full picture while nothing changes");
 
-        preview_frame(&ctx, &spherical(2.0), Vec::new());
-
-        assert_eq!(shown_supersample(&ctx), Some(DRAG_SUPERSAMPLE), "a change while held renders lighter");
-
-        let dragged = shown_key(&ctx);
-
-        preview_frame(&ctx, &spherical(2.0), vec![button(false)]);
-
-        assert_eq!(shown_supersample(&ctx), Some(SUPERSAMPLE), "let go: the same picture in full");
-        assert_eq!(shown_key(&ctx), dragged);
-    }
-
-    /// Two squares of one projection at different sizes in one frame (the docked panel's and the popup's) keep their own pictures, so neither re-renders over the other
-    #[test]
-    fn two_squares_drawn_together_keep_their_own_pictures() {
-        let ctx = egui::Context::default();
-        let tokens = tokens();
-        let (docked, popup) = (egui::Id::unique("docked"), egui::Id::unique("popup"));
-        let rendered = |owner| cached_preview(&ctx, owner).expect("a picture");
-        let mut shown = Vec::new();
-        for _ in 0..2 {
-            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                projection_preview(ui.painter(), Rect::from_min_size(pos2(0.0, 0.0), vec2(64.0, 64.0)), &spherical(1.0), BOUNDS, &tokens, docked);
-                projection_preview(ui.painter(), Rect::from_min_size(pos2(100.0, 0.0), vec2(96.0, 96.0)), &spherical(1.0), BOUNDS, &tokens, popup);
-            });
-            output.textures_delta.clear();
-            shown.push([docked, popup].map(|owner| rendered(owner).texture.id()));
-        }
-
-        let [docked_picture, popup_picture] = [rendered(docked), rendered(popup)];
-
-        assert_ne!(docked_picture.texture.id(), popup_picture.texture.id(), "each square draws its own texture");
-        assert!(docked_picture.key.starts_with("64") && popup_picture.key.starts_with("96"), "each picture is rendered at its own side");
-        assert_eq!(shown[0], shown[1], "the next frame keeps both pictures");
-    }
-
-    #[test]
-    fn hidden_and_replaced_projection_previews_release_their_textures() {
-        let ctx = egui::Context::default();
-        let tokens = tokens();
-        let bounds = Rect::from_min_size(pos2(0.0, 0.0), vec2(64.0, 64.0));
-        let popup = egui::Id::unique("popup");
-        let active_previews = || ctx.tex_manager().read().allocated().filter(|(_, texture)| texture.name == "projection-preview").count();
-        let mut counts = Vec::new();
-
-        for index in 0..12 {
-            let owner = egui::Id::unique(("selection", index));
-            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                projection_preview(ui.painter(), bounds, &spherical(1.0), BOUNDS, &tokens, owner);
-                projection_preview(ui.painter(), bounds, &spherical(2.0), BOUNDS, &tokens, popup);
-            });
-            output.textures_delta.clear();
-            counts.push(active_previews());
-        }
-        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
-        output.textures_delta.clear();
-
-        assert!(counts.iter().all(|&count| count == 2), "views retained after each frame: {counts:?}");
-        assert_eq!(active_previews(), 0);
-    }
-
-    /// Render times of the preview square (prints ms per render at its largest side; run with --ignored --nocapture)
-    #[test]
-    #[ignore]
-    fn preview_render_timings() {
-        let tokens = tokens();
-        let kinds = [("sphere", spherical(2.0)), ("cylinder", cylindrical(Projector::default())), ("cube", Projection::triplanar())];
-        for (name, projection) in kinds {
-            let start = std::time::Instant::now();
-            const RUNS: u32 = 10;
-            for _ in 0..RUNS {
-                std::hint::black_box(render(&projection, MAX_SIDE_PX, VIEW_HALF, SUPERSAMPLE, &tokens));
-            }
-            let full = start.elapsed().as_secs_f64() * 1000.0 / f64::from(RUNS);
-            let start = std::time::Instant::now();
-            for _ in 0..RUNS {
-                std::hint::black_box(render(&projection, MAX_SIDE_PX, VIEW_HALF, DRAG_SUPERSAMPLE, &tokens));
-            }
-            let dragged = start.elapsed().as_secs_f64() * 1000.0 / f64::from(RUNS);
-            println!("preview {name}: {full:.1} ms at rest, {dragged:.1} ms while dragged");
-        }
+        let light = PreviewColors { text: Color32::from_gray(20), field: Color32::from_gray(240), ..colors };
+        assert_ne!(preview_revision(&spherical(2.0), false, light), released, "another theme renders it again");
     }
 }

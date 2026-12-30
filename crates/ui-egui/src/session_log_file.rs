@@ -72,7 +72,7 @@ impl SessionLogFile {
             self.cursor = 0;
         }
         for (occurrence, entry) in log.entries_after(self.cursor) {
-            let text = crate::windows::log_text(std::slice::from_ref(entry));
+            let text = crate::log_panel::log_text(std::slice::from_ref(entry));
             let line = text.split_once('\n').map(|(_, line)| line).unwrap_or_default();
 
             // Keep one previous segment when the active log rolls

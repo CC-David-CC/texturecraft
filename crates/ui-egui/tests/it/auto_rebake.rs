@@ -41,13 +41,14 @@ fn a_settings_change_rebakes_only_the_auto_rebake_map_without_a_toast() {
     super::step_until(&mut harness, "the rebake", |app| app.bake.is_some());
     super::step_until(&mut harness, "the end of the rebake", |app| app.bake.is_none());
 
+    harness.run_steps(1);
+    assert!(super::notices(&harness).is_empty(), "a rebake that went well is quiet");
     let app = harness.state();
     assert!(app.session.doc.project.texture_sets[0].bake_sources.contains_key(&BakedMap::Position), "the rebake records what it read");
     assert!(app.session.bake_changes(0, BakedMap::Position).is_empty(), "{:?}", app.session.bake_changes(0, BakedMap::Position));
     assert!(std::sync::Arc::ptr_eq(&app.session.baked(0).unwrap().maps[&BakedMap::Id], &id_before), "the ID map was not baked again");
     let rows: Vec<_> = app.session.bake_log.maps.iter().map(|row| (row.map, row.state.clone())).collect();
     assert_eq!(rows, [(BakedMap::Position, BakeMapState::Baked)]);
-    assert!(app.toasts.is_empty(), "a rebake that went well is quiet");
 }
 
 #[test]
@@ -134,11 +135,12 @@ fn a_skew_stroke_rebakes_the_auto_rebake_map_inside_the_stroke() {
     super::step_until(&mut harness, "the rebake", |app| app.bake.is_some());
     super::step_until(&mut harness, "the end of the rebake", |app| app.bake.is_none());
 
+    harness.run_steps(1);
+    assert!(super::notices(&harness).is_empty(), "a rebake that went well is quiet");
     let app = harness.state();
     assert!(app.session.auto_rebake_painted().is_empty(), "the rebake took the stroke");
     let rows: Vec<_> = app.session.bake_log.maps.iter().map(|row| (row.map, row.state.clone())).collect();
     assert_eq!(rows, [(BakedMap::Position, BakeMapState::Baked)]);
-    assert!(app.toasts.is_empty(), "a rebake that went well is quiet");
 }
 
 #[test]
@@ -149,17 +151,15 @@ fn the_rows_icon_turns_auto_rebake_on_for_its_map_and_off_again() {
     let auto_rebake = |harness: &Harness<'static, TextureCraftApp>| harness.state().session.doc.project.texture_sets[0].auto_rebake;
     assert_eq!(auto_rebake(&harness), Some(BakedMap::Position));
 
-    assert!(harness.query_by_label("Auto-rebake Normal").is_none(), "off: shown only on a hovered, focused or selected row");
-    harness.get_by_role_and_label(egui::Role::Button, "Normal").hover();
-    harness.run_steps(2);
-    harness.get_by_label("Auto-rebake Normal");
+    // Every row offers its icon to a screen reader; it is painted on a hovered, focused or selected row
+    harness.get_by_role_and_label(egui::Role::Switch, "Auto-rebake Normal");
 
-    // ID is the selected row (the first checked map), which shows its icons
-    harness.get_by_label("Auto-rebake ID").click();
+    // ID is the selected row (the first checked map), which shows its icons; the hovered icon's tooltip carries its name too
+    harness.get_by_role_and_label(egui::Role::Switch, "Auto-rebake ID").click();
     harness.run_steps(2);
     assert_eq!(auto_rebake(&harness), Some(BakedMap::Id), "one map per set: ID replaces Position");
 
-    harness.get_by_label("Auto-rebake ID").click();
+    harness.get_by_role_and_label(egui::Role::Switch, "Auto-rebake ID").click();
     harness.run_steps(2);
     assert_eq!(auto_rebake(&harness), None);
 }

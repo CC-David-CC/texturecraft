@@ -4,14 +4,20 @@
 //! how big). Switching to one touches nothing else: not the mode, the zoom, the wireframes, the
 //! windows or the shelf. The layouts persist with `UiState`, so they work in the browser too.
 
+use craft::ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft::ui::dialog::{DialogId, DialogResult, PromptChoice, PromptKind, StackDialog as _, StandardPrompt, dialog_id};
+use craft::ui::form::Field;
+use craft::ui::patterns::form_dialogs::{FormDialog, HostedListManager, ListManagerAction, ListManagerEntry, ListManagerWords};
+use craft::ui::runtime::env::Env;
+use craft::ui::runtime::words::CommonWords;
+use craft::ui::text::TextField;
+
 use crate::TextureCraftApp;
 use crate::i18n::{tr, trf};
 pub use crate::layout_dialog::LayoutDialog;
 pub use crate::name_error::NameError;
 pub use crate::named_layout::NamedLayout;
 use crate::state::UiState;
-use crate::theme::caption;
-use crate::windows::dialog;
 
 impl UiState {
     fn named_layout_index(&self, name: &str) -> Option<usize> {
@@ -53,8 +59,8 @@ impl UiState {
         self.dock = current;
         self.inactive_mode_dock = other;
 
-        // A popup open against the rail shows a panel of the old arrangement
-        self.rail_panel = None;
+        // A flyout open against the rail shows a panel of the old arrangement
+        self.flyout = None;
         true
     }
 
@@ -80,182 +86,165 @@ impl UiState {
     }
 }
 
-/// The save, overwrite and manage dialogs
-pub(crate) fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
-    forget_finished_focus(app, ctx);
-    let Some(shown) = app.ui.layout_dialog.clone() else { return };
+/// The command key of the Manage Layouts list: the host knows the list's dialog by it
+const MANAGE_KEY: &str = "ui.layout.manage";
+/// The instances of the two questions, which keep their answers apart from the app's other prompts
+const REPLACE_INSTANCE: &str = "layout-replace";
+const DELETE_INSTANCE: &str = "layout-delete";
 
+fn manage_id() -> DialogId {
+    dialog_id(MANAGE_KEY)
+}
+
+/// The id the replace question has on the host, from the prompt's own instance scheme
+fn replace_id() -> DialogId {
+    StandardPrompt::new(PromptKind::Custom).instance(REPLACE_INSTANCE).id()
+}
+
+/// The id the delete question has on the host, from the prompt's own instance scheme
+fn delete_id() -> DialogId {
+    StandardPrompt::confirm_delete(Vec::<String>::new(), 0).instance(DELETE_INSTANCE).id()
+}
+
+/// The save, replace and manage dialogs of `app.ui.layout_dialog`. The Save form is shown here; the replace question,
+/// the list and its delete question live on `app.framework_dialogs`, which this matches to the state on every pass:
+/// answers first, then what the state names is opened and what it no longer names is closed (a reset or a loaded
+/// layout file clears the state from outside, `UiState::adopt_layout`). Each step reads the host's records, not the
+/// frame's input, so a second pass of a frame finds the host already matched and changes nothing.
+pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
+    take_answers(app);
+    if let Some(LayoutDialog::Save(name)) = app.ui.layout_dialog.clone() {
+        save_dialog(app, ui, name);
+    }
+    match_host(app, ui);
+}
+
+/// Applies what the hosted dialogs answered since the last pass. An answer for a state that has moved on (a question
+/// closed by a reset) is dropped.
+fn take_answers(app: &mut TextureCraftApp) {
+    let replaced = app.framework_dialogs.take_by_id::<StandardPrompt>(replace_id());
+    if let (Some(answer), Some(LayoutDialog::Replace(name))) = (replaced, app.ui.layout_dialog.clone()) {
+        app.ui.layout_dialog = match answer {
+            DialogResult::Ok(answer) if answer.choice == PromptChoice::Proceed => {
+                save_and_tell(app, &name);
+                None
+            }
+            // Cancel closes both dialogs
+            _ => None,
+        };
+    }
+
+    let mut changed = false;
+    if let Some(DialogResult::Ok(mut answer)) = app.framework_dialogs.take_by_id::<StandardPrompt>(delete_id())
+        && answer.choice == PromptChoice::Proceed
+        && let Some(name) = answer.take_tag::<String>()
+    {
+        app.ui.delete_named_layout(&name);
+        changed = true;
+    }
+
+    // The list closes only by Cancel: its rename and Delete keep it open
+    if app.framework_dialogs.take_by_id::<HostedListManager>(manage_id()).is_some() && app.ui.layout_dialog == Some(LayoutDialog::Manage) {
+        app.ui.layout_dialog = None;
+    }
+
+    let choice = app.framework_dialogs.get_mut_by_id::<HostedListManager>(manage_id()).and_then(HostedListManager::take_choice);
+    if let Some(choice) = choice
+        && let Some(from) = choice.entry.clone()
+    {
+        if choice.is_rename() {
+            // The list refuses a name another layout has before it reports the rename
+            changed |= app.ui.rename_named_layout(&from, &choice.name).is_ok();
+        } else {
+            // The list's one action is Delete, which asks first
+            let question = StandardPrompt::confirm_delete([from.clone()], 1).instance(DELETE_INSTANCE).tag(from);
+            app.framework_dialogs.open_child(question, manage_id());
+        }
+    }
+
+    if changed {
+        let entries = layout_entries(&app.ui);
+        if let Some(list) = app.framework_dialogs.get_mut_by_id::<HostedListManager>(manage_id()) {
+            list.set_entries(entries);
+        }
+    }
+}
+
+/// Opens the hosted dialog the state names when the host has none open with its id, and closes the ones of this
+/// module it no longer names. The delete question is the list's child and closes with it.
+fn match_host(app: &mut TextureCraftApp, ui: &egui::Ui) {
+    let replace_open = app.framework_dialogs.get_by_id::<StandardPrompt>(replace_id()).is_some();
+    let manage_open = app.framework_dialogs.get_by_id::<HostedListManager>(manage_id()).is_some();
+    match &app.ui.layout_dialog {
+        Some(LayoutDialog::Replace(name)) if !replace_open => {
+            let question = replace_question(ui, name);
+            app.framework_dialogs.open(question);
+        }
+        Some(LayoutDialog::Manage) if !manage_open => {
+            let list = manage_list(ui, &app.ui);
+            app.framework_dialogs.open(list);
+        }
+        _ => {}
+    }
+    if replace_open && !matches!(app.ui.layout_dialog, Some(LayoutDialog::Replace(_))) {
+        app.framework_dialogs.close_by_id(replace_id());
+    }
+    if manage_open && app.ui.layout_dialog != Some(LayoutDialog::Manage) {
+        app.framework_dialogs.close_by_id(manage_id());
+    }
+}
+
+/// The name form. OK stays disabled while the name is blank; a taken name asks before replacing.
+fn save_dialog(app: &mut TextureCraftApp, ui: &mut egui::Ui, mut name: String) {
+    let label = tr("Name of the layout");
     let mut open = true;
-    let next = match shown {
-        LayoutDialog::Save(name) => save_dialog(app, ctx, &mut open, name),
-        LayoutDialog::Overwrite(name) => overwrite_dialog(app, ctx, &mut open, name),
-        LayoutDialog::Manage { renaming, deleting } => manage_dialog(app, ctx, &mut open, renaming, deleting),
-    };
-    app.ui.layout_dialog = if open { next } else { None };
-    forget_finished_focus(app, ctx);
-}
-
-/// The next Save or rename focuses its field again. Also runs while no dialog is shown, since
-/// loading or resetting the layout closes a dialog from outside.
-fn forget_finished_focus(app: &TextureCraftApp, ctx: &egui::Context) {
-    ctx.data_mut(|data| {
-        if !matches!(app.ui.layout_dialog, Some(LayoutDialog::Save(_))) {
-            data.remove_temp::<String>(egui::Id::unique(SAVE_FOCUS));
-        }
-        if !matches!(app.ui.layout_dialog, Some(LayoutDialog::Manage { renaming: Some(_), .. })) {
-            data.remove_temp::<String>(egui::Id::unique(RENAME_FOCUS));
-        }
-    });
-}
-
-/// How much of the window height the list of saved layouts may take
-const LIST_SCREEN_FRACTION: f32 = 0.5;
-
-/// Memory keys of the text fields that were already focused for the current edit
-const SAVE_FOCUS: &str = "named_layout_save_focused";
-const RENAME_FOCUS: &str = "named_layout_rename_focused";
-
-/// Give `edit` the keyboard once per edit (`what` names it), when it starts. Asking every frame
-/// would take the focus back from the buttons after Tab.
-fn focus_once(ui: &egui::Ui, edit: &egui::Response, key: &'static str, what: String) {
-    let id = egui::Id::unique(key);
-    if ui.data(|data| data.get_temp::<String>(id)).as_deref() != Some(what.as_str()) {
-        edit.request_focus();
-        ui.data_mut(|data| data.insert_temp(id, what));
-    }
-}
-
-fn save_dialog(app: &mut TextureCraftApp, ctx: &egui::Context, open: &mut bool, mut name: String) -> Option<LayoutDialog> {
-    let mut done = None;
-    dialog(ctx, "save_layout", tr("Save Layout"), open).show(ctx, |ui| {
-        ui.label(tr("Name of the layout"));
-        let edit = ui.add(egui::TextEdit::singleline(&mut name).desired_width(240.0));
-        focus_once(ui, &edit, SAVE_FOCUS, String::new());
-        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            let valid = !name.trim().is_empty();
-            if ui.add_enabled(valid, egui::Button::new(tr("Save"))).clicked() || (enter && valid) {
-                done = Some(true);
-            }
-            if ui.button(tr("Cancel")).clicked() {
-                done = Some(false);
-            }
+    let shown = FormDialog::new(tr("Save Layout"), Bind::bound(&mut name)).ok_label(tr("Save")).opened(Bind::bound(&mut open)).show(ui, |ui, _, value| {
+        Field::new(label).show(ui, |ui, _| {
+            TextField::new(label, Bind::bound(&mut *value)).show(ui);
         });
+        !value.trim().is_empty()
     });
 
-    match done {
-        Some(true) if app.ui.has_named_layout(&name) => Some(LayoutDialog::Overwrite(name.trim().to_string())),
-        Some(true) => {
-            app.ui.save_named_layout(&name);
-            app.toast(trf("Saved layout {name}", &[("name", &name.trim())]), false);
-            None
+    app.ui.layout_dialog = match shown.accepted {
+        Some(accepted) => {
+            let name = accepted.trim().to_owned();
+            if app.ui.has_named_layout(&name) {
+                Some(LayoutDialog::Replace(name))
+            } else {
+                save_and_tell(app, &name);
+                None
+            }
         }
-        Some(false) => None,
+        None if shown.closed.is_some() => None,
         None => Some(LayoutDialog::Save(name)),
-    }
+    };
 }
 
-fn overwrite_dialog(app: &mut TextureCraftApp, ctx: &egui::Context, open: &mut bool, name: String) -> Option<LayoutDialog> {
-    let mut answer = None;
-    dialog(ctx, "overwrite_layout", tr("Replace Layout"), open).show(ctx, |ui| {
-        ui.label(trf("A layout named {name} already exists. Replace it?", &[("name", &name)]));
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if ui.button(tr("Replace")).clicked() {
-                answer = Some(true);
-            }
-            if ui.button(tr("Cancel")).clicked() {
-                answer = Some(false);
-            }
-        });
-    });
-
-    match answer {
-        Some(true) => {
-            app.ui.save_named_layout(&name);
-            app.toast(trf("Saved layout {name}", &[("name", &name)]), false);
-            None
-        }
-        Some(false) => None,
-        None => Some(LayoutDialog::Overwrite(name)),
-    }
+fn save_and_tell(app: &mut TextureCraftApp, name: &str) {
+    app.ui.save_named_layout(name);
+    app.toast(trf("Saved layout {name}", &[("name", &name)]), false);
 }
 
-fn manage_dialog(
-    app: &mut TextureCraftApp,
-    ctx: &egui::Context,
-    open: &mut bool,
-    mut renaming: Option<(String, String)>,
-    mut deleting: Option<String>,
-) -> Option<LayoutDialog> {
-    let mut finished = false;
-    dialog(ctx, "manage_layouts", tr("Manage Layouts"), open).show(ctx, |ui| {
-        ui.set_min_width(320.0);
-        if let Some(name) = deleting.clone() {
-            ui.label(trf("Delete the layout {name}?", &[("name", &name)]));
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button(tr("Delete")).clicked() {
-                    app.ui.delete_named_layout(&name);
-                    deleting = None;
-                }
-                if ui.button(tr("Cancel")).clicked() {
-                    deleting = None;
-                }
-            });
-            return;
-        }
+fn replace_question(ui: &egui::Ui, name: &str) -> StandardPrompt {
+    let common = Env::of(ui).words::<CommonWords>();
+    StandardPrompt::custom(trf("A layout named {name} already exists. Replace it?", &[("name", &name)]))
+        .title(tr("Replace Layout"))
+        .button(PromptChoice::Proceed, tr("Replace"))
+        .button(PromptChoice::Cancel, common.cancel.clone())
+        .instance(REPLACE_INSTANCE)
+}
 
-        if app.ui.named_layouts.is_empty() {
-            ui.label(caption(tr("No saved layouts")));
-        }
+/// The saved layouts as list entries; a layout's name is its id, unique in the store
+fn layout_entries(ui: &UiState) -> Vec<ListManagerEntry> {
+    ui.named_layouts.iter().map(|layout| ListManagerEntry::new(layout.name.clone(), layout.name.clone())).collect()
+}
 
-        // Many layouts scroll; Close stays below the list
-        let list_height = ui.ctx().content_rect().height() * LIST_SCREEN_FRACTION;
-        egui::ScrollArea::vertical().max_height(list_height).auto_shrink([false, true]).show(ui, |ui| {
-            for name in app.ui.named_layouts.iter().map(|layout| layout.name.clone()).collect::<Vec<_>>() {
-                ui.horizontal(|ui| match renaming.clone().filter(|(from, _)| *from == name) {
-                    Some((from, mut to)) => {
-                        let edit = ui.add(egui::TextEdit::singleline(&mut to).desired_width(180.0));
-                        focus_once(ui, &edit, RENAME_FOCUS, from.clone());
-                        let taken = app.ui.named_layouts.iter().any(|layout| layout.name == to.trim() && layout.name != from);
-                        let valid = !to.trim().is_empty() && !taken;
-                        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        let mut keep = true;
-                        if ui.add_enabled(valid, egui::Button::new(tr("Rename"))).clicked() || (enter && valid) {
-                            let _ = app.ui.rename_named_layout(&from, &to);
-                            keep = false;
-                        }
-                        if ui.button(tr("Cancel")).clicked() {
-                            keep = false;
-                        }
-                        if taken {
-                            ui.label(caption(tr("That name is taken")));
-                        }
-                        renaming = keep.then_some((from, to));
-                    }
-                    None => {
-                        ui.label(&name);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button(tr("Delete")).clicked() {
-                                deleting = Some(name.clone());
-                            }
-                            if ui.button(tr("Rename")).clicked() {
-                                renaming = Some((name.clone(), name.clone()));
-                            }
-                        });
-                    }
-                });
-            }
-        });
-        ui.add_space(8.0);
-        if ui.button(tr("Close")).clicked() {
-            finished = true;
-        }
-    });
-
-    (!finished).then_some(LayoutDialog::Manage { renaming, deleting })
+fn manage_list(ui: &egui::Ui, layouts: &UiState) -> HostedListManager {
+    let words = Env::of(ui).words::<ListManagerWords>();
+    HostedListManager::new(MANAGE_KEY, tr("Manage Layouts"), tr("Name of the layout"), vec![ListManagerAction::delete(&words)])
+        .renames(0)
+        .empty(tr("No saved layouts"))
+        .entries(layout_entries(layouts))
 }
 
 #[cfg(test)]
@@ -263,6 +252,7 @@ mod tests {
     use super::*;
     use crate::docking::Panel;
     use crate::state::{Mode, ViewLayout};
+    use crate::uv_view::SavedUvView;
 
     fn closed(panel: Panel) -> UiState {
         let mut ui = UiState::default();
@@ -277,8 +267,7 @@ mod tests {
 
         ui.dock.focus(Panel::Assets);
         ui.dock.close(Panel::Layers);
-        ui.uv_zoom = 3.0;
-        ui.uv_pan = [0.25, 0.5];
+        ui.uv_view = SavedUvView { center: [256.0, 128.0], zoom: 3.0, ..ui.uv_view };
         ui.mesh_wireframe = true;
         ui.layout = ViewLayout::Only3D;
         ui.split_ratio = 0.2;

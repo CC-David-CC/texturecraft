@@ -1,4 +1,4 @@
-//! The brush tools' stencil: an Assets image dropped on its slot, position fields, Tiling mode and the section reset in the tool panel, S + Shift + left-drag to turn it in snapped steps, the 2D view saying that projection paints in the 3D view, and no stencil while the quick mask is painted
+//! The brush tools' stencil: position fields and the section reset in the tool panel, S + Shift + left-drag to turn it in snapped steps, the 2D view saying that projection paints in the 3D view, no stencil while the quick mask is painted, and one overlay texture for the current stencil
 
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
@@ -7,7 +7,6 @@ use egui_kittest::kittest::{Queryable, by};
 use serde_json::json;
 use texturecraft_engine::Tool;
 use texturecraft_ui_egui::TextureCraftApp;
-use texturecraft_ui_egui::shelf::{Asset, ShelfDrag};
 use texturecraft_ui_egui::state::ViewLayout;
 
 use crate::{BAKE_RESOLUTION, REDRAW_FRAMES, STARTUP_FRAMES, TEXTURE_RESOLUTION};
@@ -44,16 +43,19 @@ fn tool_app(tool: Tool) -> (Harness<'static, TextureCraftApp>, String) {
     (harness, name)
 }
 
-/// The number field a click on a slider's value opens, on the slider's line
+/// The number field of a slider field: the nearest one over the slider's span that does not sit below it (the stacked
+/// field puts it on the caption's line above the slider, the inline one on the slider's line)
 fn number_field<'a>(harness: &'a Harness<'_, TextureCraftApp>, label: &str) -> egui_kittest::Node<'a> {
-    let row = harness.get_by_role_and_label(Role::Slider, label).rect().center().y;
-    harness.get_all(by().role(Role::TextInput)).find(|node| (node.rect().center().y - row).abs() < 4.0).unwrap()
+    let slider = harness.get_by_role_and_label(Role::Slider, label).rect();
+    harness
+        .get_all(by().predicate(|node| matches!(node.role(), Role::TextInput | Role::SpinButton)))
+        .filter(|node| node.rect().x_range().intersects(slider.x_range()) && node.rect().min.y <= slider.max.y)
+        .min_by(|a, b| (slider.min.y - a.rect().max.y).abs().total_cmp(&(slider.min.y - b.rect().max.y).abs()))
+        .unwrap_or_else(|| panic!("no number field over {label}"))
 }
 
 /// Type a complete value in the number field of a uniquely labelled slider
 fn set_number(harness: &mut Harness<'_, TextureCraftApp>, label: &str, value: &str) {
-    harness.get_by_label(&format!("{label} value")).click();
-    harness.run_steps(2);
     let length = number_field(harness, label).value().unwrap().len();
     number_field(harness, label).focus();
     harness.run_steps(2);
@@ -101,19 +103,13 @@ fn drag_holding(harness: &mut Harness<'_, TextureCraftApp>, keys: &[Key], modifi
     harness.run_steps(3);
 }
 
-#[test]
-fn an_assets_image_dropped_on_the_stencil_slot_becomes_the_stencil() {
-    let (mut harness, name) = projection_app();
-    assert!(harness.state().session.tool.stencil.is_none());
-
-    let slot = harness.get_by_role_and_label(Role::ComboBox, "None").rect().center();
-    egui::DragAndDrop::set_payload(&harness.ctx, ShelfDrag { asset: Asset::Texture(name.clone()), label: "Dragged".into(), thumb: None });
-    harness.hover_at(slot);
-    harness.run_steps(2);
-    harness.event(Event::PointerButton { pos: slot, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
-    harness.run_steps(2);
-
-    assert_eq!(harness.state().session.tool.stencil.as_ref().map(|stencil| stencil.image.as_str()), Some(name.as_str()));
+/// The Stencil section's reset: the "Restore defaults" button on the Stencil band's header row
+fn stencil_reset<'a>(harness: &'a Harness<'_, TextureCraftApp>) -> egui_kittest::Node<'a> {
+    let band = harness.get_by_role_and_label(Role::Button, "Stencil").rect();
+    harness
+        .query_all_by_role_and_label(Role::Button, "Restore defaults")
+        .find(|node| node.rect().y_range().intersects(band.y_range()))
+        .expect("a reset on the Stencil band")
 }
 
 #[test]
@@ -133,30 +129,17 @@ fn the_position_fields_move_the_stencil_and_the_section_reset_puts_it_back() {
     assert_eq!(moved.center, [-0.75, -0.25], "only X changed");
     harness.get_by_role_and_label(Role::Slider, "Position Y");
 
-    harness.get_by_label("Stencil: Reset to defaults").scroll_to_me();
+    stencil_reset(&harness).scroll_to_me();
     harness.run_steps(3);
-    harness.get_by_label("Stencil: Reset to defaults").click();
+    stencil_reset(&harness).click();
     harness.run_steps(3);
     let reset = harness.state().session.tool.stencil.clone().unwrap();
     assert_eq!((reset.center, reset.scale, reset.rotation), ([0.0, 0.0], 0.8, 0.0));
     assert_eq!((reset.image.as_str(), reset.opacity, reset.tile), (name.as_str(), 0.3, true), "image, opacity and tiling stay");
 }
 
-#[test]
-fn the_tiling_mode_list_tiles_the_stencil() {
-    let (mut harness, name) = tool_app(Tool::Paint);
-    texturecraft_engine::execute(&mut harness.state_mut().session, "tool.stencil", &json!({"image": name})).unwrap();
-    harness.run_steps(3);
-
-    harness.get_by_role_and_label(Role::ComboBox, "No Tiling").click();
-    harness.run_steps(3);
-    harness.get_by_label("H and V Tiling").click();
-    harness.run_steps(3);
-
-    assert!(harness.state().session.tool.stencil.as_ref().is_some_and(|stencil| stencil.tile));
-}
-
-/// The Paint tool's stencil turns like the Projection tool's
+/// The Paint tool's stencil turns like the Projection tool's. The S key reaches the 3D view's tool as a held key
+/// (`ToolContext::held`), so the drag turns the stencil instead of painting.
 #[test]
 fn s_shift_left_drag_turns_the_stencil_in_snapped_steps_without_painting() {
     let (mut harness, name) = tool_app(Tool::Paint);
@@ -233,6 +216,9 @@ fn the_2d_view_says_projection_paints_in_3d_and_paints_nothing() {
 #[test]
 fn picking_another_stencil_releases_the_last_ones_overlay_texture() {
     const OVERLAY_SIDE_PX: u32 = 1024;
+    // How long a pick's overlay may take to show, and the pause between the frames that wait for it
+    const OVERLAY_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+    const OVERLAY_POLL: std::time::Duration = std::time::Duration::from_millis(5);
     let (mut harness, _) = tool_app(Tool::Paint);
     let stencil_textures = |harness: &Harness<'_, TextureCraftApp>| {
         harness
@@ -252,6 +238,14 @@ fn picking_another_stencil_releases_the_last_ones_overlay_texture() {
         let name = harness.state_mut().session.import_resource_bytes(&format!("stencil_{gray}.png"), png).unwrap();
         texturecraft_engine::execute(&mut harness.state_mut().session, "tool.stencil", &json!({ "image": name })).unwrap();
         harness.run_steps(REDRAW_FRAMES);
+        // The stencil store makes the overlay on a background lane, so it lands some frames after the pick, later on
+        // a busy machine; each pick's overlay shows before the next pick, so the next one has a texture to release
+        let deadline = std::time::Instant::now() + OVERLAY_WAIT;
+        while stencil_textures(&harness).0 == 0 {
+            assert!(std::time::Instant::now() < deadline, "the overlay of stencil {gray} never showed");
+            std::thread::sleep(OVERLAY_POLL);
+            harness.run_steps(1);
+        }
     }
 
     let (count, bytes) = stencil_textures(&harness);
@@ -264,4 +258,43 @@ fn picking_another_stencil_releases_the_last_ones_overlay_texture() {
     let (count, bytes) = stencil_textures(&harness);
     eprintln!("cleared stencil retains {count} texture(s) and {bytes} texture bytes");
     assert_eq!(count, 0, "clearing the stencil releases its overlay");
+}
+
+/// The faintest the stencil's picture draws in the last frame: the smallest of the largest vertex alphas of the meshes that
+/// show a stencil overlay texture (the tool panel's placement picture draws the same texture opaque)
+fn faintest_stencil_picture(harness: &Harness<'_, TextureCraftApp>) -> Option<u8> {
+    let textures: Vec<egui::TextureId> =
+        harness.ctx.tex_manager().read().allocated().filter(|(_, texture)| texture.name.starts_with("stencil:")).map(|(id, _)| *id).collect();
+    harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Mesh(mesh) if textures.contains(&mesh.texture_id) => mesh.vertices.iter().map(|vertex| vertex.color.a()).max(),
+            _ => None,
+        })
+        .min()
+}
+
+#[test]
+fn the_stencil_picture_in_the_3d_view_follows_the_stencils_opacity() {
+    const OVERLAY_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+    let (mut harness, name) = tool_app(Tool::Paint);
+    texturecraft_engine::execute(&mut harness.state_mut().session, "tool.stencil", &json!({"image": name, "opacity": 1.0})).unwrap();
+
+    // The store makes the overlay on a background lane
+    let deadline = std::time::Instant::now() + OVERLAY_WAIT;
+    let opaque = loop {
+        harness.run_steps(1);
+        if let Some(alpha) = faintest_stencil_picture(&harness) {
+            break alpha;
+        }
+        assert!(std::time::Instant::now() < deadline, "the stencil's picture never showed");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+
+    texturecraft_engine::execute(&mut harness.state_mut().session, "tool.stencil", &json!({"opacity": 0.25})).unwrap();
+    harness.run_steps(REDRAW_FRAMES);
+    let faint = faintest_stencil_picture(&harness).expect("the stencil's picture still shows");
+    assert!(faint < opaque, "a lower opacity draws the picture fainter: {faint} against {opaque}");
 }

@@ -1,122 +1,81 @@
-//! Embeds the optional craft-fonts UI fonts (storytold/craft-fonts) when `CRAFT_FONTS_DIR` points
-//! at a checkout: Inter for the interface (from its Latin catalog) and the CJK and Arabic
-//! faces; without it `CRAFT_FONTS` is empty and the UI uses egui's and the system's fonts. The
-//! recipe follows craft-fonts' `docs/integration.md`; no font file is committed here. The Latin
-//! faces are embedded without their Private Use Area ([`without_private_use`]), and a web build
-//! embeds its CJK faces cut to the characters the shipped catalogs use ([`cut_to_catalogs`]):
-//! the whole Japanese face alone is 4.5 MB of the wasm download.
+//! Embeds the translation catalogs and the optional craft-fonts faces (storytold/craft-fonts) when
+//! `CRAFT_FONTS_DIR` points at a checkout: the interface faces its manifest marks (role `ui`) through
+//! `craft-fonts-build`, cut to the characters the catalogs use, as WordCraft does, and Inter for the interface from the
+//! checkout's Latin manifest, without its Private Use Area ([`without_private_use`]). Without a checkout the
+//! tables are empty and the UI uses egui's and the system's fonts.
 
-mod i18n_build;
-
+use craft_fonts_build::{Embed, parse_manifest};
+use craft_i18n_build::Catalogs;
 use skera::{Plan, SubsetFlags, subset_font};
 use skrifa::raw::collections::IntSet;
 use skrifa::raw::types::NameId;
 use skrifa::{FontRef, GlyphId, MetadataProvider, Tag};
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-/// The UI faces TextureCraft embeds (family, style) per manifest: desktop, then web (the web build
-/// has a download budget: of the CJK faces only the Japanese one, cut to the catalogs' characters
-/// by [`cut_to_catalogs`]).
-const MANIFESTS: &[(&str, Faces, Faces)] = &[
-    ("fonts/manifest.txt", &[("BIZ UDPGothic", "Regular"), ("Noto Sans CJK SC", "Regular"), ARABIC], &[("BIZ UDPGothic", "Regular"), ARABIC]),
-    // The interface font has regular and semibold faces
-    (LATIN_MANIFEST, LATIN, LATIN),
-];
-/// The Arabic face (0.8 MB, so the web build has it too).
-const ARABIC: (&str, &str) = ("Noto Sans Arabic", "Regular");
-/// Newer than the core catalog: a checkout without it keeps the default interface font.
+/// The checkout's Latin catalog, newer than the core one: a checkout without it keeps the default interface font.
 const LATIN_MANIFEST: &str = "fonts/latin-manifest.txt";
-const LATIN: Faces = &[("Inter", "Regular"), ("Inter", "SemiBold")];
-/// (family, style) pairs of a manifest.
-type Faces = &'static [(&'static str, &'static str)];
+
+/// The interface faces: (style in the manifest, name in the app's font stack).
+const INTER: [(&str, &str); 2] = [("Regular", "inter"), ("SemiBold", "inter-semibold")];
 
 fn main() {
-    let catalogs = i18n_build::embed();
     println!("cargo::rerun-if-env-changed=CRAFT_FONTS_DIR");
     println!("cargo::rerun-if-env-changed=CRAFT_FONTS_REQUIRED");
-    let mut src = String::from("pub static CRAFT_FONTS: &[CraftFont] = &[\n");
-    if let Some(dir) = std::env::var_os("CRAFT_FONTS_DIR").map(PathBuf::from) {
-        match MANIFESTS.iter().map(|(rel, desktop, web)| craft_fonts(&dir, rel, desktop, web, &catalogs)).collect::<Result<String, String>>() {
+    let locales = match Catalogs::new("texturecraft").write("craft_i18n.rs") {
+        Ok(locales) => locales,
+        Err(e) => {
+            println!("cargo::error=translation catalogs: {e}");
+            Vec::new()
+        }
+    };
+    let catalogs: Vec<PathBuf> = locales.iter().flat_map(|locale| locale.files().map(Path::to_path_buf)).collect();
+    if let Err(e) = Embed::new().subset_to(catalogs).write("craft_fonts.rs") {
+        println!("cargo::error=craft-fonts: {e}");
+    }
+
+    let mut src = String::from("/// The app's Latin faces by name in the font stack.\npub static APP_FACES: &[(&str, &[u8])] = &[\n");
+    if let Some(dir) = std::env::var_os("CRAFT_FONTS_DIR").filter(|d| !d.is_empty()).map(PathBuf::from) {
+        match inter(&dir) {
             Ok(entries) => src.push_str(&entries),
-            Err(e) if std::env::var_os("CRAFT_FONTS_REQUIRED").is_some() => {
+            Err(e) if std::env::var("CRAFT_FONTS_REQUIRED").is_ok_and(|v| v == "1") => {
                 println!("cargo::error=CRAFT_FONTS_DIR={}: {e}", dir.display());
             }
             Err(e) => println!("cargo::warning=building without craft-fonts: CRAFT_FONTS_DIR={}: {e}", dir.display()),
         }
     }
-
     src.push_str("];\n");
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default()).join("craft_fonts.rs");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default()).join("app_fonts.rs");
     if let Err(e) = std::fs::write(&out, src) {
         println!("cargo::error=writing {}: {e}", out.display());
     }
 }
 
-/// One `CraftFont { .. }` initialiser per wanted line of manifest `rel`.
-///
-/// `catalogs` is the characters the embedded catalogs use ([`i18n_build::embed`]): a web build
-/// cuts its CJK faces to them.
-fn craft_fonts(dir: &std::path::Path, rel: &str, desktop: &[(&str, &str)], web: &[(&str, &str)], catalogs: &[char]) -> Result<String, String> {
-    let manifest = dir.join(rel);
+/// One `(name, include_bytes!(..))` initialiser per Inter face of the checkout's Latin manifest, each cut without
+/// its Private Use Area into `OUT_DIR`. Empty when the checkout has no Latin manifest.
+fn inter(dir: &Path) -> Result<String, String> {
+    let manifest = dir.join(LATIN_MANIFEST);
     println!("cargo::rerun-if-changed={}", manifest.display());
-    if rel == LATIN_MANIFEST && !manifest.exists() {
+    if !manifest.exists() {
         return Ok(String::new());
     }
 
     let text = std::fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
-    let wasm = std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|a| a == "wasm32");
-    let wanted = if wasm { web } else { desktop };
+    let entries = parse_manifest(&text).map_err(|e| format!("{}: {e}", manifest.display()))?;
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default());
     let mut out = String::new();
-    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-        let fields: Vec<&str> = line.split(" | ").map(str::trim).collect();
-        let [family, style, file, scripts, ..] = fields.as_slice() else {
-            return Err(format!("malformed manifest line: {line}"));
-        };
-
-        if !wanted.contains(&(*family, *style)) {
-            continue;
-        }
-
-        let mut path = dir.join(file).canonicalize().map_err(|e| format!("{file}: {e}"))?;
+    for (style, name) in INTER {
+        let entry = entries.iter().find(|e| e.family == "Inter" && e.style == style).ok_or_else(|| format!("no Inter {style} in {LATIN_MANIFEST}"))?;
+        let path = dir.join(&entry.file).canonicalize().map_err(|e| format!("{}: {e}", entry.file))?;
         println!("cargo::rerun-if-changed={}", path.display());
-        let tags: Vec<&str> = scripts.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
-
-        // Leave the Private Use Area to the icon font
-        // Desktop CJK fonts also cover user file names outside the catalogs
-        let cut = rel == LATIN_MANIFEST || (wasm && !catalogs.is_empty() && tags.iter().any(|tag| CJK_SCRIPTS.contains(tag)));
-        if cut {
-            let bytes = std::fs::read(&path).map_err(|e| format!("{file}: {e}"))?;
-            let cut =
-                if rel == LATIN_MANIFEST { without_private_use(&bytes) } else { cut_to_catalogs(&bytes, catalogs) }.map_err(|e| format!("{file}: {e}"))?;
-            let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default()).join(out_name(file, ""));
-            std::fs::write(&out, cut).map_err(|e| format!("{}: {e}", out.display()))?;
-            path = out;
-        }
-
-        // The web build embeds its faces deflated: the wasm is under a download budget and fonts halve.
-        if wasm {
-            let bytes = std::fs::read(&path).map_err(|e| format!("{file}: {e}"))?;
-            let deflated = PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default()).join(out_name(file, ".deflate"));
-            std::fs::write(&deflated, i18n_build::deflate(&bytes)?).map_err(|e| format!("{}: {e}", deflated.display()))?;
-            path = deflated;
-        }
-
-        let scripts: Vec<String> = tags.iter().map(|s| format!("{s:?}")).collect();
-        let _ = writeln!(
-            out,
-            "    CraftFont {{ family: {family:?}, style: {style:?}, scripts: &[{}], data: include_bytes!({:?}), deflated: {wasm} }},",
-            scripts.join(", "),
-            path.display().to_string(),
-        );
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", entry.file))?;
+        let cut = without_private_use(&bytes).map_err(|e| format!("{}: {e}", entry.file))?;
+        let cut_path = out_dir.join(format!("craft-font-{name}.ttf"));
+        std::fs::write(&cut_path, cut).map_err(|e| format!("{}: {e}", cut_path.display()))?;
+        let _ = writeln!(out, "    ({name:?}, include_bytes!({:?})),", cut_path.display().to_string());
     }
-
     Ok(out)
 }
-
-/// The scripts whose faces a web build cuts to the catalogs' characters: the CJK faces are most of
-/// the web build's font download, and the whole Japanese face alone is 4.5 MB.
-const CJK_SCRIPTS: [&str; 4] = ["Hans", "Hant", "Jpan", "Kore"];
 
 /// `font` without the characters of the Private Use Area (U+E000–U+F8FF): the icon font (Phosphor)
 /// draws there, and Inter, ahead of it in the fallback list, has alternates of its own there that
@@ -126,21 +85,6 @@ fn without_private_use(font: &[u8]) -> Result<Vec<u8>, String> {
     let font = FontRef::new(font).map_err(|e| e.to_string())?;
     let mut unicodes = IntSet::<u32>::empty();
     unicodes.extend(font.charmap().mappings().map(|(c, _)| c).filter(|c| !(0xE000..=0xF8FF).contains(c)));
-    subset(&font, &unicodes)
-}
-
-/// `font` with only the glyphs for the characters the shipped catalogs use, plus ASCII, Latin-1,
-/// general punctuation (numbers, names and punctuation in the shipped strings), CJK punctuation
-/// (U+3000–303F) and the kana blocks (U+3040–30FF), as craft-libs' `craft-fonts-build` keeps when
-/// WordCraft cuts its interface face. The web build has one face per script. Shipped UI strings
-/// and user-typed ASCII, Latin-1, punctuation and kana still draw; Han ideographs that are not in
-/// the catalogs show as missing glyphs (the desktop build keeps the CJK faces whole, including a
-/// user's Japanese file name). The whole Japanese face would otherwise be 4.5 MB of a download
-/// that has to stay under the 24 MiB web size gate.
-fn cut_to_catalogs(font: &[u8], catalogs: &[char]) -> Result<Vec<u8>, String> {
-    let font = FontRef::new(font).map_err(|e| e.to_string())?;
-    let mut unicodes = IntSet::<u32>::empty();
-    unicodes.extend((0x20..=0xFF).chain(0x2000..=0x206F).chain(0x3000..=0x303F).chain(0x3040..=0x30FF).chain(catalogs.iter().map(|c| *c as u32)));
     subset(&font, &unicodes)
 }
 
@@ -163,11 +107,4 @@ fn subset(font: &FontRef, unicodes: &IntSet<u32>) -> Result<Vec<u8>, String> {
         &languages,
     );
     subset_font(font, &plan).map_err(|e| e.to_string())
-}
-
-/// A face's file name under `OUT_DIR`: its path in the craft-fonts checkout with every separator flattened, so faces
-/// that share a file name (`jp/Regular.ttf`, `ar/Regular.ttf`) stay apart.
-fn out_name(file: &str, suffix: &str) -> String {
-    let flat: String = file.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
-    format!("craft-font-{flat}{suffix}")
 }

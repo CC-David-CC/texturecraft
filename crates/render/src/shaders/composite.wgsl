@@ -596,18 +596,40 @@ fn replace_color(op: Operation, c: vec3<f32>) -> vec3<f32> {
     return vec3(filter_unit(color.r), filter_unit(color.g), filter_unit(color.b));
 }
 
+const LEVELS_OPCODE: u32 = 20u;
+const LEVELS_CURVE_WORDS: u32 = 5u;
+
+fn remap_levels(value: f32, input_handles: vec3<f32>, output_handles: vec2<f32>, clamps: bool) -> f32 {
+    // Match LevelsCurve when the input span or gamma is invalid
+    let min_input_range = 1e-5;
+    let min_gamma = 1e-3;
+    let range = input_handles.y - input_handles.x;
+    let between = (value - input_handles.x) / select(min_input_range, range, range > 0.0);
+
+    var mapped = between;
+    if clamps || (between >= 0.0 && between <= 1.0) {
+        mapped = pow(clamp(between, 0.0, 1.0), 1.0 / max(input_handles.z, min_gamma));
+    }
+
+    return lerp(output_handles.x, output_handles.y, mapped);
+}
+
+// Only modified components read their parameters from the side table
+fn component_levels(op: Operation, value: f32, component: u32) -> f32 {
+    if (op.ids.z & (1u << component)) == 0u {
+        return value;
+    }
+
+    let start = component * LEVELS_CURVE_WORDS;
+    let input_handles = vec3(param(op, start), param(op, start + 1u), param(op, start + 2u));
+    let output_handles = vec2(param(op, start + 3u), param(op, start + 4u));
+    return remap_levels(value, input_handles, output_handles, op.high.z > 0.5);
+}
+
 fn scalar_filter(op: Operation, x: f32) -> f32 {
     switch op.ids.y {
-        case 20u: {
-            // Levels: high.z is 1 when it clamps; unclamped, values outside the input range stay on the line through it
-            let range = op.low.y - op.low.x;
-            let between = (x - op.low.x) / select(1e-5, range, range > 0.0);
-            var t = between;
-            if op.high.z > 0.5 || (between >= 0.0 && between <= 1.0) {
-                t = pow(clamp(between, 0.0, 1.0), 1.0 / max(op.low.z, 1e-3));
-            }
-            return lerp(op.high.x, op.high.y, t);
-        }
+        // The combined curve's clamp flag sits after the output handles
+        case LEVELS_OPCODE: { return remap_levels(x, op.low.xyz, op.high.xy, op.high.z > 0.5); }
 
         case 21u: { return 1.0 - x; }
         case 22u: {
@@ -682,6 +704,15 @@ fn effect_color(op: Operation, c: vec3<f32>, channel: u32, surface: Surface, bak
     }
 
     if channel == 0u || (channel >= 8u && channel <= 10u) {
+        if op.ids.y == LEVELS_OPCODE && op.ids.z != 0u {
+            let components = vec3(
+                component_levels(op, c.r, 0u),
+                component_levels(op, c.g, 1u),
+                component_levels(op, c.b, 2u),
+            );
+            return vec3(scalar_filter(op, components.r), scalar_filter(op, components.g), scalar_filter(op, components.b));
+        }
+
         if op.ids.y == 29u { return vec3(dot(c, vec3(0.3, 0.59, 0.11))); }
         if op.ids.y == 31u { return hsl_adjust(c, op.low.xyz); }
         if op.ids.y == 32u {

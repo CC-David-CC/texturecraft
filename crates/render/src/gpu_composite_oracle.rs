@@ -48,7 +48,7 @@ pub(crate) fn assert_matches_cpu(gpu: &mut Headless, case: &OracleCase, toleranc
     let set = &case.project.texture_sets[case.ts];
     let (width, height) = set.size();
     assert!(width.is_multiple_of(TILE) && height.is_multiple_of(TILE), "{label}: oracle sets are whole tiles");
-    let gbuf = Arc::new(UvGBuffer::new(case.mesh, set.material, width, height));
+    let gbuf = Arc::new(UvGBuffer::new(case.mesh, set.material, width, height).unwrap());
     let channels: Vec<Channel> = set.channels.iter().map(|&(channel, _)| channel).collect();
     let inputs = Inputs {
         project: case.project,

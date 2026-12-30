@@ -31,7 +31,6 @@ pub struct LinkJob {
     pub(super) baked: Option<texturecraft_compose::BakedMaps>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) budget: LinkMemoryBudget,
-    pub canceled: Arc<AtomicBool>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -237,7 +236,7 @@ fn channel_for_usage(usage: &str) -> Option<Channel> {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl LinkJob {
-    pub(super) fn run_reserved(&self, reservation: CookReservation) -> Result<CookedMaterial> {
+    pub(super) fn run_reserved(&self, reservation: CookReservation, canceled: &AtomicBool) -> Result<CookedMaterial> {
         let mut budget = self.budget;
         let pixels = u64::from(self.size) * u64::from(self.size);
         budget.check(CookedMap::decoded_bytes(pixels))?;
@@ -281,7 +280,7 @@ impl LinkJob {
                     inspect.arg("run").arg(&source).arg("material.info");
                 }
 
-                let interface: MaterialInterface = serde_json::from_slice(&invoke(inspect, dir, budget, &self.canceled, COOK_DEADLINE)?).map_err(io)?;
+                let interface: MaterialInterface = serde_json::from_slice(&invoke(inspect, dir, budget, canceled, COOK_DEADLINE)?).map_err(io)?;
                 identifiers = interface.inputs.into_iter().map(|input| input.identifier).collect();
             }
 
@@ -293,7 +292,7 @@ impl LinkJob {
                 let temporary_bytes = texturecraft_formats::mcmat::mesh_map_png_working_bytes(bakes.resolution, bakes.height(map), map.components());
                 budget.check(temporary_bytes)?;
                 budget.check_available(temporary_bytes)?;
-                if cook_canceled(&self.canceled) {
+                if cook_canceled(canceled) {
                     return Err(io(COOK_CANCELED));
                 }
 
@@ -304,12 +303,12 @@ impl LinkJob {
             }
         }
 
-        let reply: CookReport = serde_json::from_slice(&invoke(export, dir, budget, &self.canceled, COOK_DEADLINE)?).map_err(io)?;
+        let reply: CookReport = serde_json::from_slice(&invoke(export, dir, budget, canceled, COOK_DEADLINE)?).map_err(io)?;
         let mut maps = Vec::<CookedMap>::new();
         let mut size = 0;
         let has_base_color = reply.maps.iter().any(|map| map.usage == Channel::BaseColor.id());
         for map in reply.maps.into_iter().rev() {
-            if cook_canceled(&self.canceled) {
+            if cook_canceled(canceled) {
                 return Err(io(COOK_CANCELED));
             }
 
@@ -351,14 +350,15 @@ impl LinkJob {
 
 #[cfg(target_arch = "wasm32")]
 impl LinkJob {
-    pub(super) fn run_reserved(&self, _: CookReservation) -> Result<CookedMaterial> {
+    pub(super) fn run_reserved(&self, _: CookReservation, _: &AtomicBool) -> Result<CookedMaterial> {
         Err(EngineError::Other("cooking a procedural material requires materialcraft-cli on a desktop".into()))
     }
 }
 
 impl LinkJob {
-    pub fn run(&self) -> Result<CookedMaterial> {
-        self.run_reserved(CookReservation::for_cook().map_err(|error| EngineError::Other(error.to_string()))?)
+    /// Cook the material. The cook stops with an error once `canceled` is set or the app is closing.
+    pub fn run(&self, canceled: &AtomicBool) -> Result<CookedMaterial> {
+        self.run_reserved(CookReservation::for_cook().map_err(|error| EngineError::Other(error.to_string()))?, canceled)
     }
 }
 

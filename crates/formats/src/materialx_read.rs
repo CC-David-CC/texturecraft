@@ -10,7 +10,7 @@ use crate::{FormatError, Result, malformed};
 
 const KIND: &str = "MaterialX document";
 /// Largest document read, in bytes.
-pub const MAX_BYTES: usize = craft_materialx::MAX_BYTES;
+pub const MAX_BYTES: usize = craft::materialx::MAX_BYTES;
 
 /// What one channel is set from.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,8 +33,8 @@ pub struct Material {
     pub warnings: Vec<String>,
 }
 
-fn channel(shader: craft_materialx::Shader, input: &str) -> Option<Channel> {
-    use craft_materialx::Shader::{GltfPbr, OpenPbr, StandardSurface};
+fn channel(shader: craft::materialx::Shader, input: &str) -> Option<Channel> {
+    use craft::materialx::Shader::{GltfPbr, OpenPbr, StandardSurface};
     Some(match (shader, input) {
         (OpenPbr, "base_color") | (StandardSurface, "base_color") | (GltfPbr, "base_color") => Channel::BaseColor,
         (OpenPbr, "base_metalness") | (StandardSurface, "metalness") | (GltfPbr, "metallic") => Channel::Metallic,
@@ -75,10 +75,10 @@ fn constant(channel: Channel, values: &[f32], colorspace: Option<&str>) -> [f32;
     }
 }
 
-fn app_value(channel: Channel, value: craft_materialx::Value) -> Value {
+fn app_value(channel: Channel, value: craft::materialx::Value) -> Value {
     match value {
-        craft_materialx::Value::Constant { values, colorspace } => Value::Constant(constant(channel, &values, colorspace.as_deref())),
-        craft_materialx::Value::Image(file) => Value::Image(file),
+        craft::materialx::Value::Constant { values, colorspace } => Value::Constant(constant(channel, &values, colorspace.as_deref())),
+        craft::materialx::Value::Image(file) => Value::Image(file),
     }
 }
 
@@ -88,7 +88,7 @@ pub fn read_materialx(bytes: &[u8], material: Option<&str>) -> Result<Material> 
 }
 
 fn read_inner(bytes: &[u8], material: Option<&str>) -> Result<Material> {
-    let document = craft_materialx::Document::parse(bytes).map_err(map_error)?;
+    let document = craft::materialx::Document::parse(bytes).map_err(map_error)?;
     let shared = document.read_material(material).map_err(map_error)?;
     let mut channels = Vec::new();
     for (input, value) in shared.inputs {
@@ -102,8 +102,8 @@ fn read_inner(bytes: &[u8], material: Option<&str>) -> Result<Material> {
     Ok(Material { name: shared.name, channels, uv_tiling: shared.uv_tiling, warnings: shared.warnings })
 }
 
-fn map_error(error: craft_materialx::Error) -> FormatError {
-    use craft_materialx::Error;
+fn map_error(error: craft::materialx::Error) -> FormatError {
+    use craft::materialx::Error;
     match error {
         Error::Xml(xml) if xml.is_limit() => FormatError::TooLarge(xml.to_string()),
         Error::MissingMaterial(name) => FormatError::Invalid(format!("no material named {name:?}")),

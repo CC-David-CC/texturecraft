@@ -15,7 +15,9 @@ impl Default for ActivityClock {
 impl ActivityClock {
     /// Update `activity` from this frame and return it. `busy`: a stroke runs, a paint release
     /// commits or the camera moves. While active, a repaint after the settle time clears the flag
-    /// once input stops.
+    /// once input stops. Called once per frame from the app's `logic`, before the frame's passes, so
+    /// the frame's input is read once however many passes the frame runs; a held button is a fact
+    /// of the frame, not an event, and keeps the flag set while it is down.
     pub(crate) fn frame(&mut self, ctx: &egui::Context, busy: bool, activity: &UserActivity) -> bool {
         let (now, input, dragging) = ctx.input(|input| (input.time, input.events.iter().any(is_user_input), input.pointer.any_down()));
         if busy || input || dragging {

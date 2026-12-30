@@ -4,7 +4,7 @@ pub enum LayoutDialog {
     /// Asking for the name to save the current layout under
     Save(String),
     /// A layout of this name exists: asking whether to replace it
-    Overwrite(String),
-    /// The list with rename and delete
-    Manage { renaming: Option<(String, String)>, deleting: Option<String> },
+    Replace(String),
+    /// The list with rename and delete; the rename and the delete question are the list's own
+    Manage,
 }

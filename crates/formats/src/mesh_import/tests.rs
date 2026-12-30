@@ -173,6 +173,134 @@ fn gltf_embedded_buffers_and_missing_attributes() {
 }
 
 #[test]
+fn extra_uv_sets_follow_vertices_through_flat_faces_and_rebuilt_layouts() {
+    for normals in [false, true] {
+        let mut scene: serde_json::Value = serde_json::from_slice(&embedded_gltf()).unwrap();
+        let attributes = &mut scene["meshes"][0]["primitives"];
+        for primitive in attributes.as_array_mut().unwrap() {
+            if !normals {
+                primitive["attributes"].as_object_mut().unwrap().remove("NORMAL");
+            }
+        }
+        // A second layout for the second material only, with distinct coordinates
+        let data: Vec<u8> = [0.25f32, 0.75, 0.75, 0.75, 0.25, 0.25].into_iter().flat_map(f32::to_le_bytes).collect();
+        scene["buffers"].as_array_mut().unwrap().push(serde_json::json!({
+            "uri": format!("data:application/octet-stream;base64,{}", base64(&data)), "byteLength": data.len()
+        }));
+        scene["bufferViews"].as_array_mut().unwrap().push(serde_json::json!({"buffer":1,"byteLength":data.len()}));
+        scene["accessors"].as_array_mut().unwrap().push(serde_json::json!({"bufferView":4,"componentType":5126,"count":3,"type":"VEC2"}));
+        scene["meshes"][0]["primitives"][1]["attributes"]["TEXCOORD_1"] = 4.into();
+        let bytes = serde_json::to_vec(&scene).unwrap();
+        let imported = import_mesh_bytes("two.gltf", &bytes).unwrap();
+        assert_eq!(imported.report.uv_sets, 2);
+        let mesh = imported.mesh;
+        let secondary = |mesh: &Mesh| mesh.indices.iter().map(|&i| mesh.extra_uvs[0][i as usize]).collect::<Vec<_>>();
+        let source = secondary(&mesh);
+        assert_eq!(&source[..3], &[Vec2::ZERO; 3]);
+        for (&uv, &i) in source[3..].iter().zip(&mesh.indices[3..]) {
+            assert_eq!(uv, mesh.uvs[i as usize] * 0.5 + Vec2::splat(0.25));
+        }
+        let rebuilt = import_mesh_bytes_with_uvs("two.gltf", &bytes, true).unwrap().mesh;
+        let reopened = import_mesh_bytes_with_layout("two.gltf", &bytes, &corner_uvs(&rebuilt)).unwrap().mesh;
+        assert_eq!(secondary(&rebuilt), source);
+        assert_eq!(secondary(&reopened), source);
+    }
+}
+
+#[test]
+fn extra_uv_sets_at_the_decoder_limit_warn_about_possible_omissions() {
+    let limit = craft_mesh::gltf::MAX_UV_SETS;
+    for count in [limit - 1, limit, limit + 1] {
+        let mut scene: serde_json::Value = serde_json::from_slice(&embedded_gltf()).unwrap();
+        let attrs = &mut scene["meshes"][0]["primitives"][0]["attributes"];
+        for i in 1..count {
+            attrs[format!("TEXCOORD_{i}")] = 2.into();
+        }
+        let bytes = serde_json::to_vec(&scene).unwrap();
+        let imported = import_mesh_bytes("many.gltf", &bytes).unwrap();
+        assert_eq!(imported.report.uv_sets, count.min(limit));
+        let warned = imported.report.warnings.iter().any(|message| message.contains("UV sets") && message.contains("limit"));
+        assert_eq!(warned, count >= limit, "{count} input sets");
+    }
+}
+
+#[test]
+fn extra_uv_sets_need_no_flattening_budget_for_bake_attachments() {
+    let mut scene: serde_json::Value = serde_json::from_slice(&embedded_gltf()).unwrap();
+    scene["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_1"] = 2.into();
+    scene["nodes"] = serde_json::json!([{"mesh":0}, {"mesh":0}]);
+    scene["scenes"][0]["nodes"] = serde_json::json!([0, 1]);
+    let bytes = serde_json::to_vec(&scene).unwrap();
+    assert!(matches!(gltf::read_inner(&bytes, MeshUse::Project, || 0), Err(FormatError::TooLarge(_))));
+    let bake = gltf::read_inner(&bytes, MeshUse::Bake, || 0).unwrap();
+    assert!(bake.extra_uvs.is_empty());
+    assert_eq!(bake.uvs.as_ref().unwrap().len(), bake.positions.len());
+}
+
+#[test]
+fn extra_uv_budget_charges_padding_on_both_sides_of_an_instance() {
+    assert!(gltf::read_inner(&embedded_gltf(), MeshUse::Project, || 0).is_ok());
+    for normals in [false, true] {
+        let mut scene: serde_json::Value = serde_json::from_slice(&embedded_gltf()).unwrap();
+        if !normals {
+            for primitive in scene["meshes"][0]["primitives"].as_array_mut().unwrap() {
+                primitive["attributes"].as_object_mut().unwrap().remove("NORMAL");
+            }
+        }
+        let mut extra = scene["meshes"][0].clone();
+        for primitive in extra["primitives"].as_array_mut().unwrap() {
+            primitive["attributes"]["TEXCOORD_1"] = 2.into();
+            primitive["attributes"]["TEXCOORD_2"] = 2.into();
+        }
+        scene["meshes"].as_array_mut().unwrap().push(extra);
+        scene["nodes"] = serde_json::json!([{"mesh":0}, {"mesh":1}, {"mesh":0}]);
+        scene["scenes"][0]["nodes"] = serde_json::json!([0, 1, 2]);
+        let bytes = serde_json::to_vec(&scene).unwrap();
+        let limit = (2 * 18 * size_of::<Vec2>()) as u64;
+        let raw = gltf::read_inner(&bytes, MeshUse::Project, || limit).unwrap();
+        assert_eq!(raw.extra_uvs.len(), 2);
+        for set in raw.extra_uvs {
+            assert_eq!(set[..6], [Vec2::ZERO; 6]);
+            assert!(set[6..12].iter().any(|uv| *uv != Vec2::ZERO));
+            assert_eq!(set[12..], [Vec2::ZERO; 6]);
+        }
+        assert!(matches!(gltf::read_inner(&bytes, MeshUse::Project, || limit - 1), Err(FormatError::TooLarge(_))));
+    }
+}
+
+#[test]
+fn extra_uv_budget_includes_the_second_layout_during_reopen_and_rebuild() {
+    let mut scene: serde_json::Value = serde_json::from_slice(&embedded_gltf()).unwrap();
+    scene["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_1"] = 2.into();
+    let bytes = serde_json::to_vec(&scene).unwrap();
+    let limit = (6 * size_of::<Vec2>()) as u64;
+    let read = || gltf::read_inner(&bytes, MeshUse::Project, || limit).unwrap();
+    let (mesh, _, _) = complete_mesh(read(), MeshUvSource::FromFile).unwrap();
+    let saved = corner_uvs(&mesh);
+    for source in [MeshUvSource::Saved(&saved), MeshUvSource::Rebuild] {
+        assert!(matches!(complete_mesh(read(), source), Err(FormatError::TooLarge(_))));
+    }
+}
+
+#[test]
+fn extra_uv_budget_on_reopen_does_not_hide_invalid_mesh_or_layout_data() {
+    let mut scene: serde_json::Value = serde_json::from_slice(&embedded_gltf()).unwrap();
+    scene["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_1"] = 2.into();
+    let bytes = serde_json::to_vec(&scene).unwrap();
+    let reference = import_mesh_geometry("test.gltf", &bytes, MeshUvSource::FromFile).unwrap();
+
+    let (reopened, omitted) = reopen_mesh_geometry("test.gltf", &bytes, None, 0).unwrap();
+    assert_eq!(omitted, 1);
+    assert!(reopened.same_paint_geometry(&reference));
+    assert!(reopen_mesh_geometry("test.gltf", &bytes, Some(&[Vec2::ZERO]), 0).is_err());
+    assert!(reopen_mesh_geometry("test.gltf", &bytes[..bytes.len() / 2], None, 0).is_err());
+
+    scene["nodes"][0]["scale"] = serde_json::json!([0, 0, 0]);
+    let degenerate = serde_json::to_vec(&scene).unwrap();
+    assert!(reopen_mesh_geometry("test.gltf", &degenerate, None, 0).is_err());
+}
+
+#[test]
 fn gltf_mixed_primitive_uvs_warn_and_unwrap_the_whole_mesh() {
     let mut json: serde_json::Value = serde_json::from_slice(&embedded_gltf()).unwrap();
     let primitives = json["meshes"][0]["primitives"].as_array_mut().unwrap();
@@ -693,8 +821,8 @@ fn decode_base_color_resizes_oversized_and_rejects_corrupt_bytes() {
     assert!(decode_base_color(b"not an image", &mut budget).is_err());
 
     let side = BASE_COLOR_SIDE + 2;
-    let img = craft_image_codecs::Image::from_u8(side, 2, craft_image_codecs::ChannelLayout::Rgba, vec![128; (side * 2 * 4) as usize]).unwrap();
-    let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &Default::default()).unwrap();
+    let img = craft::image_codecs::Image::from_u8(side, 2, craft::image_codecs::ChannelLayout::Rgba, vec![128; (side * 2 * 4) as usize]).unwrap();
+    let png = craft::image_codecs::encode(&img, craft::image_codecs::Format::Png, &Default::default()).unwrap();
     let (w, h, pixels) = decode_base_color(&png, &mut budget).unwrap();
     assert!(w <= BASE_COLOR_SIDE && h <= BASE_COLOR_SIDE);
     assert_eq!(pixels.len(), (w * h) as usize);

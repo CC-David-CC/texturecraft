@@ -161,7 +161,7 @@ mod tests {
         const PREVIOUS_WIDTH: u32 = 256;
         const PREVIEW_TILE_PIXELS: u32 = 64;
         const PREVIOUS_OPACITY: f32 = 0.25;
-        let mut session = Session::new_project("Preview", primitives::udim_plane(), "builtin:udim_plane", None, 128).unwrap();
+        let mut session = Session::new_project("Preview", primitives::udim_plane().unwrap(), "builtin:udim_plane", None, 128).unwrap();
         execute(&mut session, "bake.tile.set", &json!({"tile": 1002, "enabled": false})).unwrap();
         let selected = BakedMap::Opacity;
         session.doc.baked.insert(
@@ -193,7 +193,7 @@ mod tests {
     }
 
     fn partial_task(selected: &[BakedMap], resized: bool, excluded: bool) -> BakeTask {
-        let mut session = Session::new_project("Partial bake", primitives::udim_plane(), "builtin:udim_plane", None, 128).unwrap();
+        let mut session = Session::new_project("Partial bake", primitives::udim_plane().unwrap(), "builtin:udim_plane", None, 128).unwrap();
         execute(&mut session, "bake.settings", &json!({"resolution": 64, "rays": 2})).unwrap();
         if excluded {
             execute(&mut session, "bake.tile.set", &json!({"tile": 1002, "enabled": false})).unwrap();

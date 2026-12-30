@@ -14,7 +14,7 @@ impl ZipFiles {
     pub fn open(bytes: Vec<u8>) -> Result<ZipFiles> {
         // Every entry takes a central directory header, so the archive's size bounds how many it can hold
         let possible_entries = (bytes.len() / CENTRAL_HEADER_BYTES) as u64;
-        craft_zip::check_entry_count(&bytes, possible_entries).map_err(|error| malformed("zip", error))?;
+        craft::zip::check_entry_count(&bytes, possible_entries).map_err(|error| malformed("zip", error))?;
 
         let archive = crate::guard("zip", || zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| malformed("zip", e)))?;
         Ok(ZipFiles { archive })

@@ -76,11 +76,11 @@ pub fn node_name(name: &str) -> String {
 
 /// The text of a MaterialX OpenPBR document for `name` and the given texture files.
 pub fn write(name: &str, textures: &[Texture], physical_size_cm: Option<[f32; 2]>) -> String {
-    let textures: Vec<craft_materialx::Texture> = textures
+    let textures: Vec<craft::materialx::Texture> = textures
         .iter()
-        .map(|texture| craft_materialx::Texture { input: texture.input.clone(), file: texture.file.clone(), colorspace: texture.colorspace.to_owned() })
+        .map(|texture| craft::materialx::Texture { input: texture.input.clone(), file: texture.file.clone(), colorspace: texture.colorspace.to_owned() })
         .collect();
-    craft_materialx::write_open_pbr(name, &textures, physical_size_cm)
+    craft::materialx::write_open_pbr(name, &textures, physical_size_cm)
 }
 
 #[cfg(test)]
@@ -188,9 +188,9 @@ mod tests {
         assert_eq!(node_name(""), "_");
         let x = write("a<b>&\"c", &[tex("base_color", "x\"&<'>.<UDIM>.png")], Some([f32::NAN, 1.0]));
         assert!(balanced(&x.replace("&lt;UDIM&gt;", "UDIM")), "{x}");
-        let doc = craft_materialx::Document::parse(x.as_bytes()).unwrap();
+        let doc = craft::materialx::Document::parse(x.as_bytes()).unwrap();
         let material = doc.read_material(None).unwrap();
-        assert!(material.inputs.iter().any(|(input, value)| input == "base_color" && value == &craft_materialx::Value::Image("x\"&<'>.<UDIM>.png".into())));
+        assert!(material.inputs.iter().any(|(input, value)| input == "base_color" && value == &craft::materialx::Value::Image("x\"&<'>.<UDIM>.png".into())));
         assert!(!x.contains("doc="), "a non-finite size is left out");
         assert!(x.contains("OPBR_a_b___c"));
     }

@@ -311,7 +311,7 @@ fn a_removed_resource_forgets_its_file() {
 
 /// The material ball: texture sets "Ball" and "Base"
 fn ball() -> Session {
-    Session::new_project("t", primitives::material_ball(), "builtin:material_ball", None, 128).unwrap()
+    Session::new_project("t", primitives::material_ball().unwrap(), "builtin:material_ball", None, 128).unwrap()
 }
 
 fn ambient_occlusion(s: &Session) -> Vec<f32> {

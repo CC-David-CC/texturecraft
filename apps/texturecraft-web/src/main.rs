@@ -4,8 +4,10 @@
 //! runner (wgpu: WebGPU where available, WebGL2 otherwise). Build with `trunk build --release`
 //! from this directory (`packaging/web/package.sh` zips the result).
 //!
-//! Differences from the desktop app: no control server (browsers can't listen on sockets), and
-//! file I/O goes through `texturecraft_ui_egui::web_files` (file picker in, downloads out).
+//! Differences from the desktop app: no control server (browsers can't listen on sockets); the
+//! page's command API, `window.texturecraft`, takes the same control requests instead
+//! (`window.texturecraft.request(method, params)`). File I/O goes through
+//! `texturecraft_ui_egui::web_files` (file picker in, downloads out).
 //!
 //! URL query flag: `?webgl` forces the WebGL2 backend instead of WebGPU.
 

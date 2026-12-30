@@ -65,6 +65,7 @@ fn the_notes_bake_button_turns_the_map_on_and_bakes_it_in_the_background() {
     let mut harness = harness();
     assert!(!harness.state().session.doc.project.texture_sets[0].bake.maps.is_enabled(BakedMap::Curvature));
 
+    // The notice's action, named Bake
     harness.get_by_label("Bake").click();
     harness.run_steps(1);
 

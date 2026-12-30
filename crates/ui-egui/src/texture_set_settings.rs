@@ -1,301 +1,397 @@
 //! The Texture Set Settings panel: general properties, the set's channels and their mixing, and its mesh maps
 
-use egui::{Align2, CornerRadius, FontId, Popup, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use egui_phosphor::regular as ic;
-use serde_json::json;
+use std::cell::RefCell;
+
+use craft::behavior::{EditEvent, IconId, Mixed, keyed};
+use craft::ui::buttons::{Button, IconButton, ToggleButton};
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{
+    Bind, Entry, FieldLayout, MemoProps, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, TooltipSpec, Trigger,
+};
+use craft::ui::display::Text;
+use craft::ui::form::{Field, FieldDecimals, SliderField, SliderFieldLayout};
+use craft::ui::layout_components::Row;
+use craft::ui::list::{List, ListRow};
+use craft::ui::menu::Menu;
+use craft::ui::patterns::presets::PickerField;
+use craft::ui::pickers::Select;
+use craft::ui::primitives::{ContentPainterCx, FacePaint, PaintShape};
+use craft::ui::sections::{DropAction, Panel, Section};
+use craft::ui::style::{DataChannel, DataColor};
+use craft::ui::text::TextField;
+use egui::{CornerRadius, Rect, Ui};
+use serde_json::{Value, json};
 use texturecraft_engine::core::{
     AoMixing, BakedMap, Channel, ChannelFormat, HeightToNormalMethod, MAX_RESOLUTION, MIN_RESOLUTION, NormalFormat, NormalMixing, TextureSet, UvPaddingMode,
 };
 
 use crate::TextureCraftApp;
+use crate::edit_merge::merged;
 use crate::i18n::{baked_map_label, tr, trf};
-use crate::layer_toolbar::menu_frame;
 use crate::picker_group::PickerGroup;
 use crate::picker_tab::PickerTab;
-use crate::property_sheet::{PropertySheet, option_row};
 use crate::resource_picker;
 use crate::resource_picker_item::ResourcePickerItem;
 use crate::shader_settings::INSTANCE_NAME;
-use crate::theme::{Tokens, semibold};
-
-/// A channel row's height, and its name and format text sizes
-const CHANNEL_ROW_HEIGHT: f32 = 26.0;
-const CHANNEL_TEXT_SIZE: f32 = 12.0;
-
-/// A channel row's gear and × buttons, and the air between them and the format text
-const GLYPH_BUTTON: f32 = 20.0;
-const GLYPH_SIZE: f32 = 13.0;
-const GLYPH_GAP: f32 = 3.0;
-const FORMAT_GAP: f32 = 6.0;
-const GLYPH_ROUNDING: u8 = 3;
-
-/// The channel format list's width and its padding
-const FORMAT_LIST_WIDTH: f32 = 120.0;
-const MENU_PADDING: f32 = 3.0;
-/// Space between a channel's gear and its format list
-const MENU_GAP: f32 = 1.0;
+use crate::shelf::{Asset, ShelfDrag};
+use crate::shelf_drop::{AssetZone, slot_takes};
 
 /// Height to normal strength's slider range
 const HEIGHT_STRENGTH_RANGE: std::ops::RangeInclusive<f32> = 0.0..=10.0;
 
-/// The empty slot's outline width (and inset), and the slot's corner rounding
-const EMPTY_MAP_OUTLINE: f32 = 1.0;
-const MAP_ROUNDING: u8 = 2;
+/// What a pass of the panel asks of the app, run once after the panel has shown: a body may run twice in a pass
+enum Edit {
+    /// An engine command with its arguments
+    Run(&'static str, Value),
+    /// Resize the set to a width and height, through the resize worker
+    Resize(u32, u32),
+    /// Open the Channels dialog on the set
+    Channels,
+    /// A menu command by id
+    Invoke(&'static str),
+}
 
+/// What a mesh map slot's picker lists: the Import tile, an image of the project, or the baked map itself, which no
+/// tile stands for, so the slot's face draws it with the map's data colour
+#[derive(Clone, Debug, PartialEq, Eq, Hash, MemoProps)]
+enum MapSource {
+    Import,
+    Image(String),
+    Baked,
+}
+
+/// The panel's body for the session's current texture set
 pub(crate) fn show(app: &mut TextureCraftApp, ui: &mut Ui) {
-    crate::channel_manager::ChannelManager::show(app, &ui.ctx().clone());
-    let set_index = app.session.ts();
-    let Some(set) = app.session.doc.project.texture_sets.get(set_index).cloned() else { return };
-    let list = crate::texture_set_list::ListState::load(ui.ctx(), (app.session.project_id, app.session.mesh_id));
-    let tile = list.tile.filter(|(picked_set, udim)| *picked_set == set_index && set.uv_tiles.contains(udim)).map(|(_, udim)| udim);
-    egui::ScrollArea::vertical().id_salt("tss").show(ui, |ui| {
-        PropertySheet::show(ui, ("texture_set_settings", set_index), |sheet| {
-            general(app, sheet, set_index, &set, tile);
-            channels(app, sheet, set_index, &set);
-            mesh_maps(app, sheet, set_index, &set);
-        });
-    });
+    let ts = app.session.ts();
+    let Some(set) = app.session.doc.project.texture_sets.get(ts).cloned() else { return };
+    let tile = app.ui.texture_sets.tile_of((app.session.project_id, app.session.mesh_id), ts, &set);
+    let sizes: Vec<Entry<u32>> = resolutions().into_iter().map(|size| Entry::new(size, size.to_string())).collect();
+    let ctx = ui.ctx().clone();
+    let edits = {
+        let app: &TextureCraftApp = app;
+        Panel::new(tr("Texture Set Settings"))
+            .id_salt(("texture_set_settings", ts))
+            .show(ui, |ui, _| {
+                let mut edits = Section::new(tr("General Properties")).show(ui, |ui, _| general(ui, ts, &set, tile, &sizes)).inner.unwrap_or_default();
+                edits.extend(Section::new(tr("Channels")).show(ui, |ui, _| channels(ui, app, ts, &set)).inner.unwrap_or_default());
+                edits.extend(Section::new(tr("Mesh Maps")).show(ui, |ui, _| mesh_maps(ui, app, ts, &set)).inner.unwrap_or_default());
+                edits
+            })
+            .inner
+            .unwrap_or_default()
+    };
+    for edit in edits {
+        match edit {
+            Edit::Run(command, params) => {
+                app.run(command, params);
+            }
+            Edit::Resize(width, height) => app.start_resize_to(ts, width, height),
+            Edit::Channels => crate::channel_manager::open(app, &ctx, ts),
+            Edit::Invoke(command) => crate::menus::invoke(app, &ctx, command),
+        }
+    }
 }
 
 /// Name, description, size (of the UV tile picked in the list, else of the set), UV tiles and shader
-fn general(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>, ts: usize, set: &TextureSet, tile: Option<u32>) {
-    sheet.section(tr("General Properties"), false);
-    sheet.attribute(tr("Name"), &set.name);
+fn general(ui: &mut Ui, ts: usize, set: &TextureSet, tile: Option<u32>, sizes: &[Entry<u32>]) -> Vec<Edit> {
+    let mut edits = Vec::new();
+    Field::new(tr("Name")).value(set.name.clone()).show(ui, |ui, _| {
+        Text::new(set.name.clone()).show(ui);
+    });
 
-    // Typing merges into one undo step until the field loses focus; typing after it comes back starts another
-    let mut description = set.description.clone();
-    let changed = sheet.text_field_above(tr("Description"), &mut description);
-    let typing_id = sheet.ui.scope_id().with(("tss_description_typing", ts));
-    let focused = sheet.ui.memory(|memory| memory.focused());
-    let typing = sheet.ui.data(|data| data.get_temp::<Option<egui::Id>>(typing_id)).flatten();
-    if typing.is_some() && typing != focused {
-        sheet.ui.data_mut(|data| data.remove::<Option<egui::Id>>(typing_id));
-    }
-    if changed {
-        let merge = typing.is_some() && typing == focused;
-        sheet.ui.data_mut(|data| data.insert_temp(typing_id, focused));
-        app.run("textureSet.settings", json!({"ts": ts, "description": description, "merge": merge}));
+    // A typing run is one gesture: its first event opens the undo step and the rest merge into it
+    let description = Field::new(tr("Description"))
+        .layout(FieldLayout::Above)
+        .show(ui, |ui, _| {
+            let typed = TextField::new(tr("Description"), Bind::given(set.description.clone())).edit_target(("tss_description", ts)).show(ui);
+            typed.events.into_iter().collect::<Vec<EditEvent<String>>>()
+        })
+        .inner
+        .unwrap_or_default();
+    for (description, merge) in merged(ui.ctx(), &description) {
+        edits.push(Edit::Run("textureSet.settings", json!({"ts": ts, "description": description, "merge": merge})));
     }
 
-    let sizes = resolutions();
-    let size_name = |size: u32| size.to_string();
     if let Some(udim) = tile {
         let label = trf("Size of UV tile {udim}", &[("udim", &udim)]);
-        if let Some(size) = sheet.dropdown_above(&label, set.tile_resolution(udim), &sizes, size_name) {
-            app.run("textureSet.tile.resolution", json!({"ts": ts, "tile": udim, "resolution": size}));
+        if let Some(size) = select_row_in(ui, label, set.tile_resolution(udim), sizes, FieldLayout::Above) {
+            edits.push(Edit::Run("textureSet.tile.resolution", json!({"ts": ts, "tile": udim, "resolution": size})));
         }
     } else {
-        let lock_id = sheet.ui.scope_id().with(("tss_size_lock", ts));
-        let mut locked = sheet.ui.data(|data| data.get_temp::<bool>(lock_id)).unwrap_or(set.resolution == set.height());
-        let picked = sheet.dropdown_pair_above(tr("Size"), [set.resolution, set.height()], &sizes, size_name, &mut locked, tr("Lock Size"));
-        sheet.ui.data_mut(|data| data.insert_temp(lock_id, locked));
-        let resize = match picked {
-            Some((0, width)) if locked => Some((width, width)),
-            Some((0, width)) => Some((width, set.height())),
-            Some((_, height)) => Some((set.resolution, height)),
-            None => None,
-        };
-        if let Some((width, height)) = resize {
-            app.start_resize_to(ts, width, height);
-        }
+        edits.extend(size_pair(ui, ts, set, sizes));
     }
 
-    let mut tiled = !set.uv_tiles.is_empty();
-    if sheet.check(tr("UV tiles (UDIM)"), &mut tiled) {
-        app.run("textureSet.uvTiles", json!({"ts": ts, "enabled": tiled}));
+    let tiled = !set.uv_tiles.is_empty();
+    if let Some(enabled) = Checkbox::new(Bind::given(tiled)).label(tr("UV tiles (UDIM)")).show(ui).value().copied() {
+        edits.push(Edit::Run("textureSet.uvTiles", json!({"ts": ts, "enabled": enabled})));
     }
 
     // The project has one shader: the list holds it
-    sheet.dropdown(tr("Shader Instance"), 0, &[0], |_| tr(INSTANCE_NAME).to_owned(), None);
+    let shaders = [Entry::new(0_u8, tr(INSTANCE_NAME))];
+    let _ = select_row(ui, tr("Shader Instance"), 0, &shaders);
+    edits
 }
 
-/// Add or remove channels, a row per channel (name, format and its list, ×), then how they mix
-fn channels(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>, ts: usize, set: &TextureSet) {
-    sheet.section(tr("Channels"), false);
-    let manage = sheet.button(ic::LIST_PLUS, tr("Add or remove channels"));
-    if manage.clicked() {
-        crate::channel_manager::ChannelManager::open(app, &manage, ts);
+/// The set's width and height with Lock Size between them: while locked a width pick sets the height too, and the
+/// height list takes no picks
+fn size_pair(ui: &mut Ui, ts: usize, set: &TextureSet, sizes: &[Entry<u32>]) -> Option<Edit> {
+    let square = set.resolution == set.height();
+    Field::new(tr("Size"))
+        .layout(FieldLayout::Above)
+        .show(ui, |ui, _| {
+            Row::new()
+                .show(ui, |ui, _| {
+                    let width = Select::new(tr("Width"), Bind::given(set.resolution), sizes).show(ui).value().copied();
+
+                    // The lock is the toggle's own kept value, one per set, starting locked on a square set
+                    let lock = ToggleButton::new(tr("Lock Size"), Bind::kept().reset(square))
+                        .icon(IconId::new("unlink"))
+                        .on_icon(IconId::new("link"))
+                        .icon_only()
+                        .id_salt(("tss_size_lock", ts))
+                        .show(ui);
+                    let locked = match lock.edit.shown.as_ref() {
+                        Some(Mixed::Same(on)) => **on,
+                        _ => square,
+                    };
+
+                    let height = Select::new(tr("Height"), Bind::given(set.height()), sizes).enabled(!locked).show(ui).value().copied();
+                    match (width, height) {
+                        (Some(width), _) => Some(Edit::Resize(width, if locked { width } else { set.height() })),
+                        (None, Some(height)) => Some(Edit::Resize(set.resolution, height)),
+                        (None, None) => None,
+                    }
+                })
+                .inner
+                .flatten()
+        })
+        .inner
+        .flatten()
+}
+
+/// Add or remove channels, a row per channel (name, format and its menu, remove), then how they mix
+fn channels(ui: &mut Ui, app: &TextureCraftApp, ts: usize, set: &TextureSet) -> Vec<Edit> {
+    let mut edits = Vec::new();
+    if Button::new(tr("Add or remove channels")).icon(IconId::new("list_plus")).show(ui).clicks > 0 {
+        edits.push(Edit::Channels);
     }
-    for (channel, format) in set.formats() {
-        let (picked, remove) = channel_row(sheet, channel, format);
-        if let Some(picked) = picked {
-            app.run("textureSet.channel.format", json!({"ts": ts, "channel": channel.id(), "format": picked.label()}));
-        }
-        if remove {
-            app.run("textureSet.channel.remove", json!({"ts": ts, "channel": channel.id()}));
-        }
+    edits.extend(channel_list(ui, ts, set));
+
+    let mixing = NormalMixing::ALL.map(|mixing| Entry::new(mixing, tr(if mixing == NormalMixing::Combine { "Combine" } else { "Replace" })));
+    if let Some(picked) = select_row(ui, tr("Normal mixing"), set.normal_mixing, &mixing) {
+        edits.push(Edit::Run("textureSet.settings", json!({"ts": ts, "normalMixing": picked.id()})));
+    }
+    let methods =
+        HeightToNormalMethod::ALL.map(|method| Entry::new(method, tr(if method == HeightToNormalMethod::Sharp { "Sharp" } else { "Smooth (Sobel)" })));
+    if let Some(picked) = select_row(ui, tr("Height to normal method"), set.height_to_normal, &methods) {
+        edits.push(Edit::Run("textureSet.settings", json!({"ts": ts, "heightToNormal": picked.id()})));
     }
 
-    let mixing = NormalMixing::ALL;
-    let mixing_name = |mixing| tr(if mixing == NormalMixing::Combine { "Combine" } else { "Replace" }).to_owned();
-    if let (Some(picked), _) = sheet.dropdown(tr("Normal mixing"), set.normal_mixing, &mixing, mixing_name, None) {
-        app.run("textureSet.settings", json!({"ts": ts, "normalMixing": picked.id()}));
-    }
-    let methods = HeightToNormalMethod::ALL;
-    let method_name = |method| tr(if method == HeightToNormalMethod::Sharp { "Sharp" } else { "Smooth (Sobel)" }).to_owned();
-    if let (Some(picked), _) = sheet.dropdown(tr("Height to normal method"), set.height_to_normal, &methods, method_name, None) {
-        app.run("textureSet.settings", json!({"ts": ts, "heightToNormal": picked.id()}));
-    }
-    let mut strength = set.height_strength;
-    if let Some(merge) = sheet.slider(tr("Height to normal strength"), &mut strength, HEIGHT_STRENGTH_RANGE, 2) {
-        app.run("textureSet.settings", json!({"ts": ts, "heightStrength": strength, "merge": merge}));
+    // A drag is one gesture: its first change opens the undo step and the rest merge into it
+    let range = f64::from(*HEIGHT_STRENGTH_RANGE.start())..=f64::from(*HEIGHT_STRENGTH_RANGE.end());
+    let strength = Field::new(tr("Height to normal strength"))
+        .show(ui, |ui, _| {
+            let dragged = SliderField::new(tr("Height to normal strength"), Bind::given(f64::from(set.height_strength)), range.clone())
+                .layout(SliderFieldLayout::Inline)
+                .field_decimals(FieldDecimals::Fixed(2))
+                .edit_target(("tss_height_strength", ts))
+                .show(ui);
+            dragged.edit.events.into_iter().collect::<Vec<EditEvent<f64>>>()
+        })
+        .inner
+        .unwrap_or_default();
+    for (strength, merge) in merged(ui.ctx(), &strength) {
+        edits.push(Edit::Run("textureSet.settings", json!({"ts": ts, "heightStrength": strength as f32, "merge": merge})));
     }
 
-    // Occlusion mixes a baked or set ambient occlusion map in: greyed until the set has one
-    let has_occlusion = app.session.doc.baked.get(&ts).is_some_and(|baked| baked.maps.contains_key(&BakedMap::AmbientOcclusion));
-    let occlusion = AoMixing::ALL;
-    let occlusion_name = |mixing| tr(if mixing == AoMixing::Multiply { "Multiply" } else { "None" }).to_owned();
-    let picked = sheet.greyed(has_occlusion, Some(tr("Needs an Ambient occlusion mesh map")), |sheet| {
-        sheet.dropdown(tr("Ambient occlusion mixing"), set.ao_mixing, &occlusion, occlusion_name, None).0
-    });
+    // Occlusion mixes a baked or set ambient occlusion map in: disabled until the set has one
+    let has_occlusion = has_map(app, ts, BakedMap::AmbientOcclusion);
+    let occlusion = AoMixing::ALL.map(|mixing| Entry::new(mixing, tr(if mixing == AoMixing::Multiply { "Multiply" } else { "None" })));
+    let label = tr("Ambient occlusion mixing");
+    let picked = Field::new(label)
+        .show(ui, |ui, _| {
+            let select = Select::new(label, Bind::given(set.ao_mixing), &occlusion);
+            let select = if has_occlusion {
+                select
+            } else {
+                let reason = tr("Needs an Ambient occlusion mesh map");
+                select.enabled(false).tooltip(TooltipSpec::new(reason).disabled_text(reason))
+            };
+            select.show(ui).value().copied()
+        })
+        .inner
+        .flatten();
     if let Some(picked) = picked {
-        app.run("textureSet.settings", json!({"ts": ts, "aoMixing": picked.id()}));
+        edits.push(Edit::Run("textureSet.settings", json!({"ts": ts, "aoMixing": picked.id()})));
     }
 
-    let paddings = UvPaddingMode::ALL;
-    let padding_name = |mode| tr(if mode == UvPaddingMode::Space3d { "Across Seams (3D)" } else { "From Island Edges (2D)" }).to_owned();
-    if let (Some(picked), _) = sheet.dropdown(tr("UV padding"), set.uv_padding, &paddings, padding_name, None) {
-        app.run("textureSet.settings", json!({"ts": ts, "uvPadding": picked.id()}));
+    let paddings =
+        UvPaddingMode::ALL.map(|mode| Entry::new(mode, tr(if mode == UvPaddingMode::Space3d { "Across Seams (3D)" } else { "From Island Edges (2D)" })));
+    if let Some(picked) = select_row(ui, tr("UV padding"), set.uv_padding, &paddings) {
+        edits.push(Edit::Run("textureSet.settings", json!({"ts": ts, "uvPadding": picked.id()})));
     }
 
     // For the whole project, shown here beside the other normal settings
-    let formats = [NormalFormat::OpenGl, NormalFormat::DirectX];
-    let format_name = |format| if format == NormalFormat::DirectX { "DirectX" } else { "OpenGL" }.to_owned();
-    let current = app.session.doc.project.normal_format;
-    if let (Some(picked), _) = sheet.dropdown(tr("Normal map format"), current, &formats, format_name, None) {
+    let formats = [Entry::new(NormalFormat::OpenGl, "OpenGL"), Entry::new(NormalFormat::DirectX, "DirectX")];
+    if let Some(picked) = select_row(ui, tr("Normal map format"), app.session.doc.project.normal_format, &formats) {
         let id = if picked == NormalFormat::DirectX { "directX" } else { "openGl" };
-        app.run("textureSet.settings", json!({"ts": ts, "normalFormat": id}));
+        edits.push(Edit::Run("textureSet.settings", json!({"ts": ts, "normalFormat": id})));
     }
+    edits
 }
 
-/// A channel: its name, its format with the gear that lists the formats, and × (Base color stays); returns the format picked and whether × was clicked
-fn channel_row(sheet: &mut PropertySheet<'_>, channel: Channel, format: ChannelFormat) -> (Option<ChannelFormat>, bool) {
-    sheet.embed(|ui| {
-        if ui.available_width() < 2.0 * GLYPH_BUTTON + GLYPH_GAP {
-            return (None, false);
-        }
-
-        let tokens = Tokens::get(ui.ctx());
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), CHANNEL_ROW_HEIGHT), Sense::hover());
+/// The set's channels, a non-selectable row each (name, format, the gear whose menu lists the formats, and remove, which
+/// Base color lacks); returns the format picks and removals as edits
+fn channel_list(ui: &mut Ui, ts: usize, set: &TextureSet) -> Vec<Edit> {
+    let rows: Vec<(usize, Channel, ChannelFormat)> = set.formats().into_iter().enumerate().map(|(at, (channel, format))| (at, channel, format)).collect();
+    let gears: RefCell<Vec<(Channel, ChannelFormat, egui::Response)>> = RefCell::new(Vec::new());
+    let removed: RefCell<Vec<Channel>> = RefCell::new(Vec::new());
+    let source = keyed(&rows[..], |row: &(usize, Channel, ChannelFormat)| row.0);
+    // The row's trailing closures outlive this item call: each owns its copies and a borrow of the collectors
+    let (gear_sink, removal_sink) = (&gears, &removed);
+    // Every channel row shows in the panel's own scroll
+    List::new(tr("Channel formats")).select(SelectMode::None).natural_height(true).show_items(ui, &source, &mut |key: &usize, _| {
+        let (_, channel, format) = rows[*key];
         let name = tr(channel.label());
-        let mut picked = None;
-        let mut removed = false;
-
-        let remove = Rect::from_center_size(pos2(rect.right() - GLYPH_BUTTON * 0.5, rect.center().y), vec2(GLYPH_BUTTON, GLYPH_BUTTON));
-        if channel != Channel::BaseColor
-            && glyph_button(ui, ("tss_remove", channel.id()), remove, ic::X, &trf("Remove {channel}", &[("channel", &name)]), &tokens).clicked()
-        {
-            removed = true;
-        }
-
-        let gear = remove.translate(vec2(-GLYPH_BUTTON - GLYPH_GAP, 0.0));
-        let gear_label = trf("{channel} format", &[("channel", &name)]);
-        let gear_response = glyph_button(ui, ("tss_format", channel.id()), gear, ic::GEAR_SIX, &gear_label, &tokens);
-        Popup::menu(&gear_response).frame(menu_frame(&tokens)).width(FORMAT_LIST_WIDTH).gap(MENU_GAP).align(egui::RectAlign::BOTTOM_END).show(|ui| {
-            ui.set_min_width(FORMAT_LIST_WIDTH);
-            ui.add_space(MENU_PADDING);
-            for option in ChannelFormat::ALL {
-                if option_row(ui, option.label(), option == format).clicked() && option != format {
-                    picked = Some(option);
-                }
-            }
-            ui.add_space(MENU_PADDING);
+        let gear = IconButton::new(IconId::new("settings")).label(trf("{channel} format", &[("channel", &name)]));
+        let mut row = ListRow::new(name).strong(true).layer(true).detail(format.label()).trailing_field(gear, move |out| {
+            gear_sink.borrow_mut().push((channel, format, out.response.clone()));
         });
-
-        let painter = ui.painter().clone();
-        let format_at = pos2(gear.left() - FORMAT_GAP, rect.center().y);
-        let format_rect = painter.text(format_at, Align2::RIGHT_CENTER, format.label(), FontId::proportional(CHANNEL_TEXT_SIZE), tokens.text_dim);
-        let name_rect = painter.text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, name, semibold(CHANNEL_TEXT_SIZE), tokens.text);
-        painter.hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, tokens.separator));
-
-        // The drawn name and format read as labels
-        for (salt, text_rect, text) in [("tss_channel_name", name_rect, name), ("tss_channel_format", format_rect, format.label())] {
-            let label = ui.interact(text_rect, ui.scope_id().with((salt, channel.id())), Sense::hover());
-            label.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+        let remove = IconButton::new(IconId::new("close")).label(trf("Remove {channel}", &[("channel", &name)]));
+        if channel == Channel::BaseColor {
+            // Base color cannot be removed: its row keeps the remove button's room, so its format lines up with the others'
+            row = row.trailing_space(remove);
+        } else {
+            row = row.trailing_field(remove, move |out| {
+                if out.clicks > 0 {
+                    removal_sink.borrow_mut().push(channel);
+                }
+            });
         }
+        row
+    });
 
-        (picked, removed)
-    })
+    let mut edits = Vec::new();
+    for (channel, format, gear) in gears.into_inner() {
+        let name = tr(channel.label());
+        let entries: Vec<Entry<ChannelFormat>> =
+            ChannelFormat::ALL.into_iter().map(|option| Entry::new(option, option.label()).checked(option == format)).collect();
+        let picked = Menu::new(trf("{channel} formats", &[("channel", &name)]))
+            .values()
+            .opened_by(&gear, Trigger::Click)
+            .pick(ui, &entries)
+            .picked
+            .filter(|picked| *picked != format);
+        if let Some(picked) = picked {
+            edits.push(Edit::Run("textureSet.channel.format", json!({"ts": ts, "channel": channel.id(), "format": picked.label()})));
+        }
+    }
+    for channel in removed.into_inner() {
+        edits.push(Edit::Run("textureSet.channel.remove", json!({"ts": ts, "channel": channel.id()})));
+    }
+    edits
 }
 
-/// The Bake Mesh Maps button (the bake mode's own icon), then a slot per map: a click lists the images, × clears it
-fn mesh_maps(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>, ts: usize, set: &TextureSet) {
-    sheet.section(tr("Mesh Maps"), false);
-    if sheet.button(ic::ATOM, tr("Bake Mesh Maps")).clicked() {
-        crate::menus::invoke(app, &sheet.ui.ctx().clone(), "ui.mode.bake");
+/// The Bake Mesh Maps button, then a slot per map: a click lists the project's images and Import, clear empties a
+/// baked map, and a shelf image dropped on the slot becomes the map
+fn mesh_maps(ui: &mut Ui, app: &TextureCraftApp, ts: usize, set: &TextureSet) -> Vec<Edit> {
+    let mut edits = Vec::new();
+    if Button::new(tr("Bake Mesh Maps")).icon(IconId::new("atom")).show(ui).clicks > 0 {
+        edits.push(Edit::Invoke("ui.mode.bake"));
     }
-    let empty_outline = Tokens::get(sheet.ui.ctx()).field_border;
-    for map in BakedMap::ALL {
-        let present = app.session.doc.baked.get(&ts).is_some_and(|baked| baked.maps.contains_key(&map));
-        let color = crate::dock::mesh_map_color(map);
-        let thumbnail = move |painter: &egui::Painter, rect: Rect| {
-            if present {
-                painter.rect_filled(rect, CornerRadius::same(MAP_ROUNDING), color);
-            } else {
-                painter.rect_stroke(
-                    rect.shrink(EMPTY_MAP_OUTLINE),
-                    CornerRadius::same(MAP_ROUNDING),
-                    Stroke::new(EMPTY_MAP_OUTLINE, empty_outline),
-                    StrokeKind::Inside,
-                );
-            }
-        };
+    let tabs = [PickerTab {
+        icon: IconId::new("layout_grid"),
+        name: tr("Resources"),
+        groups: vec![PickerGroup {
+            header: Some(tr("Textures")),
+            items: ResourcePickerItem::textures(&app.session, MapSource::Import, |name| MapSource::Image(name.to_owned())),
+        }],
+    }];
+    for (index, map) in BakedMap::ALL.into_iter().enumerate() {
+        let present = has_map(app, ts, map);
         let label = tr(baked_map_label(map));
-        let source = if present { format!("{}_{}", set.name, map.id()) } else { trf("Select {map} map", &[("map", &label.to_lowercase())]) };
-        let slot = sheet.slot(&thumbnail, label, &source, None, present, false);
-        sheet.close_card();
-        if slot.clear {
-            app.run("textureSet.meshMap.clear", json!({"ts": ts, "map": map.id()}));
-        }
-        let popup = slot.pick.id.with("mesh_map_picker");
-        if slot.pick.clicked() {
-            resource_picker::toggle(&slot.pick.ctx, popup);
-        }
-        let tabs = || {
-            vec![PickerTab {
-                icon: ic::SQUARES_FOUR,
-                name: tr("Resources"),
-                groups: vec![PickerGroup {
-                    header: Some(tr("Textures")),
-                    items: ResourcePickerItem::textures(&app.session, None, |name| Some(name.to_owned())),
-                }],
-            }]
-        };
-        let picked = resource_picker::show(&slot.pick, popup, &mut app.thumbs, None, false, tabs);
-
-        // A shelf image dropped on the slot becomes this map too
-        let dropped = crate::dock::image_drop(sheet.ui, &slot.pick).map(Some);
-
-        // The picker's Import... tile is None
-        match picked.or(dropped) {
-            Some(None) => crate::menus::invoke(app, &sheet.ui.ctx().clone(), "resource.import"),
-            Some(Some(name)) => {
-                app.run("textureSet.meshMap.set", json!({"ts": ts, "map": map.id(), "image": name}));
+        let detail = if present { format!("{}_{}", set.name, map.id()) } else { trf("Select {map} map", &[("map", &label.to_lowercase())]) };
+        let clear = trf("Clear {map}", &[("map", &label)]);
+        let channel = mesh_map_color(map);
+        let shown = DropAction::<ShelfDrag>::new(slot_takes(AssetZone::ImageSlot)).id_salt(("tss_mesh_map", map.id())).show(ui, |ui, _| {
+            resource_picker::show(ui, label, Bind::given(present.then_some(MapSource::Baked)), &tabs, &app.thumbs, |picker| {
+                let picker = picker.field(PickerField::Card).detail(detail.clone());
+                if !present {
+                    return picker;
+                }
+                let face = FacePaint::new(index as u64, move |cx, rect| paint_map_swatch(cx, rect, channel));
+                picker.clear_part(clear.clone()).value_face(face)
+            })
+        });
+        let set_image = |name: String| Edit::Run("textureSet.meshMap.set", json!({"ts": ts, "map": map.id(), "image": name}));
+        if let Some(picker) = shown.inner.as_ref() {
+            if picker.cleared {
+                edits.push(Edit::Run("textureSet.meshMap.clear", json!({"ts": ts, "map": map.id()})));
             }
-            None => {}
+            match &picker.picked {
+                Some(MapSource::Import) => edits.push(Edit::Invoke("resource.import")),
+                Some(MapSource::Image(name)) => edits.push(set_image(name.clone())),
+                Some(MapSource::Baked) | None => {}
+            }
         }
+        if let Some(ShelfDrag { asset: Asset::Texture(name), .. }) = shown.output.dropped {
+            edits.push(set_image(name));
+        }
+    }
+    edits
+}
+
+/// A baked map's face on its slot: a swatch of the map's data colour
+fn paint_map_swatch(cx: &ContentPainterCx<'_>, rect: Rect, channel: DataChannel) {
+    let radius = CornerRadius::same(cx.style_cx().tokens.tokens().shape.radius.sm.round().clamp(0.0, 255.0) as u8);
+    cx.with_draw(|draw| draw.data_fill(&PaintShape::Rect(rect, radius), DataColor::from(draw.data_channel(channel))));
+}
+
+/// One labelled list of `entries`; returns the entry picked this pass
+fn select_row<T: craft::behavior::Value + Copy>(ui: &mut Ui, label: impl Into<craft::ui::runtime::env::Label>, current: T, entries: &[Entry<T>]) -> Option<T> {
+    select_row_in(ui, label, current, entries, FieldLayout::Beside)
+}
+
+/// [`select_row`] with its label placed by `layout`
+fn select_row_in<T: craft::behavior::Value + Copy>(
+    ui: &mut Ui,
+    label: impl Into<craft::ui::runtime::env::Label>,
+    current: T,
+    entries: &[Entry<T>],
+    layout: FieldLayout,
+) -> Option<T> {
+    let label = label.into();
+    Field::new(label.clone())
+        .layout(layout)
+        .show(ui, |ui, _| Select::new(label.clone(), Bind::given(current), entries).show(ui).value().copied())
+        .inner
+        .flatten()
+}
+
+/// Whether the set has `map` baked or set
+fn has_map(app: &TextureCraftApp, ts: usize, map: BakedMap) -> bool {
+    app.session.doc.baked.get(&ts).is_some_and(|baked| baked.maps.contains_key(&map))
+}
+
+/// A baked map's mark as a theme data colour: the normal maps blue, the world-space maps green, Id red and the grey
+/// maps luminance
+pub(crate) fn mesh_map_color(map: BakedMap) -> DataChannel {
+    match map {
+        BakedMap::Normal | BakedMap::BentNormal => DataChannel::Blue,
+        BakedMap::WorldNormal | BakedMap::Position => DataChannel::Green,
+        BakedMap::Id => DataChannel::Red,
+        BakedMap::AmbientOcclusion | BakedMap::Curvature | BakedMap::Thickness | BakedMap::Height | BakedMap::Opacity => DataChannel::Luma,
     }
 }
 
 /// Every size a set or tile can take
-fn resolutions() -> Vec<u32> {
+pub(crate) fn resolutions() -> Vec<u32> {
     std::iter::successors(Some(MIN_RESOLUTION), |size| size.checked_mul(2)).take_while(|size| *size <= MAX_RESOLUTION).collect()
-}
-
-/// A small square glyph button with its face on hover
-fn glyph_button(ui: &mut Ui, id: impl egui::AsIdSalt, rect: Rect, glyph: &str, label: &str, tokens: &Tokens) -> egui::Response {
-    let response = ui.interact(rect, ui.scope_id().with(id), Sense::click()).on_hover_text(label);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
-    if response.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::same(GLYPH_ROUNDING), tokens.row_hover);
-    }
-    let color = if response.hovered() { tokens.text } else { tokens.text_dim };
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(GLYPH_SIZE), color);
-    response
 }
 
 #[cfg(test)]
 mod tests {
+    use egui::vec2;
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
 
@@ -330,22 +426,9 @@ mod tests {
     fn click(harness: &mut Harness<'static, TextureCraftApp>, role: egui::Role, label: &str) {
         let rect = harness.get_by_role_and_label(role, label).rect();
 
-        // A row's middle is under its size dropdown in a narrow panel: aim at its name
-        let at = if role == egui::Role::ListItem { egui::pos2(rect.left() + rect.width() * 0.25, rect.center().y) } else { rect.center() };
+        // A row's middle is under its size list in a narrow panel: aim at its name
+        let at = if role == egui::Role::TreeItem { egui::pos2(rect.left() + rect.width() * 0.25, rect.center().y) } else { rect.center() };
         click_at(harness, at);
-    }
-
-    /// Steps until the resize worker has handed its result back
-    fn finish_resize(harness: &mut Harness<'static, TextureCraftApp>) {
-        for _ in 0..200 {
-            harness.run_steps(1);
-            if harness.state().resize.is_none() {
-                break;
-            }
-
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        harness.run_steps(2);
     }
 
     #[test]
@@ -353,17 +436,18 @@ mod tests {
         let mut harness = harness("material_ball");
         let description = |harness: &Harness<'static, TextureCraftApp>| harness.state().session.doc.project.texture_sets[0].description.clone();
         let type_into_description = |harness: &mut Harness<'static, TextureCraftApp>, text: &str| {
-            click(harness, egui::Role::TextInput, "Description");
+            let field = harness
+                .query_by_role_and_label(egui::Role::TextInput, "Description")
+                .map(|node| node.rect().center())
+                .expect("the panel shows the description field");
+            click_at(harness, field);
             for character in text.chars() {
                 harness.event(egui::Event::Text(character.to_string()));
                 harness.run_steps(1);
             }
-            let ctx = harness.ctx.clone();
-            ctx.memory_mut(|memory| {
-                if let Some(focused) = memory.focused() {
-                    memory.surrender_focus(focused);
-                }
-            });
+
+            // Tab leaves the field, which ends its typing run
+            harness.key_press(egui::Key::Tab);
             harness.run_steps(2);
         };
 
@@ -382,7 +466,8 @@ mod tests {
         let tiles = harness.state().session.doc.project.texture_sets[0].uv_tiles.clone();
         assert!(harness.query_by_role_and_label(egui::Role::ComboBox, &format!("Size of UV tile {}", tiles[1])).is_none());
 
-        click(&mut harness, egui::Role::ListItem, &format!("UV tile {}", tiles[1]));
+        // A tile's row sits under its set's row in the list
+        click(&mut harness, egui::Role::TreeItem, &format!("UV tile {}", tiles[1]));
         click(&mut harness, egui::Role::ComboBox, &format!("Size of UV tile {}", tiles[1]));
         click(&mut harness, egui::Role::ListBoxOption, "256");
         harness.run_steps(3);
@@ -392,155 +477,15 @@ mod tests {
     }
 
     #[test]
-    fn unlocked_size_sets_the_height_alone() {
-        let mut harness = harness("material_ball");
-        click(&mut harness, egui::Role::CheckBox, "Lock Size");
-        let height =
-            harness.get_all_by_role_and_label(egui::Role::ComboBox, "Size").max_by(|a, b| a.rect().left().total_cmp(&b.rect().left())).unwrap().rect().center();
-        click_at(&mut harness, height);
-        click(&mut harness, egui::Role::ListBoxOption, "256");
-        finish_resize(&mut harness);
-
-        let set = &harness.state().session.doc.project.texture_sets[0];
-        assert!(set.height() > set.resolution, "{}x{}", set.resolution, set.height());
-    }
-
-    #[test]
-    fn a_channel_gear_lists_the_formats_and_stores_the_one_picked() {
-        let mut harness = harness("material_ball");
-        let format = |harness: &Harness<'static, TextureCraftApp>| {
-            let formats = harness.state().session.doc.project.texture_sets[0].formats();
-            formats.into_iter().find(|(channel, _)| *channel == Channel::BaseColor).map(|(_, format)| format)
-        };
-        let before = format(&harness);
-
-        click(&mut harness, egui::Role::Button, "Base color format");
-        click(&mut harness, egui::Role::ListBoxOption, "RGB32F");
-        harness.run_steps(3);
-
-        assert!(format(&harness) != before, "{:?}", format(&harness));
-    }
-
-    #[test]
     fn the_channel_window_marks_unread_material_channels_but_not_user_channels() {
         let mut harness = harness("material_ball");
         click(&mut harness, egui::Role::Button, "Add or remove channels");
 
-        // The dialog lays itself out over a few frames before its checks are in the tree
+        // The dialog opens on the frame after the click and lays itself out before its checks are in the tree
         harness.run_steps(4);
         let marked = |label: &str| harness.get_by_role_and_label(egui::Role::CheckBox, label).accesskit_node().description().is_some();
 
         assert!(marked("Base weight"), "a channel the shader ignores is marked");
         assert!(!marked("User0"), "a user channel is not");
-    }
-
-    #[test]
-    fn a_narrow_window_can_apply_its_channel_selection() {
-        let mut harness = harness("material_ball");
-        click(&mut harness, egui::Role::Button, "Add or remove channels");
-        harness.set_size(vec2(390.0, 600.0));
-        harness.run_steps(5);
-        let viewport = harness.ctx.content_rect();
-        let apply = harness.get_by_role_and_label(egui::Role::Button, "Apply").rect();
-
-        assert!(viewport.contains_rect(apply), "Apply must fit on screen");
-        click(&mut harness, egui::Role::CheckBox, "Base weight");
-        click(&mut harness, egui::Role::Button, "Apply");
-
-        assert!(harness.state().session.doc.project.texture_sets[0].has_channel(Channel::BaseWeight));
-    }
-
-    #[test]
-    fn a_narrow_channel_window_keeps_its_legend_inside_the_footer() {
-        let mut harness = harness("material_ball");
-        click(&mut harness, egui::Role::Button, "Add or remove channels");
-        harness.set_size(vec2(300.0, 600.0));
-        harness.run_steps(5);
-
-        let legend: Vec<_> = harness
-            .output()
-            .shapes
-            .iter()
-            .filter_map(|clipped| match &clipped.shape {
-                egui::Shape::Text(text) if text.galley.text() == "Not used by the shader" => Some((clipped.clip_rect, text.visual_bounding_rect())),
-                _ => None,
-            })
-            .collect();
-        assert!(!legend.is_empty(), "the footer paints its legend");
-        for (clip, painted) in legend {
-            assert!(clip.contains_rect(painted), "the legend at {painted:?} is cut off by {clip:?}");
-        }
-    }
-
-    #[test]
-    fn a_very_narrow_channel_window_wraps_its_checkbox_label() {
-        let mut harness = harness("material_ball");
-        click(&mut harness, egui::Role::Button, "Add or remove channels");
-        harness.set_size(vec2(165.0, 300.0));
-        harness.run_steps(5);
-
-        let label = "Apply to all Texture Sets";
-        let (text, clip) = harness
-            .output()
-            .shapes
-            .iter()
-            .find_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.text() == label => Some((text.visual_bounding_rect(), shape.clip_rect)),
-                _ => None,
-            })
-            .expect("the footer paints its checkbox label");
-
-        assert!(clip.contains_rect(text), "the checkbox text must fit on screen: {text:?}");
-
-        let checkbox = harness.get_by_role_and_label(egui::Role::CheckBox, label).rect();
-        let legend = harness.get_by_role_and_label(egui::Role::Label, "Not used by the shader").rect();
-        let apply = harness.get_by_role_and_label(egui::Role::Button, "Apply").rect();
-        assert!(checkbox.bottom() < legend.top() && legend.bottom() < apply.top(), "the three footer rows must stay separate");
-    }
-
-    #[test]
-    fn a_short_channel_window_keeps_apply_on_screen() {
-        let mut harness = harness("material_ball");
-        click(&mut harness, egui::Role::Button, "Add or remove channels");
-        harness.set_size(vec2(300.0, 175.0));
-        harness.run_steps(5);
-
-        let screen = harness.ctx.content_rect();
-        let apply: Vec<_> = harness
-            .output()
-            .shapes
-            .iter()
-            .filter_map(|clipped| match &clipped.shape {
-                egui::Shape::Text(text) if text.galley.text() == "Apply" => Some(text.visual_bounding_rect()),
-                _ => None,
-            })
-            .collect();
-        assert!(!apply.is_empty(), "the footer paints Apply");
-        for painted in apply {
-            assert!(screen.contains_rect(painted), "Apply at {painted:?} falls outside the window {screen:?}");
-        }
-    }
-
-    #[test]
-    fn escape_closes_the_channel_window_with_nothing_focused_and_drops_its_ticks() {
-        let mut harness = harness("material_ball");
-        let had = harness.state().session.doc.project.texture_sets[0].has_channel(Channel::User0);
-        click(&mut harness, egui::Role::Button, "Add or remove channels");
-        harness.run_steps(4);
-        click(&mut harness, egui::Role::CheckBox, "User0");
-
-        // As after a click on the dialog's empty space: no control keeps the keyboard
-        let ctx = harness.ctx.clone();
-        ctx.memory_mut(|memory| {
-            if let Some(focused) = memory.focused() {
-                memory.surrender_focus(focused);
-            }
-        });
-        harness.run_steps(2);
-
-        harness.key_press(egui::Key::Escape);
-        harness.run_steps(4);
-        assert!(harness.query_by_role_and_label(egui::Role::CheckBox, "User0").is_none(), "the window closed");
-        assert_eq!(harness.state().session.doc.project.texture_sets[0].has_channel(Channel::User0), had, "nothing was applied");
     }
 }

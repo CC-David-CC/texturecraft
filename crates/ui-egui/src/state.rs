@@ -1,28 +1,42 @@
 //! UI state (serde, so the control channel can read and drive it).
+//!
+//! Session view state that `ui.set` must keep when a patch does not name it is `#[serde(default, skip_serializing)]`:
+//! never written, so a patch built from the serialized state leaves it out, and read back when a patch gives it.
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use craft::behavior::selection::Selection;
+use craft::ui::patterns::preferences::PreferencesState;
+use craft::ui::patterns::presets::PresetState;
 use serde::{Deserialize, Serialize};
 use texturecraft_engine::core::{BakedMap, Channel, ChannelBlend, NormalFormat};
 
 use crate::docking::Dock;
+use crate::fill_panel::FillKey;
 use crate::keymap::Keymap;
 use crate::saved_search::SavedSearch;
 use crate::shelf_custom_preview::ShelfCustomPreview;
 use crate::shelf_favorite::ShelfFavorite;
 use crate::shelf_panes::ShelfPanes;
 use crate::shelf_view::ShelfView;
+use crate::uv_view::{LegacyUvView, SavedUvView};
 
 mod import_resources;
 mod import_row;
+mod layer_picker;
 mod library_location;
 mod project_config;
 mod resource_usage;
 mod resources_updater;
+mod texture_set_view;
 pub use import_resources::ImportResources;
 pub use import_row::ImportRow;
+pub(crate) use layer_picker::LayerPicker;
 pub use library_location::LibraryLocation;
 pub use project_config::ProjectConfig;
 pub use resource_usage::ResourceUsage;
 pub use resources_updater::ResourcesUpdater;
+pub use texture_set_view::TextureSetView;
 
 mod console_line;
 mod export_job;
@@ -88,11 +102,8 @@ pub enum ViewLayout {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 pub struct Windows {
     pub export: bool,
-    pub new_project: bool,
-    pub about: bool,
     #[serde(default)]
     pub guide: bool,
-    pub shortcuts: bool,
     #[serde(default)]
     pub settings: bool,
     /// Browser File › Export Mesh: the download format choice.
@@ -101,15 +112,12 @@ pub struct Windows {
     /// File › Export Mesh: the Mesh Export Options prompt before the file choice
     #[serde(skip)]
     pub mesh_export_options: Option<u64>,
-    /// Edit > Project Configuration: what is chosen so far, applied by OK.
-    #[serde(skip)]
-    pub project_config: Option<ProjectConfig>,
     /// Edit > Settings: the page and the settings edited so far, applied by OK.
     #[serde(skip)]
     pub settings_draft: Option<crate::settings_window::SettingsDraft>,
-    /// The page Edit > Settings was on when it closed; the window opens there again.
+    /// Edit > Settings' page, search and Apply error; the window opens on the same page again.
     #[serde(skip)]
-    pub settings_page: crate::settings_window::SettingsPage,
+    pub settings_state: PreferencesState,
     /// File > Import resources: the files added so far, imported by Import.
     #[serde(skip)]
     pub import_resources: Option<ImportResources>,
@@ -119,25 +127,126 @@ pub struct Windows {
     /// What waits on the unsaved-changes dialog: save, don't save or cancel.
     #[serde(skip)]
     pub unsaved: Option<Unsaved>,
-    /// Window ▸ Reset UI is waiting for its answer.
+    /// What waits on the bake-running question: stop the bake or keep baking
     #[serde(skip)]
-    pub confirm_reset_ui: bool,
+    pub bake_running: Option<Unsaved>,
     /// The generator effect whose preview is open enlarged in its own window
     #[serde(skip)]
-    pub generator_preview: Option<u64>,
+    pub(crate) generator_preview: Option<GeneratorPreview>,
+}
+
+/// The enlarged preview of a generator effect: which effect, and the point its window opens beside.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GeneratorPreview {
+    /// The generator effect.
+    pub(crate) effect: u64,
+    /// The screen point the window opens beside (the properties row that opened it).
+    pub(crate) beside: egui::Pos2,
+}
+
+/// The Properties panel's view choices of the session, by the fill or effect they belong to.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub(crate) struct PropertyViews {
+    /// Whether each linked pair of fields (tiling X and Y, world scale, legacy tiling, transform scaling) moves together.
+    pub(crate) links: BTreeMap<ViewLink, bool>,
+    /// Whether each fill shows its whole material or one source per channel.
+    pub(crate) material_mode: BTreeMap<FillKey, FillMaterialMode>,
+}
+
+/// A link toggle of the Properties panel: two fields that change together while it is on.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+pub(crate) enum ViewLink {
+    /// A fill's tiling X and Y.
+    Tiling(FillKey),
+    /// A fill's world-space scale X and Y.
+    WorldScale(FillKey),
+    /// The legacy tiling of the effect with this id.
+    LegacyTiling(u64),
+    /// The transform scaling of the filter effect with this id.
+    TransformScaling(u64),
+}
+
+/// The two sides of a fill's Material and Channels switch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+pub(crate) enum FillMaterialMode {
+    /// The fill's whole material.
+    #[default]
+    Material,
+    /// One source per channel.
+    Channels,
+}
+
+/// The open state of each section of the bake card (the Baking Visualization panel) and the Map Preview fold.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct BakeCardSections {
+    /// The card itself, below its header.
+    pub(crate) card: bool,
+    /// High Definition Mesh (HP).
+    pub(crate) high_poly: bool,
+    /// Cage.
+    pub(crate) cage: bool,
+    /// UV Seams.
+    pub(crate) seams: bool,
+    /// Project Mesh (LP).
+    pub(crate) project_mesh: bool,
+    /// Neutral Material, inside Project Mesh.
+    pub(crate) neutral: bool,
+    /// Map Preview.
+    pub(crate) map_preview: bool,
+    /// What Map Preview's automatic opening and folding follows; session only.
+    #[serde(default, skip_serializing)]
+    pub(crate) fold: crate::bake_mode::MapPreviewFold,
+}
+
+impl Default for BakeCardSections {
+    /// The card, High Definition Mesh and Cage start open, UV Seams, Project Mesh and Map Preview closed; Neutral
+    /// Material, inside Project Mesh, opens when that section does. A derived `Default` would close every section.
+    fn default() -> Self {
+        BakeCardSections {
+            card: true,
+            high_poly: true,
+            cage: true,
+            seams: false,
+            project_mesh: false,
+            neutral: true,
+            map_preview: false,
+            fold: crate::bake_mode::MapPreviewFold::default(),
+        }
+    }
+}
+
+impl Windows {
+    /// The settings dialog owns the keyboard between recordings: the shortcuts editor is one of its pages.
+    pub(crate) fn editing_shortcuts(&self) -> bool {
+        self.settings
+    }
 }
 
 /// An action that replaces or ends the project, held while the project has unsaved changes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Unsaved {
     Quit,
-    /// A menu command (Open, Close, Open sample project).
+    /// Close, or Open in the browser before a path is available.
     Command(String),
     /// Create from the New project form that requested confirmation.
     CreateProject(u64),
     /// Open this project or mesh file.
     #[cfg(not(target_arch = "wasm32"))]
     Open(String),
+    /// Open a dropped project before continuing the same drop.
+    #[cfg(not(target_arch = "wasm32"))]
+    OpenDropped {
+        path: String,
+        remaining: std::sync::Arc<std::collections::VecDeque<std::path::PathBuf>>,
+    },
+    /// Recheck the recovery selection after the prompt before opening its archive
+    #[cfg(not(target_arch = "wasm32"))]
+    Recover {
+        copy: std::sync::Arc<texturecraft_engine::autosave_cmds::AutosaveCopy>,
+        version: u64,
+    },
     /// Open a project or mesh file's bytes (picked or dropped in the browser): its name and bytes.
     Load(String, std::sync::Arc<Vec<u8>>),
 }
@@ -193,6 +302,8 @@ pub struct Prefs {
     /// 3D view drag zoom speed (1 is the built-in speed) and whether it runs the other way.
     pub zoom_speed: f32,
     pub zoom_inverse: bool,
+    /// Drag axis for the 3D view and the Zoom buttons in both views.
+    pub zoom_axis: crate::zoom_axis::ZoomAxis,
     /// 3D view mouse wheel zoom speed (1 is the built-in speed) and whether it runs the other way.
     pub wheel_speed: f32,
     pub wheel_inverse: bool,
@@ -210,8 +321,7 @@ pub struct Prefs {
     /// Settings > General > Only display the selected material when painting. Stored only: the
     /// views always show every texture set.
     pub only_selected_material_when_painting: bool,
-    /// Settings > Baking options > Save preprocessed scene files. Stored only: bakes keep no
-    /// preprocessed scene files.
+    /// Settings > Baking options > Save preprocessed scene files: keep prepared high polys in the cache's `prepared` folder (desktop)
     pub save_preprocessed_scene_files: bool,
     /// Settings > Baking options > Enable live preview baking process.
     pub live_preview_baking: bool,
@@ -250,6 +360,7 @@ impl Default for Prefs {
             rotation_speed: DEFAULT_ROTATION_SPEED,
             zoom_speed: 1.0,
             zoom_inverse: false,
+            zoom_axis: crate::zoom_axis::ZoomAxis::default(),
             wheel_speed: 1.0,
             wheel_inverse: false,
             gpu_raytracing: true,
@@ -271,13 +382,16 @@ fn camera_speed(value: f32, default: f32) -> f32 {
 }
 
 impl Prefs {
-    /// Apply resource preferences before commands or file workers can start.
+    /// Apply resource preferences before commands or file workers can start
     pub fn apply_resource_limits(&self) {
         texturecraft_engine::formats::set_project_open_limit_gib(self.project_open_limit_gib);
         #[cfg(not(target_arch = "wasm32"))]
         {
             texturecraft_engine::formats::set_save_resources(self.reserved_cores as usize, self.save_ram_percent);
             texturecraft_engine::work_folder::set_work_folder(crate::work_cache_folder(&self.local_cache_directory));
+            texturecraft_engine::bake::set_prepared_cache(
+                self.save_preprocessed_scene_files.then(|| crate::prepared_cache_folder(&self.local_cache_directory)),
+            );
         }
         texturecraft_engine::bake::set_gpu_raytracing(self.gpu_raytracing);
         texturecraft_engine::history_limit::set_history_steps(self.undo_history_steps);
@@ -308,6 +422,12 @@ impl Prefs {
         if self.zoom_inverse { -speed } else { speed }
     }
 
+    /// How far a drag by `delta` points zooms in, along the chosen zoom axis and at the chosen
+    /// speed and direction; negative when it zooms out.
+    pub fn drag_zoom_in(&self, delta: egui::Vec2) -> f32 {
+        self.zoom_axis.zoom_in_points(delta) * self.drag_zoom_scale()
+    }
+
     /// The 3D view's wheel zoom relative to the built-in speed; negative when inverted.
     pub fn wheel_zoom_scale(&self) -> f32 {
         let speed = camera_speed(self.wheel_speed, 1.0);
@@ -329,12 +449,6 @@ pub struct NewProject {
     /// The browser's copy of the chosen mesh file, read when Create is pressed.
     #[serde(skip)]
     pub file_bytes: Option<std::sync::Arc<Vec<u8>>>,
-    /// The active form opening, used to reject late file picker answers.
-    #[serde(skip)]
-    pub opening_id: u64,
-    /// The latest mesh pick requested by this form.
-    #[serde(skip)]
-    pub mesh_request_id: u64,
     /// Use UV Tile workflow: Some(true) makes UV tile (UDIM) texture sets; otherwise each set paints tile 1001.
     pub uv_tiles: Option<bool>,
     /// Project template name (built-in or the user's).
@@ -373,15 +487,6 @@ fn import_cameras_default() -> bool {
     true
 }
 
-impl NewProject {
-    pub(crate) fn clear_mesh(&mut self) {
-        self.file = None;
-        self.file_bytes = None;
-        self.opening_id = 0;
-        self.mesh_request_id = 0;
-    }
-}
-
 impl Default for NewProject {
     fn default() -> Self {
         NewProject {
@@ -390,8 +495,6 @@ impl Default for NewProject {
             resolution: 1024,
             file: None,
             file_bytes: None,
-            opening_id: 0,
-            mesh_request_id: 0,
             uv_tiles: None,
             template: default_template(),
             normal_format: None,
@@ -469,22 +572,23 @@ pub struct ExportUi {
     /// channel swatches (R+G+B) instead of one RGB swatch.
     #[serde(skip)]
     pub draft_split: Vec<bool>,
-    /// LIST OF EXPORTS: the console's width, set by dragging the strip at its left edge.
-    #[serde(skip, default = "default_console_width")]
-    pub console_width: f32,
+    /// Output templates tab: for each map of `draft`, the id its card is keyed by, moved with the map.
+    #[serde(skip)]
+    pub draft_ids: Vec<u64>,
+    /// LIST OF EXPORTS: the console's width, set by dragging the strip at its left edge; `None`
+    /// until dragged (and after a reset), when the console takes its least width.
+    #[serde(skip)]
+    pub console_width: Option<f32>,
+    /// LIST OF EXPORTS: the selected texture sets' plans, as the last start planned them.
+    #[serde(skip)]
+    pub plans: Vec<ExportSetPlan>,
+    /// LIST OF EXPORTS: the texture sets whose files are folded, by name.
+    #[serde(skip)]
+    pub folded_sets: BTreeSet<String>,
     /// Output templates tab: a map dropped on an output channel, waiting for the source channel
     /// ("Which part of <map>?").
     #[serde(skip)]
     pub pending_drop: Option<crate::export_templates::PendingDrop>,
-    /// Output templates tab: the new name while renaming the selected preset.
-    #[serde(skip)]
-    pub renaming: Option<String>,
-    /// Output templates tab: F2 asked to rename the selected preset.
-    #[serde(skip)]
-    pub rename_key: bool,
-    /// A text field of the window had the keyboard when the last frame ended
-    #[serde(skip)]
-    pub field_had_keyboard: bool,
     /// Output templates tab: the question waiting for an answer (delete, or drop an unsaved edit).
     #[serde(skip)]
     pub ask: Option<crate::export_templates::Ask>,
@@ -527,11 +631,11 @@ impl Default for ExportUi {
             draft_maps: Vec::new(),
             draft_base: None,
             draft_split: Vec::new(),
-            console_width: default_console_width(),
+            draft_ids: Vec::new(),
+            console_width: None,
+            plans: Vec::new(),
+            folded_sets: BTreeSet::new(),
             pending_drop: None,
-            renaming: None,
-            rename_key: false,
-            field_had_keyboard: false,
             ask: None,
             opened_with: None,
             job: None,
@@ -539,11 +643,6 @@ impl Default for ExportUi {
             console_hidden: false,
         }
     }
-}
-
-/// The LIST OF EXPORTS console's width when the window opens, as in the reference
-fn default_console_width() -> f32 {
-    crate::export_window::CONSOLE_WIDTH
 }
 
 fn default_export_dir() -> String {
@@ -601,6 +700,12 @@ fn default_true() -> bool {
     true
 }
 
+/// A value saved bare (`1.0`, not `Some(1.0)`), read as present: RON, the legacy store, writes an older plain field
+/// so, and an `Option` field alone would refuse it there.
+fn deserialize_present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
 /// The bake layout's version: saved bake docks from an older one load as `Dock::for_baking`
 const BAKE_LAYOUT_VERSION: u32 = 3;
 
@@ -620,9 +725,9 @@ pub struct UiState {
     /// The docked, tabbed and floating panels around the viewport.
     #[serde(default)]
     pub dock: Dock,
-    /// The panel open against the icon rail, if any; not saved, so the app starts with the rail closed
+    /// The panel open as a flyout from its dock icon, if any; not saved, so the app starts with none open
     #[serde(skip)]
-    pub rail_panel: Option<crate::docking::Panel>,
+    pub flyout: Option<crate::docking::Panel>,
     #[serde(default = "Dock::for_baking")]
     pub(crate) inactive_mode_dock: Dock,
     #[serde(default)]
@@ -644,18 +749,24 @@ pub struct UiState {
     /// The mesh map whose settings Mesh Map Settings shows; `None` follows the first enabled map.
     #[serde(default)]
     pub(crate) selected_baked_map: Option<BakedMap>,
-    /// Window ▸ Hide UI (Tab): only the viewport.
-    pub hide_ui: bool,
     pub windows: Windows,
     /// Mesh Export Options: compute smooth normals on the exported copy, not the project.
     /// Off by default so an export keeps the project's authored normals unless the user opts in.
     #[serde(default)]
     pub mesh_recompute_normals: bool,
-    pub uv_zoom: f32,
-    pub uv_pan: [f32; 2],
-    /// The 2D view's turn, counter-clockwise on screen in radians (Alt+left drag)
+    /// The 2D view: its centre, zoom and turn.
     #[serde(default)]
-    pub uv_rotation: f32,
+    pub uv_view: SavedUvView,
+    /// The 2D view's zoom as states saved before `uv_view` hold it, until the first 2D pass migrates it
+    /// ([`UiState::take_legacy_uv`]). Written back while untaken, so a save before any 2D pane shows keeps it.
+    #[serde(default, rename = "uv_zoom", deserialize_with = "deserialize_present", skip_serializing_if = "Option::is_none")]
+    pub(crate) legacy_uv_zoom: Option<f32>,
+    /// The older saved 2D pan, as `legacy_uv_zoom`.
+    #[serde(default, rename = "uv_pan", deserialize_with = "deserialize_present", skip_serializing_if = "Option::is_none")]
+    pub(crate) legacy_uv_pan: Option<[f32; 2]>,
+    /// The older saved 2D turn (counter-clockwise radians), as `legacy_uv_zoom`.
+    #[serde(default, rename = "uv_rotation", deserialize_with = "deserialize_present", skip_serializing_if = "Option::is_none")]
+    pub(crate) legacy_uv_rotation: Option<f32>,
     /// Channel whose blending the layer rows show.
     pub layer_channel: Channel,
     /// The Layers panel's channel list is on Material: the Material tab's orb shows the whole material, else `layer_channel` alone
@@ -700,9 +811,27 @@ pub struct UiState {
     pub shelf_panes_share: f32,
     #[serde(default)]
     pub text: TextUi,
-    /// Layer being renamed and the edit buffer.
-    pub rename: Option<(u64, String)>,
-    pub new_project: NewProject,
+    /// The baked map files a failed New Project import left, which the next New Project form offers again.
+    #[serde(default, skip_serializing)]
+    pub(crate) new_project_maps: Vec<String>,
+    /// The layer stack's view of the project with this id: whether its rows show expanded.
+    #[serde(default, skip_serializing)]
+    pub(crate) layer_stack: Option<(u64, bool)>,
+    /// The Texture Sets list's view state for its project and mesh.
+    #[serde(default, skip_serializing)]
+    pub(crate) texture_sets: TextureSetView,
+    /// The layer picker that is open (a bitmap mask's texture, or a smart material) and where.
+    #[serde(skip)]
+    pub(crate) layer_picker: LayerPicker,
+    /// The shader choice's browser view: its grid or list, zoom, open groups and search text.
+    #[serde(skip)]
+    pub(crate) shader_picker: PresetState<String>,
+    /// The filter effect whose filter picker is open.
+    #[serde(default, skip_serializing)]
+    pub(crate) filter_picker: Option<u64>,
+    /// The Properties panel's link toggles and fill modes.
+    #[serde(default, skip_serializing)]
+    pub(crate) property_views: PropertyViews,
     /// Show mesh wireframe: the mesh's edges over the 3D view and its UV edges in the 2D view (off by default)
     #[serde(default, alias = "wireframe_3d")]
     pub mesh_wireframe: bool,
@@ -763,36 +892,57 @@ pub struct UiState {
     /// Whether the Baking Log keeps only the rows with an issue
     #[serde(default)]
     pub baking_log_issues_only: bool,
+    /// The Baking Log's folded texture sets, by index.
+    #[serde(default, skip_serializing)]
+    pub(crate) baking_log_folded: BTreeSet<usize>,
+    /// A one-pass request: the Baking Log brings this texture set's map into view, as the bake starts it.
+    #[serde(default, skip_serializing)]
+    pub(crate) baking_log_reveal: Option<(usize, BakedMap)>,
+    /// The open sections of the bake card.
+    #[serde(default)]
+    pub(crate) bake_card: BakeCardSections,
+    /// Mesh Map Bakers' presets menu is open.
+    #[serde(default, skip_serializing)]
+    pub(crate) bake_presets_open: bool,
     /// The project template the last New project was created from (name or label)
     #[serde(default)]
     pub last_template: String,
     /// The shader compile notice has shown its line on what compiling is, which it shows once
     #[serde(default)]
     pub shader_compile_hint_shown: bool,
-    /// The selected Log lines (indices into the session log); not saved
+    /// The selected Log lines, by line id, with their lead and anchor; not saved
     #[serde(skip)]
-    pub log_selection: std::collections::BTreeSet<usize>,
-    /// The Log line a Shift+click extends from
-    #[serde(skip)]
-    pub log_anchor: Option<usize>,
+    pub log_selection: Selection<u64>,
     /// Identity of the log that owns the selected rows.
     #[serde(skip)]
     pub log_id: u64,
-    /// The History panel's last shown container and steps (added so far, done, undone): a change scrolls to the current step
-    #[serde(skip)]
-    pub history_shown: Option<(egui::Id, u64, usize, usize)>,
-    /// The History list's last height in points and whether the current step was on screen in it
-    #[serde(skip)]
-    pub history_view: Option<(f32, bool)>,
-    /// The widest line of each Log tab, measured once per line
-    #[serde(skip)]
-    pub log_widths: crate::log_panel::LogWidthCache,
+
+    /// The History list's step counts (added so far, done, undone) it last followed to the current step.
+    #[serde(default, skip_serializing)]
+    pub(crate) history_follow: Option<(u64, usize, usize)>,
 }
 
 impl UiState {
+    /// The filter effect whose filter picker is open.
+    pub fn filter_picker(&self) -> Option<u64> {
+        self.filter_picker
+    }
+
     /// Keep recent-file history to its limit, including values supplied through automation or old settings.
     pub(crate) fn trim_recent(&mut self) {
         self.recent.truncate(usize::from(self.prefs.recent_projects_limit));
+    }
+
+    /// Takes the 2D view a state saved before `uv_view` holds, once: the first 2D pass migrates it into `uv_view`.
+    /// `None` when the state had none or it was taken.
+    pub(crate) fn take_legacy_uv(&mut self) -> Option<LegacyUvView> {
+        let (zoom, pan, rotation) = (self.legacy_uv_zoom.take(), self.legacy_uv_pan.take(), self.legacy_uv_rotation.take());
+        if zoom.is_none() && pan.is_none() && rotation.is_none() {
+            return None;
+        }
+
+        // The defaults of the older fields
+        Some(LegacyUvView { zoom: zoom.unwrap_or(1.0), pan: pan.unwrap_or([0.0, 0.0]), rotation: rotation.unwrap_or(0.0) })
     }
 
     /// Replace an outdated or unreadable saved bake dock by the bake layout, then give the mode its dock
@@ -835,7 +985,7 @@ impl UiState {
         (self.dock, self.inactive_mode_dock) = if self.dock_is_baking { (baking, painting) } else { (painting, baking) };
         self.inactive_render_dock = self.dock_is_rendering.then(Dock::default);
         self.bake_layout_version = BAKE_LAYOUT_VERSION;
-        self.rail_panel = None;
+        self.flyout = None;
     }
 
     /// Reset the workspace and return the interface to the system language.
@@ -847,16 +997,9 @@ impl UiState {
     /// Take `layout`'s panels, windows and view settings, keeping this state's dialogs, settings, files and shelf query
     pub fn adopt_layout(&mut self, layout: UiState) {
         let keep = std::mem::replace(self, layout);
-        self.new_project = keep.new_project;
-        if !self.windows.new_project {
-            self.new_project.clear_mesh();
 
-            // Keep a failed import queued when the form was already closed
-            if keep.windows.new_project {
-                self.new_project.baked_maps = Vec::new();
-            }
-        }
-
+        // A failed import stays queued for the next New Project form
+        self.new_project_maps = keep.new_project_maps;
         self.export = keep.export;
         self.mesh_recompute_normals = keep.mesh_recompute_normals;
         self.recent = keep.recent;
@@ -870,7 +1013,6 @@ impl UiState {
         self.named_layouts = keep.named_layouts;
         self.bake_presets = keep.bake_presets;
         self.layout_dialog = None;
-        self.rename = None;
 
         // The shelf's search, type and folder are one query, and saved searches are the user's own
         self.shelf_filter = keep.shelf_filter;
@@ -893,7 +1035,7 @@ impl Default for UiState {
             swap_views: false,
             split_ratio: default_split_ratio(),
             dock: Dock::default(),
-            rail_panel: None,
+            flyout: None,
             inactive_mode_dock: Dock::for_baking(),
             dock_is_baking: false,
             inactive_render_dock: None,
@@ -902,12 +1044,12 @@ impl Default for UiState {
             toolbar_tools: true,
             bake_layout_version: BAKE_LAYOUT_VERSION,
             selected_baked_map: None,
-            hide_ui: false,
             windows: Windows::default(),
             mesh_recompute_normals: false,
-            uv_zoom: 1.0,
-            uv_pan: [0.0, 0.0],
-            uv_rotation: 0.0,
+            uv_view: SavedUvView::default(),
+            legacy_uv_zoom: None,
+            legacy_uv_pan: None,
+            legacy_uv_rotation: None,
             layer_channel: Channel::BaseColor,
             blend_clipboard: None,
             layer_material_view: true,
@@ -925,8 +1067,13 @@ impl Default for UiState {
             shelf_panes_split: default_shelf_panes_split(),
             shelf_panes_share: default_shelf_panes_share(),
             text: TextUi::default(),
-            rename: None,
-            new_project: NewProject::default(),
+            new_project_maps: Vec::new(),
+            layer_stack: None,
+            texture_sets: TextureSetView::default(),
+            layer_picker: LayerPicker::default(),
+            shader_picker: PresetState::default(),
+            filter_picker: None,
+            property_views: PropertyViews::default(),
             mesh_wireframe: false,
             wireframe_opacity: default_wireframe_opacity(),
             uv_tile_info: true,
@@ -948,14 +1095,16 @@ impl Default for UiState {
             log_channel: crate::log_panel::LogChannel::default(),
             baking_log_tab: crate::baking_log::BakingLogTab::default(),
             baking_log_issues_only: false,
+            baking_log_folded: BTreeSet::new(),
+            baking_log_reveal: None,
+            bake_card: BakeCardSections::default(),
+            bake_presets_open: false,
             last_template: String::new(),
             shader_compile_hint_shown: false,
-            log_selection: Default::default(),
-            log_anchor: None,
+            log_selection: Selection::default(),
             log_id: 0,
-            history_shown: None,
-            history_view: None,
-            log_widths: Default::default(),
+
+            history_follow: None,
         }
     }
 }
@@ -1040,7 +1189,7 @@ mod tests {
             ui.dock.close(crate::docking::Panel::Log);
             ui.inactive_mode_dock.close(crate::docking::Panel::Log);
             ui.layout = ViewLayout::Only3D;
-            ui.uv_zoom = 3.0;
+            ui.uv_view.zoom = 3.0;
             ui.mesh_wireframe = true;
             ui.recent = vec!["a.tcraft".into()];
 
@@ -1049,7 +1198,7 @@ mod tests {
             let mut fresh = UiState { mode, ..UiState::default() };
             fresh.sync_mode_dock();
             assert_eq!((&ui.dock, &ui.inactive_mode_dock), (&fresh.dock, &fresh.inactive_mode_dock), "baking: {baking}");
-            assert_eq!((ui.layout, ui.uv_zoom, ui.mesh_wireframe, ui.mode), (ViewLayout::Only3D, 3.0, true, mode));
+            assert_eq!((ui.layout, ui.uv_view.zoom, ui.mesh_wireframe, ui.mode), (ViewLayout::Only3D, 3.0, true, mode));
             assert_eq!(ui.recent, vec!["a.tcraft".to_string()]);
         }
     }
@@ -1178,5 +1327,89 @@ mod tests {
         obj.insert("show_shelf".into(), serde_json::json!(false));
         let ui: UiState = serde_json::from_value(v).unwrap();
         assert_eq!(ui.dock, Dock::default());
+    }
+
+    #[test]
+    fn a_state_saved_before_this_port_still_loads() {
+        // What a state written by TextureCraft 0.7.2 holds: the keys it always wrote, keys this port removed or moved,
+        // and none of the new ones
+        let saved = serde_json::json!({
+            "mode": "Painting",
+            "layout": "Split",
+            "split_ratio": 0.3,
+            "rail_panel": "Layers",
+            "hide_ui": true,
+            "uv_zoom": 2.5,
+            "uv_pan": [0.25, -0.5],
+            "uv_rotation": 0.5,
+            "rename": [3, "Layer"],
+            "new_project": {"resolution": 2048, "file": "a.fbx", "uv_tiles": true},
+            "log_anchor": 3,
+            "log_widths": {},
+            "history_view": [120.0, true],
+            "layer_channel": "BaseColor",
+            "shelf_filter": "",
+            "windows": {
+                "export": false,
+                "about": true,
+                "shortcuts": true,
+                "confirm_reset_ui": true,
+                "new_project": true,
+                "project_config": {},
+                "settings_page": "Interface"
+            }
+        });
+
+        let mut loaded: UiState = serde_json::from_value(saved).expect("a state saved by the earlier version loads");
+        assert_eq!(loaded.split_ratio, 0.3, "the saved fields are kept");
+        assert!(loaded.flyout.is_none() && loaded.history_follow.is_none() && loaded.new_project_maps.is_empty());
+        assert_eq!(loaded.windows.settings_state, PreferencesState::default());
+
+        let legacy = loaded.take_legacy_uv().expect("the saved 2D view comes back for the first 2D pass");
+        assert_eq!((legacy.zoom, legacy.pan, legacy.rotation), (2.5, [0.25, -0.5], 0.5));
+        assert!(loaded.take_legacy_uv().is_none(), "it is taken once");
+    }
+
+    #[test]
+    fn session_view_fields_are_not_written_to_the_saved_state() {
+        let mut ui = UiState::default();
+        ui.layer_stack = Some((7, true));
+        ui.filter_picker = Some(5);
+        ui.history_follow = Some((4, 3, 1));
+        ui.baking_log_folded.insert(2);
+        ui.bake_presets_open = true;
+        ui.new_project_maps = vec!["brick_normal.png".into()];
+        let saved = serde_json::to_value(&ui).unwrap();
+
+        let session = [
+            "layer_stack",
+            "texture_sets",
+            "filter_picker",
+            "property_views",
+            "history_follow",
+            "baking_log_folded",
+            "baking_log_reveal",
+            "bake_presets_open",
+            "new_project_maps",
+        ];
+        for key in session {
+            assert!(saved.get(key).is_none(), "`{key}` is not written");
+        }
+        assert!(saved["bake_card"].get("fold").is_none(), "the Map Preview fold is not written");
+        assert!(saved.get("bake_card").is_some(), "the bake card's sections are saved");
+
+        // `ui.set` gives them back under their keys
+        let mut patched = saved;
+        let fields = patched.as_object_mut().unwrap();
+        fields.insert("layer_stack".into(), serde_json::json!([7, true]));
+        fields.insert("filter_picker".into(), 5.into());
+        fields.insert("history_follow".into(), serde_json::json!([4, 3, 1]));
+        fields.insert("baking_log_folded".into(), serde_json::json!([2]));
+        fields.insert("bake_presets_open".into(), true.into());
+        fields.insert("new_project_maps".into(), serde_json::json!(["brick_normal.png"]));
+        fields.insert("texture_sets".into(), serde_json::to_value(TextureSetView::default()).unwrap());
+        fields.insert("property_views".into(), serde_json::json!({}));
+        let loaded: UiState = serde_json::from_value(patched).expect("a value under a session key still loads");
+        assert_eq!(loaded, ui);
     }
 }

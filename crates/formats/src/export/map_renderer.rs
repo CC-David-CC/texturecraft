@@ -1,12 +1,13 @@
 use rayon::prelude::*;
 use texturecraft_compose::PaddingMaps;
-use texturecraft_core::{TextureSet, TileGrid};
+use texturecraft_compose::orm_export::{OrmExport, OrmExportDevice, OrmSources};
+use texturecraft_core::{AoMixing, BakedMap, Channel, TextureSet, TileGrid};
 use texturecraft_texel::ColorSpace;
 
 use super::rendered_map::RenderedMap;
 use super::{
-    At, Dest, ExportInput, ExportOptions, FileFormat, Padding, PlannedFile, Sampler, check_scaled_block, diffuse_blocks, layout, resize, scale_export_side,
-    tile_side,
+    At, Dest, ExportInput, ExportOptions, FileFormat, Padding, PlannedFile, Sampler, SourceRef, VirtualMap, check_scaled_block, diffuse_blocks, layout, resize,
+    scale_export_side, tile_side,
 };
 use crate::{FormatError, MAX_IMAGE_SIZE, Result};
 
@@ -114,6 +115,65 @@ impl<'a> MapRenderer<'a> {
             }
             _ => Ok((0, 0, self.width, self.height)),
         }
+    }
+
+    pub(super) fn pack_orm(&self, file: &PlannedFile, device: &dyn OrmExportDevice) -> Option<((u32, u32), Vec<u8>)> {
+        // Small exports avoid staging the CPU document on a discrete GPU
+        const MIN_GPU_EXPORT_TEXELS: usize = 1024 * 1024;
+        let size = (self.width, self.height);
+        let map = self.options.preset.maps.get(file.map)?;
+        let pixels = (self.width as usize).checked_mul(self.height as usize)?;
+        if pixels < MIN_GPU_EXPORT_TEXELS
+            || self.grid.is_some()
+            || file.tile.is_some()
+            || file.format != FileFormat::Png
+            || file.bit_depth != 8
+            || file.dither
+            || map.is_color()
+            || !map.inverted.is_empty()
+            || matches!(self.options.padding, Padding::DilationDiffusion(_))
+            || self.size(file.map, None).ok()? != size
+        {
+            return None;
+        }
+
+        let channel_layout = layout(self.set, map);
+        if !matches!(
+            channel_layout.as_slice(),
+            [
+                (Dest::R, SourceRef::Virtual { map: VirtualMap::AoMixed, component: 0 }),
+                (Dest::G, SourceRef::Channel { channel: Channel::Roughness, component: 0 }),
+                (Dest::B, SourceRef::Channel { channel: Channel::Metallic, component: 0 })
+            ]
+        ) {
+            return None;
+        }
+
+        let sampler = &self.sampler;
+        let baked_ao = if self.set.ao_mixing == AoMixing::Multiply && self.set.baked.contains(&BakedMap::AmbientOcclusion) {
+            sampler.baked.maps.get(&BakedMap::AmbientOcclusion)
+        } else {
+            None
+        };
+        if baked_ao.is_some_and(|plane| sampler.baked.resolution != self.width || plane.len() != pixels) {
+            return None;
+        }
+
+        let channels = [Channel::AmbientOcclusion, Channel::Roughness, Channel::Metallic]
+            .map(|channel| sampler.comp.channels.get(&channel).filter(|_| self.set.has_channel(channel)));
+        let sources = match &self.padding {
+            Some(padding) => OrmSources::Padding { flat: &padding.flat.src, crossed: &padding.crossed },
+            None => OrmSources::Coverage(sampler.coverage),
+        };
+        let background = if matches!(self.options.padding, Padding::DilationDefault(_) | Padding::Infinite) {
+            let channel = |c: Channel| u32::from(super::quantize_u8(c.default_value()[0]));
+            channel(Channel::AmbientOcclusion) | (channel(Channel::Roughness) << 8) | (channel(Channel::Metallic) << 16)
+        } else {
+            0
+        };
+
+        let bytes = device.pack_orm(OrmExport { width: self.width, height: self.height, channels, baked_ao, sources, background })?;
+        (bytes.len() == pixels.checked_mul(3)?).then_some((size, bytes))
     }
 
     /// Map `map_index` of the preset for `tile`, as `format` at `bit_depth` holds it

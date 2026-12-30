@@ -1,5 +1,5 @@
 /// What a drag on the projector does
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum RoundGrab {
     /// The centre square: slide it across the view
     Slide,

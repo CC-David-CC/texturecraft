@@ -42,6 +42,8 @@ const MAX_PAINT_VIEWPORT_PX: f32 = 16384.0;
 /// Sampling step of a 3D path's curve on the mesh for the views, in its paint viewport pixels
 const SURFACE_STEP_PX: f32 = 4.0;
 const MIN_PROJECTIVE_W: f32 = 1e-6;
+/// A closed loop needs three points to enclose an area
+const MIN_LASSO_POINTS: usize = 3;
 // Match the minimum world-space scale used by brush stamps
 const MIN_BRUSH_SCALE: f32 = 1e-4;
 // Allow ray hits to differ slightly from transformed texel positions
@@ -294,7 +296,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "tool.path",
             "Path",
             ["Tools"],
-            Some("7"),
+            None,
             "{points?: [[x,y],...] viewport pixels on the mesh | uvPoints?: [[u,v],...], corners?: [bool,...] up to one per point (true: the curve turns sharply there; missing entries are smooth; applies to supplied points or the current curve), viewport?: [w,h], closed?, fill?, commit?: bool, clear?: bool} — selects the Path tool and edits its curve; commit adds the path to the selected path sublayer (or a new one), painted with the current brush or filled when closed and filled. While a stored path is edited (path.edit), changes repaint it at once",
             always,
             path
@@ -307,6 +309,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{index?: point (default: the selected point), corner?: bool (default: toggle)} — makes a control point of the Path tool's curve a corner (the curve turns sharply there) or smooth again; one undo step per change, repainting the edited path at once",
             always,
             path_corner
+        ),
+        cmd!(
+            "path.removePoint",
+            "Remove path point",
+            ["Tools"],
+            None,
+            "{index?: point (default: the selected point, else the last)} — removes a control point of the Path tool's curve as one undo step, repainting the edited path at once",
+            always,
+            path_remove_point
         ),
         cmd!(
             "path.edit",
@@ -375,10 +386,10 @@ fn path(s: &mut Session, p: &Value) -> Result<Value> {
         s.tool.path.corners = flags;
     }
     if let Some(v) = boolp(p, "closed") {
-        s.tool.path.closed = v;
+        s.set_path_closed(v);
     }
     if let Some(v) = boolp(p, "fill") {
-        s.tool.path.fill = v;
+        s.set_path_fill(v);
     }
     s.revision = s.revision.wrapping_add(1);
 
@@ -415,6 +426,25 @@ fn path_corner(s: &mut Session, p: &Value) -> Result<Value> {
         s.update();
     }
     Ok(json!({ "index": index, "corner": s.tool.path.is_corner(index) }))
+}
+
+/// Remove a control point (the selected one, or `index` selected first) as one undoable point edit
+fn path_remove_point(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "path.removePoint";
+    let count = s.tool.path.points.len();
+    if count == 0 {
+        return Err(bad(CMD, "the Path tool's curve has no points"));
+    }
+    if let Some(requested) = u64p(p, "index") {
+        let at = usize::try_from(requested).ok().filter(|at| *at < count).ok_or_else(|| bad(CMD, format!("no point {requested} (the curve has {count})")))?;
+        s.select_path_point(at);
+    }
+    s.remove_selected_path_point();
+    s.revision = s.revision.wrapping_add(1);
+    if s.path_live()? {
+        s.update();
+    }
+    Ok(json!({ "points": s.tool.path.points.len(), "selected": s.tool.path.selected }))
 }
 
 /// The `effect` and `index` params naming a stored path, with the path.
@@ -573,6 +603,9 @@ fn lasso_surface_positions(context: PickCtx, path: &PathState, hidden_materials:
         .map(|(samples, &first)| std::iter::once(first).chain(samples).map(hit).collect())
         .collect()
 }
+
+/// The sampled surface curve of a stored mesh-space path, as [`Session::stored_path_samples`] returns it.
+pub type PathSurfaceSamples = Arc<Vec<Vec<Option<Vec3>>>>;
 
 impl Session {
     /// The path's control points in view space: viewport pixels for a 3D path (None behind the
@@ -1276,6 +1309,44 @@ impl Session {
         self.path_surface_with_corners(&path.points, &path.corners, path.closed, camera, viewport)
     }
 
+    /// The held surface samples of stored path `index` of path effect `eid` (`None` for a UV or missing path): the
+    /// curve [`Session::stored_path_surface`] computes, sampled once per shape and mesh by `sync_path_samples`.
+    pub fn stored_path_samples(&self, eid: LayerId, index: usize) -> Option<PathSurfaceSamples> {
+        self.path_samples.get(&(eid, index)).map(|(_, samples)| Arc::clone(samples))
+    }
+
+    /// Bring the held path samples in step with the document: a path whose shape or mesh changed is sampled again,
+    /// a deleted or UV path's entry goes, an unchanged one is kept.
+    pub(crate) fn sync_path_samples(&mut self) {
+        if self.path_samples_mesh != Some(self.mesh_id) {
+            self.path_samples.clear();
+            self.path_samples_mesh = Some(self.mesh_id);
+        }
+        let mut stored = Vec::new();
+        for layer in self.doc.project.layers.values() {
+            for effect in layer.mask.iter().flat_map(|mask| mask.effects.iter()).chain(layer.content_effects.iter()) {
+                if let EffectKind::Path(shapes) = &effect.kind {
+                    stored.extend(shapes.iter().enumerate().filter(|(_, shape)| !shape.uv).map(|(index, shape)| ((effect.id, index), shape)));
+                }
+            }
+        }
+        let wanted: BTreeSet<(LayerId, usize)> = stored.iter().map(|(key, _)| *key).collect();
+        self.path_samples.retain(|key, _| wanted.contains(key));
+        let changed: Vec<(LayerId, usize)> =
+            stored.into_iter().filter(|(key, shape)| self.path_samples.get(key).is_none_or(|(held, _)| held != *shape)).map(|(key, _)| key).collect();
+        for (eid, index) in changed {
+            let Some(shape) = self.paths(eid).and_then(|shapes| shapes.get(index)).cloned() else { continue };
+            match self.stored_path_surface(eid, index) {
+                Some(samples) => {
+                    self.path_samples.insert((eid, index), (shape, Arc::new(samples)));
+                }
+                None => {
+                    self.path_samples.remove(&(eid, index));
+                }
+            }
+        }
+    }
+
     /// [`Session::path_surface`] of a stored 3D path through the camera and viewport it paints with
     pub fn stored_path_surface(&self, eid: LayerId, index: usize) -> Option<Vec<Vec<Option<Vec3>>>> {
         let shape = self.paths(eid)?.get(index)?;
@@ -1326,28 +1397,82 @@ impl Session {
             return Err(EngineError::Other("a filled path needs at least three points".into()));
         }
 
-        let curve = spline_with_corners(&points, &corners, closed, if uv { STEP_UV } else { STEP_PX });
+        // Fit the curve in display space so it follows handles across tile seams
+        let mut points = points;
+        let layout = self.display_layout(uv);
+        for p in &mut points {
+            *p = Vec2::from_array(layout.view_uv(p.to_array(), p.to_array()));
+        }
 
-        if fill { Ok(json!({ "filledTiles": self.lasso_fill(curve, uv, viewport)? })) } else { Ok(json!({ "tiles": self.stroke_uv_points(&curve)? })) }
+        let mut curve = spline_with_corners(&points, &corners, closed, if uv { STEP_UV } else { STEP_PX });
+        if fill {
+            let hidden_materials = self.path_hidden_materials.clone();
+            return Ok(json!({ "filledTiles": self.lasso_fill(curve, uv, viewport, hidden_materials, "Path fill")? }));
+        }
+
+        for p in &mut curve {
+            *p = Vec2::from_array(layout.atlas_uv(p.to_array()));
+        }
+
+        Ok(json!({ "tiles": self.stroke_uv_points(&curve)? }))
     }
 
-    /// Fill the inside of `polygon` (viewport pixels over the visible surface, or texture coordinates); returns the touched tiles
-    fn lasso_fill(&mut self, polygon: Vec<Vec2>, uv: bool, viewport: Vec2) -> Result<usize> {
+    /// The tile layout texture coordinates are mapped through for the Path tool and lasso fills, so seams are crossed in display space
+    fn display_layout(&self, uv: bool) -> texturecraft_core::BlockScales {
+        self.doc.project.texture_sets.get(self.ts()).filter(|_| uv).map(|set| set.block_scales()).unwrap_or_default()
+    }
+
+    /// Fill a freehand loop with the brush's colour or material in one undo step (the `tool.lassoFill` command).
+    /// `points` are viewport pixels over the visible surface, or texture coordinates in the 2D view.
+    pub(crate) fn lasso_fill_loop(&mut self, points: Vec<Vec2>, uv: bool, viewport: Vec2) -> Result<usize> {
+        self.refuse_while_baking()?;
+        // A brush stroke owns its pre-stroke document snapshot until it ends.
+        if self.stroke_active() {
+            return Err(EngineError::Other("finish the active brush stroke before filling a lasso".into()));
+        }
+        if self.quick_mask.editing {
+            return Err(EngineError::Other("finish editing the Quick Mask before filling a lasso".into()));
+        }
+        if points.len() < MIN_LASSO_POINTS {
+            return Err(EngineError::Other("a lasso fill needs at least three points".into()));
+        }
+
+        // The loop is drawn over the layout the Path tool uses, so seams between tiles are crossed in display space
+        let layout = self.display_layout(uv);
+        let polygon: Vec<Vec2> = points
+            .into_iter()
+            .map(|point| {
+                let point = if uv { point.clamp(Vec2::ZERO, Vec2::ONE) } else { point };
+                if uv { Vec2::from_array(layout.view_uv(point.to_array(), point.to_array())) } else { point }
+            })
+            .collect();
+
+        // A new loop hides what the visibility of the texture sets hides, as a new path does
+        let hidden_materials = StrokeView::hidden_materials(&self.doc.project.texture_sets);
+        self.lasso_fill(polygon, uv, viewport, hidden_materials, "Lasso fill")
+    }
+
+    /// Fill the inside of `polygon` (viewport pixels over the visible surface, or view-space texture coordinates); returns the touched tiles
+    fn lasso_fill(&mut self, polygon: Vec<Vec2>, uv: bool, viewport: Vec2, hidden_materials: BTreeSet<usize>, label: &str) -> Result<usize> {
         let texture_set = self.ts();
         let (uv_buffer, mut canvas) = self.fill_canvas(texture_set)?;
         let width = uv_buffer.width.max(1);
 
         if uv {
-            let lasso = Lasso::new(polygon.iter().map(|point| *point * Vec2::new(width as f32, uv_buffer.height as f32)).collect());
+            let size = Vec2::new(width as f32, uv_buffer.height as f32);
+            let layout = &self.caches[texture_set].composite.block_scales;
+            let lasso = Lasso::new(polygon.iter().map(|point| *point * size).collect());
             fill_coverage(&mut canvas, &uv_buffer, |texel, _| {
-                lasso.coverage(Vec2::new((texel as u32 % width) as f32 + 0.5, (texel as u32 / width) as f32 + 0.5))
+                let center = Vec2::new((texel as u32 % width) as f32 + 0.5, (texel as u32 / width) as f32 + 0.5);
+                let uv = (center / size).to_array();
+                lasso.coverage(Vec2::from_array(layout.view_uv(uv, uv)) * size)
             });
         } else {
             let lasso = Lasso::new(polygon);
             let view_projection = self.camera.view_proj(viewport.x.max(1.0) / viewport.y.max(1.0));
             let inverse_view_projection = view_projection.inverse();
             let mesh = &self.mesh;
-            let bvh = visible_bvh(mesh, &self.bvh, &self.path_hidden_materials);
+            let bvh = visible_bvh(mesh, &self.bvh, &hidden_materials);
             let brush = self.tool.brush.sanitized();
 
             // A visible source inside the lasso can paint each symmetry copy
@@ -1420,7 +1545,7 @@ impl Session {
         }
 
         let tiles = canvas.dirty.len();
-        self.commit_fill("Path fill", texture_set, &canvas, &self.mask_gray())?;
+        self.commit_fill(label, texture_set, &canvas, &self.mask_gray())?;
         Ok(tiles)
     }
 }
@@ -1512,7 +1637,7 @@ mod tests {
         for position in &mut shelf.positions {
             position.y += 0.65;
         }
-        floor.append(&shelf);
+        floor.append(&shelf).unwrap();
 
         let mut session = Session::new_project("Occluded path", floor, "builtin:test", None, 128).unwrap();
         session.camera.set_angles(0.0, 1.35);
@@ -1803,6 +1928,25 @@ mod tests {
     }
 
     #[test]
+    fn tool_path_closed_and_fill_make_a_point_undo_step() {
+        let mut s = crate::sample_session(texturecraft_core::MIN_RESOLUTION, 16).unwrap();
+        let points = serde_json::json!({"uvPoints": [[0.2, 0.2], [0.8, 0.2], [0.5, 0.8]]});
+        crate::execute(&mut s, "tool.path", &points).unwrap();
+
+        crate::execute(&mut s, "tool.path", &serde_json::json!({"closed": true})).unwrap();
+        assert!(s.tool.path.closed);
+        crate::execute(&mut s, "edit.undo", &Value::Null).unwrap();
+        assert!(!s.tool.path.closed, "undo opens the curve again");
+        assert_eq!(s.tool.path.points.len(), 3, "and keeps the points");
+
+        crate::execute(&mut s, "tool.path", &serde_json::json!({"fill": true})).unwrap();
+        assert!(s.tool.path.fill);
+        crate::execute(&mut s, "edit.undo", &Value::Null).unwrap();
+        assert!(!s.tool.path.fill, "undo takes the fill back");
+        assert_eq!(s.tool.path.points.len(), 3);
+    }
+
+    #[test]
     fn point_insertion_and_removal_respect_boundaries() {
         let mut path = PathState { points: vec![Vec3::ZERO, Vec3::X], ..Default::default() };
 
@@ -1922,6 +2066,44 @@ mod tests {
         let off_mesh = session.path_surface(&[Vec3::new(10.0, 0.0, 0.0), Vec3::new(11.0, 0.0, 0.0)], false, session.camera, Vec2::splat(400.0));
         assert!(!off_mesh.is_empty());
         assert!(off_mesh.iter().flatten().all(Option::is_none));
+    }
+
+    /// The held surface samples of stored 3D paths (L-65): a command that leaves the paths alone keeps the very same
+    /// samples, a changed path is sampled again while the others keep theirs, and a path that goes lets its samples go.
+    #[test]
+    fn held_path_samples_are_reused_until_their_path_changes_and_released_when_it_goes() {
+        let mut s = Session::new_project("t", texturecraft_geom::primitives::sphere(1.0, 48, 24), "builtin:test", None, 256).unwrap();
+        s.viewport = Vec2::splat(400.0);
+        s.camera.yaw = 0.0;
+        s.camera.pitch = 0.0;
+        let r = execute(&mut s, "tool.path", &json!({"points": [[140, 210], [200, 180], [260, 210]], "commit": true})).unwrap();
+        let eid = LayerId(r["committed"]["effect"].as_u64().unwrap());
+        let Some(EffectKind::Path(paths)) = s.doc.project.effect_mut(eid).map(|effect| &mut effect.kind) else { panic!("a path effect") };
+        paths.resize(3, paths[0].clone());
+        s.sync_path_samples();
+        let held: Vec<_> = (0..3).map(|index| s.stored_path_samples(eid, index).expect("a 3D path holds its samples")).collect();
+        assert!(held.iter().all(|samples| samples.iter().map(Vec::len).sum::<usize>() > 1), "each path is sampled along its curve");
+
+        execute(&mut s, "tool.brush", &json!({"size": 7})).unwrap();
+        for (index, before) in held.iter().enumerate() {
+            let now = s.stored_path_samples(eid, index).expect("still held");
+            assert!(Arc::ptr_eq(before, &now), "a command that leaves the paths alone keeps path {index}'s samples");
+        }
+
+        if let Some(EffectKind::Path(paths)) = s.doc.project.effect_mut(eid).map(|effect| &mut effect.kind) {
+            paths[1].points[1][1] += 0.05;
+        }
+        s.sync_path_samples();
+        assert!(Arc::ptr_eq(&held[0], &s.stored_path_samples(eid, 0).expect("still held")), "an unchanged path keeps its samples");
+        assert!(!Arc::ptr_eq(&held[1], &s.stored_path_samples(eid, 1).expect("still held")), "a changed path is sampled again");
+
+        if let Some(EffectKind::Path(paths)) = s.doc.project.effect_mut(eid).map(|effect| &mut effect.kind) {
+            paths.truncate(1);
+        }
+        s.sync_path_samples();
+        assert!(s.stored_path_samples(eid, 1).is_none() && s.stored_path_samples(eid, 2).is_none(), "removed paths hold no samples");
+        assert_eq!(Arc::strong_count(&held[2]), 1, "the session let a removed path's samples go");
+        assert!(Arc::ptr_eq(&held[0], &s.stored_path_samples(eid, 0).expect("still held")), "the path that stays keeps its samples");
     }
 
     #[test]

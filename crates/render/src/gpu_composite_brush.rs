@@ -85,7 +85,7 @@ mod tests {
         let size = (SIZE, SIZE);
         let channels = [Channel::BaseColor, Channel::Height];
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let mut project = Project::new("Live erase", "builtin:plane");
         project.texture_sets.push(TextureSet::new("Plane", 0, SIZE));
         let layer_id = project.alloc_id();
@@ -235,7 +235,7 @@ mod tests {
         let size = (SIZE, SIZE);
         let channels = [Channel::BaseColor, Channel::Height, Channel::Roughness, Channel::Metallic];
         let mesh = Arc::new(primitives::plane(2.0, 4));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let mut project = Project::new("Live pickup", "builtin:plane");
         project.texture_sets.push(TextureSet::new("Plane", 0, SIZE));
         let layer_id = project.alloc_id();
@@ -269,6 +269,7 @@ mod tests {
         let settings = BrushSettings { alpha: BrushAlpha::Round, backface_culling: false, ..Default::default() };
         let stamps: Vec<UvStamp> = (0..14)
             .map(|i| UvStamp {
+                clip: None,
                 center: texturecraft_geom::glam::Vec2::new(0.15 + i as f32 * 0.05, 0.35 + i as f32 * 0.04),
                 radius: 0.1,
                 angle: 0.0,
@@ -379,7 +380,7 @@ mod tests {
         let size = (SIZE, SIZE);
         let channels = [Channel::BaseColor];
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let mut project = Project::new("Live mask image", "builtin:plane");
         project.texture_sets.push(TextureSet::new("Plane", 0, SIZE));
         let layer_id = project.alloc_id();

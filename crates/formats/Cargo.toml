@@ -9,14 +9,9 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-craft-usd.workspace = true
-# ICC v2 serialization prerequisite: craft-libs#1735; app colour policy stays local.
-craft-cms-icc-v2 = { package = "craft-cms", version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "6086036ba1adcaca4dc460da2810a870b02a837a" }
-craft-materialx = { workspace = true }
+# `cms`: ICC v2 serialization (craft-libs#1735); app colour policy stays local.
+craft = { workspace = true, features = ["cms", "image-codecs", "materialx", "mcmat", "psd", "tcraft", "usd", "zip"] }
 craft-mesh = { workspace = true }
-craft-mcmat = { workspace = true }
-craft-tcraft = { workspace = true }
-craft-zip = { workspace = true }
 texturecraft-core = { workspace = true }
 texturecraft-texel = { workspace = true }
 texturecraft-geom = { workspace = true }
@@ -24,8 +19,6 @@ texturecraft-compose = { workspace = true }
 image = { workspace = true }
 png = "0.18"
 bytemuck = { workspace = true, features = ["extern_crate_alloc"] }
-craft-image-codecs = { workspace = true }
-craft-psd = { git = "https://github.com/storytold/craft-libs", rev = "6086036ba1adcaca4dc460da2810a870b02a837a" }
 flate2 = { workspace = true }
 half = { workspace = true }
 icu_normalizer = { workspace = true }

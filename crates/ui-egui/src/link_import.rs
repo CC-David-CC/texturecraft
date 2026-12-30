@@ -1,45 +1,28 @@
 //! The first procedural bake can take as long as a re-cook. Keep the native UI responsive.
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, TryRecvError};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
 
-use crate::TextureCraftApp;
+// PLAN: assumed crate::jobs path (bake-w6, bk.A1): `jobs::take(&AppJobs<K, R>, &K) -> Taken<R>`, `jobs::drop_key(&AppJobs<K, R>, &K)`; not in this tree until bake-w6 lands
+use crate::jobs::{self, Taken};
+// PLAN: assumed `crate::LinkKey`, `crate::LinkResult` and the field `TextureCraftApp::link_jobs: AppJobs<LinkKey, LinkResult>` (hub-lib, pp.A18); not in this tree until hub-lib lands
+use crate::{LinkKey, LinkResult, TextureCraftApp};
+use craft::host::queue::Priority;
 use serde_json::{Value, json};
-use texturecraft_engine::link_cmds::{CookedMaterial, cook_link_file};
+use texturecraft_engine::link_cmds::cook_link_file;
 use texturecraft_engine::materials::Place;
 
-type ImportedMaterial = (Arc<Vec<u8>>, &'static str, CookedMaterial);
-
+/// An import cooking on `link_jobs` under [`LinkKey::Import`], and where its layer goes.
 pub(super) struct LinkImport {
     project: u64,
     mesh: u64,
-    canceled: Arc<AtomicBool>,
     set: usize,
     /// The set's size when the import started: a resize cancels it
     size: (u32, u32),
     place: Place,
-    result: Receiver<texturecraft_engine::Result<ImportedMaterial>>,
-}
-
-impl Drop for LinkImport {
-    fn drop(&mut self) {
-        self.canceled.store(true, Ordering::Relaxed);
-    }
-}
-
-impl LinkImport {
-    /// Wait for the worker (the app stops cooks first, so it answers at once) and drop its result,
-    /// which owns the RAM allowance until then
-    pub(super) fn release_result(self) {
-        drop(self.result.recv());
-    }
 }
 
 impl TextureCraftApp {
     pub(super) fn start_link_import(&mut self, path: &str, params: &Value) -> Option<Value> {
+        // At most one link job is live, so `link_jobs` holds no key but the import's while it cooks
         if !self.link_imports.is_empty() || !self.link_cooks.is_empty() {
             self.toast("Another MaterialCraft cook is still running", true);
             return None;
@@ -65,27 +48,22 @@ impl TextureCraftApp {
         let (resolution, size) = (texture_set.resolution, texture_set.size());
         let baked = self.session.baked(set).cloned();
         let path = PathBuf::from(path);
-        let canceled = Arc::new(AtomicBool::new(false));
-        let worker_canceled = Arc::clone(&canceled);
         let budget = self.session.link_memory_budget();
-        let rx = super::spawn_worker("texturecraft-material-import", move || {
-            let (source, cooked) = cook_link_file(&path, resolution, baked, budget, worker_canceled)?;
-
+        self.link_jobs.submit(LinkKey::Import, Priority::VISIBLE, move |cancel| {
             // A pending installation only needs its source package and cooked outputs
-            Ok((source.package, source.source_ext, cooked))
+            LinkResult::Import(
+                cook_link_file(&path, resolution, baked, budget, cancel.flag()).map(|(source, cooked)| (source.package, source.source_ext, cooked)),
+            )
         });
-        self.link_imports.push(LinkImport { project: self.session.project_id, mesh: self.session.mesh_id, canceled, set, size, place, result: rx });
+        self.link_imports.push(LinkImport { project: self.session.project_id, mesh: self.session.mesh_id, set, size, place });
         self.toast("Cooking MaterialCraft material", false);
         Some(json!({"pending":true}))
     }
 
-    pub(super) fn poll_link_imports(&mut self, ctx: &egui::Context) {
-        if self.link_imports.is_empty() {
-            return;
-        }
-
-        ctx.request_repaint_after(std::time::Duration::from_millis(50));
-        if self.session.stroke_active() {
+    /// Install a finished import, or drop it when its target changed. The queue wakes the app when
+    /// the cook delivers, and a stroke's release is input of its own, so neither wait needs a timer.
+    pub(super) fn poll_link_imports(&mut self) {
+        if self.link_imports.is_empty() || self.session.stroke_active() {
             return;
         }
 
@@ -94,6 +72,7 @@ impl TextureCraftApp {
                 || job.mesh != self.session.mesh_id
                 || !self.session.doc.project.texture_set(job.set).is_ok_and(|set| set.size() == job.size)
             {
+                jobs::drop_key(&self.link_jobs, &LinkKey::Import);
                 self.toast("Material import canceled because the target texture set changed", true);
                 continue;
             }
@@ -101,17 +80,19 @@ impl TextureCraftApp {
             if let Place::Above(target, _) | Place::Below(target) = job.place
                 && self.session.doc.project.locate(target).is_none_or(|(set, _, _)| set != job.set)
             {
+                jobs::drop_key(&self.link_jobs, &LinkKey::Import);
                 self.toast("Material import canceled because the target layer changed", true);
                 continue;
             }
 
-            let result = match job.result.try_recv() {
-                Err(TryRecvError::Empty) => {
+            let result = match jobs::take(&self.link_jobs, &LinkKey::Import) {
+                Taken::Running => {
                     self.link_imports.push(job);
                     continue;
                 }
-                Err(TryRecvError::Disconnected) => Err(texturecraft_engine::EngineError::Other("the material import stopped".into())),
-                Ok(result) => result,
+                Taken::Done(LinkResult::Import(result)) => result,
+                // The import key only ever delivers an import result
+                Taken::Done(LinkResult::Cook(_)) | Taken::Lost => Err(texturecraft_engine::EngineError::Other("the material import stopped".into())),
             };
 
             match result.and_then(|(package, source_ext, cooked)| {
@@ -127,6 +108,7 @@ impl TextureCraftApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
     use std::time::Duration;
     use texturecraft_engine::{Session, execute};
 
@@ -136,7 +118,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("texturecraft-pending-import-{}.mcraft", std::process::id()));
         let source = std::process::Command::new(cli).args(["new", "pbr"]).arg(&path).args(["--size", "32"]).output().unwrap();
         assert!(source.status.success());
-        let session = Session::new_project("Paint", texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+        let session = Session::new_project("Paint", texturecraft_engine::geom::primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap();
         let context = eframe::CreationContext::_new_kittest(egui::Context::default());
         let mut app = TextureCraftApp::new(&context, session);
         execute(&mut app.session, "layer.add.paint", &json!({"name":"Drop target"})).unwrap();
@@ -151,14 +133,10 @@ mod tests {
         app.session.doc.baked.remove(&0);
         execute(&mut app.session, "layer.add.paint", &json!({"name":"Later selection"})).unwrap();
         let later = app.session.selected_layer().unwrap();
-        let job = app.link_imports.first_mut().unwrap();
-        let result = job.result.recv_timeout(Duration::from_secs(60)).unwrap().unwrap();
+        assert!(app.link_jobs.finish(Duration::from_secs(60)), "the import cook did not finish");
         assert!(replaced.upgrade().is_none(), "a pending import retained replaced bake pixels");
 
-        let (sender, receiver) = std::sync::mpsc::channel();
-        sender.send(Ok(result)).unwrap();
-        job.result = receiver;
-        app.poll_link_imports(&context.egui_ctx);
+        app.poll_link_imports();
         std::fs::remove_file(path).unwrap();
 
         let imported = app.session.selected_layer().unwrap();

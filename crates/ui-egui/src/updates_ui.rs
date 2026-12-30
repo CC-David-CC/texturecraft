@@ -1,10 +1,12 @@
 //! Software updates on the desktop: the check at start, Help > Check for Updates and the update
-//! prompt, as craft-update's dialogs on the app's [`DialogHost`](craft_ui::dialog::DialogHost). An
+//! prompt, as craft-update's dialogs on the app's [`DialogHost`](craft::ui::dialog::DialogHost). An
 //! update that is ready starts its install helper when the app is dropped at exit.
 
-use craft_ui::dialog::DialogResult;
-use craft_update::stack_dialogs::{CheckChoice, UpdateCheckDialog};
-use craft_update::updater::{Action, Status, Updater};
+use craft::ui::dialog::DialogResult;
+use craft::ui::runtime::windows::{WindowAction, WindowHost};
+use craft::update::stack_dialogs::{CheckChoice, UpdateCheckDialog};
+use craft::update::updater::{Action, CheckSource, Status, Updater};
+use egui::ViewportId;
 
 use crate::TextureCraftApp;
 
@@ -42,16 +44,10 @@ pub(crate) fn request_check(app: &mut TextureCraftApp, ctx: &egui::Context) {
     ctx.request_repaint();
 }
 
-/// The update prompt and the modal result window hold the keyboard while they are open, so keys
-/// do not act on the project behind them.
-pub(crate) fn blocks_input(app: &TextureCraftApp) -> bool {
-    holds_keyboard(app.updates_rt.updater.status(), app.updates_rt.updater.prompt_open())
-}
-
-/// The prompt is modal, and the result window is modal for every status but [`Status::Updated`],
-/// a notice that leaves the app usable behind it.
-fn holds_keyboard(status: &Status, prompt_open: bool) -> bool {
-    prompt_open || !matches!(status, Status::Idle | Status::Updated(_))
+/// Automation's check against `source` in place of GitHub: the updater asks it and reports its outcome.
+pub(crate) fn check_with_source(app: &mut TextureCraftApp, ctx: &egui::Context, source: CheckSource) {
+    app.updates_rt.updater = Updater::new(&crate::UPDATE_APP, env!("CARGO_PKG_VERSION")).with_source(source);
+    request_check(app, ctx);
 }
 
 pub(crate) fn tick(app: &mut TextureCraftApp, ctx: &egui::Context) {
@@ -100,7 +96,9 @@ pub(crate) fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
     }
     match app.updates_rt.updater.run(&mut app.framework_dialogs, safe) {
         Action::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
-        Action::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        Action::Close => {
+            let _ = WindowHost::of(ctx).act(ViewportId::ROOT, WindowAction::Close);
+        }
         _ => {}
     }
     let updater = &app.updates_rt.updater;
@@ -126,17 +124,14 @@ mod tests {
     use std::sync::Arc;
     use std::sync::mpsc::{Receiver, channel};
 
-    use craft_update::updater::CheckSource;
-    use craft_update::{Arch, Asset, Os, PackageKind, Paths, Platform, Release, pick_asset};
+    use craft::update::updater::CheckSource;
+    use craft::update::{Arch, Asset, Os, PackageKind, Paths, Platform, Release, pick_asset};
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable as _;
-    use serde_json::json;
-    use texturecraft_engine::Tool;
     use texturecraft_engine::bake::Progress;
     use texturecraft_engine::geom::glam::Vec2;
 
     use super::*;
-    use crate::state::Mode;
 
     /// Stands in for GitHub: each check sends one message and finds nothing newer.
     fn source() -> (CheckSource, Receiver<()>) {
@@ -172,7 +167,7 @@ mod tests {
     fn offer(h: &mut Harness<'static, TextureCraftApp>) {
         let release = Release {
             tag: "v99.0.0".into(),
-            version: craft_update::parse_version("99.0.0"),
+            version: craft::update::parse_version("99.0.0"),
             name: "TextureCraft 99.0.0".into(),
             html_url: "https://github.com/storytold/texturecraft/releases/tag/v99.0.0".into(),
             ..Default::default()
@@ -229,66 +224,6 @@ mod tests {
     }
 
     #[test]
-    fn keys_do_not_reach_the_project_behind_the_prompt() {
-        let _language = language();
-        let (ask, _asked) = source();
-        let mut h = harness(false, "keys", ask);
-        assert_eq!(h.state().ui.mode, Mode::Painting);
-        offer(&mut h);
-        assert!(crate::docking::input_blocked(h.state(), &h.ctx), "floating panels stop taking input");
-        h.key_press(egui::Key::F8);
-        h.step();
-        assert_eq!(h.state().ui.mode, Mode::Painting, "the prompt holds the keyboard");
-        h.get_by_label("Later").click();
-        h.run_steps(2);
-        assert!(!crate::docking::input_blocked(h.state(), &h.ctx));
-        h.key_press(egui::Key::F8);
-        h.step();
-        assert_eq!(h.state().ui.mode, Mode::Baking, "the key works once the prompt is closed");
-    }
-
-    #[test]
-    fn the_path_tools_keys_do_not_reach_the_path_behind_the_prompt() {
-        let _language = language();
-        let (ask, _asked) = source();
-        let mut h = harness(false, "path-keys", ask);
-        let state = h.state_mut();
-        state.session.tool.tool = Tool::Path;
-        texturecraft_engine::execute(&mut state.session, "tool.path", &json!({"uvPoints": [[0.2, 0.5], [0.8, 0.5]]})).unwrap();
-        h.run_steps(2);
-        let points = |h: &Harness<'static, TextureCraftApp>| h.state().session.tool.path.points.len();
-        assert_eq!(points(&h), 2);
-        offer(&mut h);
-        h.key_press(egui::Key::Backspace);
-        h.step();
-        assert_eq!(points(&h), 2, "the prompt holds the keyboard");
-        h.get_by_label("Later").click();
-        h.run_steps(2);
-        h.key_press(egui::Key::Backspace);
-        h.step();
-        assert_eq!(points(&h), 1, "the key works once the prompt is closed");
-    }
-
-    #[test]
-    fn the_result_window_holds_the_keyboard_unless_it_is_the_updated_notice() {
-        let modal = [
-            Status::Checking,
-            Status::UpToDate,
-            Status::Failed("offline".into()),
-            Status::Installing,
-            Status::Ready,
-            Status::Managed,
-            Status::InstallFailed("locked".into()),
-        ];
-        for status in &modal {
-            assert!(holds_keyboard(status, false), "{status:?}");
-        }
-        assert!(!holds_keyboard(&Status::Idle, false));
-        assert!(!holds_keyboard(&Status::Updated("99.0.0".into()), false));
-        assert!(holds_keyboard(&Status::Idle, true), "the prompt is modal");
-    }
-
-    #[test]
     fn unsaved_changes_and_running_work_hold_an_update_back() {
         let _language = language();
         let (ask, _asked) = source();
@@ -309,7 +244,8 @@ mod tests {
         h.state_mut().high_poly_job = None;
 
         let project = h.state().session.project_id;
-        h.state_mut().resize = Some(crate::ResizeJob { progress: Arc::new(Progress::new()), rx: channel().1, project });
+        // PLAN: `ResizeJob` loses `rx` with the bake sets' job queue (bk.A1); the tree keeps it until they land
+        h.state_mut().resize = Some(crate::ResizeJob { progress: Arc::new(Progress::new()), project });
         assert!(!safe_to_close(h.state()), "a resize");
         h.state_mut().resize = None;
 

@@ -1,8 +1,9 @@
+use serde::Deserialize;
 use texturecraft_engine::core::BakedMap;
 
 /// The Map Preview section's fold: it opens while a preview shows and folds when the preview goes away; folded by hand on a map, it stays folded until another map is picked
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct MapPreviewFold {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+pub(crate) struct MapPreviewFold {
     /// The map the preview showed last frame
     pub(super) shown: Option<BakedMap>,
     /// The map the user folded the section on while its preview showed

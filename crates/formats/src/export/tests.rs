@@ -426,7 +426,7 @@ fn jpeg_texture_export_keeps_full_chroma() {
     let frame_header = [0xff, 0xc0, 0, 17, 8, 0, RES as u8, 0, RES as u8, 3];
     let frame = base.bytes.windows(19).find(|segment| segment.starts_with(&frame_header)).expect("RGB JPEG frame");
     assert_eq!([frame[11], frame[14], frame[17]], [0x11; 3], "JPEG component sampling factors");
-    assert_eq!(craft_image_codecs::jpeg_quality(&base.bytes), Some(95));
+    assert_eq!(craft::image_codecs::jpeg_quality(&base.bytes), Some(95));
     assert!(base.warnings.iter().any(|w| w.contains("alpha")));
 }
 
@@ -1209,7 +1209,7 @@ fn psd_holds_every_map_as_a_layer_over_their_merged_image() {
     assert_eq!(planned[0].layers.len(), pngs.len());
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].name, "sphere_Body_Set.psd");
-    let parsed = craft_psd::PsdFile::from_bytes(&files[0].bytes).unwrap();
+    let parsed = craft::psd::PsdFile::from_bytes(&files[0].bytes).unwrap();
     let layers: Vec<_> = parsed.iter_layers().collect();
 
     assert_eq!(layers.len(), pngs.len());
@@ -1227,7 +1227,7 @@ fn psd_holds_every_map_as_a_layer_over_their_merged_image() {
     options.bit_depth_override = Some(16);
     let deep = &fx.render(&options)[0];
 
-    assert_eq!(craft_psd::PsdFile::from_bytes(&deep.bytes).unwrap().header.depth, 16);
+    assert_eq!(craft::psd::PsdFile::from_bytes(&deep.bytes).unwrap().header.depth, 16);
 }
 
 #[test]
@@ -1240,7 +1240,7 @@ fn psd_keeps_small_layers_at_the_requested_size() {
     options.maps.insert(1, MapOverride { size: Some(RES / 4), ..Default::default() });
 
     let files = fx.render(&options);
-    let psd = craft_psd::PsdFile::from_bytes(&files[0].bytes).unwrap();
+    let psd = craft::psd::PsdFile::from_bytes(&files[0].bytes).unwrap();
     let layers: Vec<_> = psd.iter_layers().map(|layer| layer.rgba8().unwrap()).collect();
     let merged = psd.composite_rgba8().unwrap();
 
@@ -1265,8 +1265,8 @@ fn psd_folder_templates_become_layer_groups_of_one_file_not_folders() {
     let files = fx.render(&options);
 
     assert_eq!(files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["sphere_Body_Set.psd"], "no folder for a PSD's layers");
-    let parsed = craft_psd::PsdFile::from_bytes(&files[0].bytes).unwrap();
-    let name = |node: &craft_psd::tree::LayerNode| parsed.layer(node.index()).unwrap().name();
+    let parsed = craft::psd::PsdFile::from_bytes(&files[0].bytes).unwrap();
+    let name = |node: &craft::psd::tree::LayerNode| parsed.layer(node.index()).unwrap().name();
     let tree = parsed.layer_tree();
 
     // The tree lists bottom up and the first map is the top layer
@@ -1281,13 +1281,13 @@ fn psd_folder_templates_become_layer_groups_of_one_file_not_folders() {
 
 #[test]
 fn psd_layer_groups_follow_the_slashes_of_their_names() {
-    let pixel = || craft_psd::PixelData::Rgba8(vec![10, 20, 30, 255]);
+    let pixel = || craft::psd::PixelData::Rgba8(vec![10, 20, 30, 255]);
     let layers = ["Mask", "Body/Rough", "Body/Color", "Top/Inner/Leaf"].into_iter().map(|name| (name, (1, 1), pixel())).collect();
 
     let bytes = layered_psd::write_layers((1, 1), 8, layers, pixel()).unwrap();
 
-    let parsed = craft_psd::PsdFile::from_bytes(&bytes).unwrap();
-    let name = |node: &craft_psd::tree::LayerNode| parsed.layer(node.index()).unwrap().name();
+    let parsed = craft::psd::PsdFile::from_bytes(&bytes).unwrap();
+    let name = |node: &craft::psd::tree::LayerNode| parsed.layer(node.index()).unwrap().name();
     let tree = parsed.layer_tree();
 
     assert_eq!(
@@ -1616,7 +1616,7 @@ fn tiff_32f_holds_linear_floats() {
 
 #[test]
 fn float_tiff_marks_straight_alpha_and_preserves_the_color_profile() {
-    use craft_image_codecs::{ExtraSampleKind, tiff_info};
+    use craft::image_codecs::{ExtraSampleKind, tiff_info};
 
     let fx = Fx::new(&default_channels());
     let options = ExportOptions { color_space: Some(ColorSpace::Srgb), ..one_map(FileFormat::Tiff, 32, rgba_half_alpha()) };
@@ -2340,7 +2340,7 @@ fn feedback_psd_preview_matches_layer_rgba() {
 
         let preview = MapPreview::sample(&fx.input(), &options, 0, RES).unwrap().unwrap();
         let files = fx.render(&options);
-        let psd = craft_psd::PsdFile::from_bytes(&files[0].bytes).unwrap();
+        let psd = craft::psd::PsdFile::from_bytes(&files[0].bytes).unwrap();
         let layer = psd.iter_layers().next().unwrap().rgba8().unwrap();
 
         assert_eq!(preview.channels, [Dest::R, Dest::G, Dest::B, Dest::A]);
@@ -2366,7 +2366,7 @@ fn psd_layers_hold_the_samples_of_the_same_png_at_every_layout_and_depth() {
             psd_options.format_override = Some(FileFormat::Psd);
 
             let png = decode(&fx.render(&png_options)[0]);
-            let psd = craft_psd::PsdFile::from_bytes(&fx.render(&psd_options)[0].bytes).unwrap();
+            let psd = craft::psd::PsdFile::from_bytes(&fx.render(&psd_options)[0].bytes).unwrap();
             let layer = psd.iter_layers().next().unwrap();
 
             let context = format!("{channels:?} at {depth} bits, dithering {dither}");

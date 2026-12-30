@@ -10,7 +10,7 @@ pub(crate) struct RecordedUvDab(pub(super) [f32; 6], pub(super) u32);
 impl RecordedUvDab {
     pub(super) fn stamp(&self) -> UvStamp {
         let [u, v, radius, angle, flow, hardness] = self.0;
-        UvStamp { center: Vec2::new(u, v), radius, angle, flow, hardness, seed: self.1, source: None }
+        UvStamp { clip: None, center: Vec2::new(u, v), radius, angle, flow, hardness, seed: self.1, source: None }
     }
 
     pub(super) fn valid(&self) -> bool {

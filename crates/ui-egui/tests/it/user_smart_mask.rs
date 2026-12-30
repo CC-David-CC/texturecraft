@@ -39,26 +39,6 @@ fn mask_effect_count(harness: &Harness<'_, TextureCraftApp>, layer: LayerId) -> 
     harness.state().session.doc.project.layer(layer).unwrap().mask.as_ref().map_or(0, |mask| mask.effects.len())
 }
 
-fn menu_item_disabled(name: &str) -> bool {
-    let mut harness = harness(|session| {
-        add_layer(session, "Plain layer", false);
-        add_layer(session, "Masked layer", true);
-    });
-    harness.get_all_by_label(name).next().unwrap().click_secondary();
-    harness.run_steps(3);
-    harness.get_all_by_label("Create smart mask").last().unwrap().accesskit_node().is_disabled()
-}
-
-#[test]
-fn create_smart_mask_is_in_the_menu_of_a_layer_with_a_mask() {
-    assert!(!menu_item_disabled("Masked layer"), "a mask can be saved");
-}
-
-#[test]
-fn create_smart_mask_is_off_for_a_layer_without_a_mask() {
-    assert!(menu_item_disabled("Plain layer"), "there is no mask to save");
-}
-
 #[test]
 fn a_saved_smart_mask_is_listed_with_the_smart_masks_and_applies_to_the_selected_layer() {
     let mut saved = texturecraft_engine::sample_session(256, 64).unwrap();
@@ -80,10 +60,33 @@ fn a_saved_smart_mask_is_listed_with_the_smart_masks_and_applies_to_the_selected
 
     harness.state_mut().ui.shelf_tab = SMART_MASKS_TYPE;
     harness.run_steps(3);
-    harness.get_by_label_contains("Zebra Saved").click();
+    // The shelf's tile, not its picture, which carries the same name
+    harness.get_by_role_and_label(egui::accesskit::Role::ListItem, "Zebra Saved").click();
     harness.run_steps(3);
     std::fs::remove_dir_all(&dir).unwrap();
 
     assert_ne!(before, 2, "the layer did not already have the two effects");
     assert_eq!(mask_effect_count(&harness, target), 2, "the click replaces the selected layer's mask with the saved one");
+}
+
+/// Whether the row menu of the layer `name` greys out Create smart mask, with a layer without a mask and one with a
+/// mask in the stack
+fn create_smart_mask_disabled(name: &str) -> bool {
+    let mut harness = harness(|session| {
+        add_layer(session, "Plain layer", false);
+        add_layer(session, "Masked layer", true);
+    });
+    super::layer_row(&harness, name).click_secondary();
+    harness.run_steps(3);
+    harness.get_all_by_label("Create smart mask").last().expect("the row menu lists Create smart mask").accesskit_node().is_disabled()
+}
+
+#[test]
+fn create_smart_mask_is_in_the_menu_of_a_layer_with_a_mask() {
+    assert!(!create_smart_mask_disabled("Masked layer"), "a mask can be saved");
+}
+
+#[test]
+fn create_smart_mask_is_off_for_a_layer_without_a_mask() {
+    assert!(create_smart_mask_disabled("Plain layer"), "there is no mask to save");
 }

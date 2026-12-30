@@ -4,19 +4,34 @@
 //! The dialog is a thin front end over `file.scanPbrFolder` and `file.importPbrFolder`: it
 //! holds the choices (layer name, a file where several name one map, the normal-map convention,
 //! the projection, whether to keep the material in the library) and passes them as params.
+//! Import files the choices as a held OK; [`poll`] runs the command and answers it.
 
 use std::collections::BTreeMap;
 
-use egui::RichText;
+use craft::theme::variant::Tone;
+#[cfg(not(target_arch = "wasm32"))]
+use craft::ui::choice::Checkbox;
+#[cfg(not(target_arch = "wasm32"))]
+use craft::ui::contract::Props as _;
+use craft::ui::contract::{Bind, Entry, Show as _, ShowContainer as _};
+use craft::ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id};
+use craft::ui::display::{Shade, Text};
+use craft::ui::form::Field;
+use craft::ui::notices::{Notice, NoticeLayout};
+use craft::ui::patterns::form_dialogs::FormDialog;
+use craft::ui::pickers::Select;
+use craft::ui::sections::GroupBox;
+use craft::ui::style::TypeRole;
+use craft::ui::text::TextField;
+use egui::{Context, Ui};
 use serde_json::{Value, json};
 
 use crate::TextureCraftApp;
 use crate::i18n::{n_, tr, trf};
-use crate::widgets::{combo, primary_button};
 
 mod pbr_dialog;
 
-pub use pbr_dialog::PbrDialog;
+use pbr_dialog::PbrDialog;
 
 /// Map ids in the order they are listed, with their English label.
 const MAPS: [(&str, &str); 10] = [
@@ -32,11 +47,218 @@ const MAPS: [(&str, &str); 10] = [
     ("orm", n_("Packed (occlusion, roughness, metallic)")),
 ];
 
-/// Scan `source` and open the dialog on the result (an error toast when nothing is found).
-pub fn begin(app: &mut TextureCraftApp, source: Value) {
+/// The `normalFormat` param of each `PbrDialog::normal` index.
+const NORMAL_FORMATS: [&str; 3] = ["auto", "openGl", "directX"];
+
+/// The dialog's key: one import dialog at a time, so a second `begin` replaces the first.
+fn dialog_key() -> DialogId {
+    dialog_id("texturecraft.pbrImport")
+}
+
+/// The Import PBR Textures dialog: a form over the choices, whose OK files them for [`poll`].
+pub(crate) struct PbrImportDialog {
+    id: DialogId,
+    value: PbrDialog,
+    /// What the dialog opened with, for Reset.
+    opening: PbrDialog,
+    held: HeldAnswer<PbrDialog>,
+}
+
+impl PbrImportDialog {
+    fn new(value: PbrDialog) -> Self {
+        PbrImportDialog { id: dialog_key(), opening: value.clone(), value, held: HeldAnswer::new() }
+    }
+}
+
+/// The recognised maps of a scan, by map id.
+fn scanned_maps(scan: &Value) -> Option<&serde_json::Map<String, Value>> {
+    scan.get("maps").and_then(Value::as_object)
+}
+
+/// The files that could be a map, by map id, where several name it.
+fn scanned_candidates(scan: &Value, id: &str) -> Vec<String> {
+    scan.get("candidates")
+        .and_then(Value::as_object)
+        .and_then(|candidates| candidates.get(id))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
+/// The file shown for a map: the user's pick, else the scan's default.
+fn shown_file(dialog: &PbrDialog, id: &str) -> Option<String> {
+    dialog.choose.get(id).cloned().or_else(|| scanned_maps(&dialog.scan)?.get(id)?.as_str().map(str::to_string))
+}
+
+fn has_maps(dialog: &PbrDialog) -> bool {
+    scanned_maps(&dialog.scan).is_some_and(|maps| !maps.is_empty())
+}
+
+impl StackDialog for PbrImportDialog {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        self.id
+    }
+
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        let importable = has_maps(&self.value);
+        let mut form = FormDialog::new(tr("Import PBR Textures").to_string(), Bind::bound(&mut self.value))
+            .held(&mut self.held)
+            .opening(self.opening.clone())
+            .ok_label(tr("Import").to_string())
+            .ok_enabled(importable);
+        if !importable {
+            form = form.ok_reason(tr("Nothing recognised in this folder").to_string());
+        }
+        let shown = form.show(ui, |ui, _, value| {
+            body(ui, value);
+            true
+        });
+        let accepted = shown.accepted.map(|_| DialogResult::Ok(()));
+        accepted.or(shown.closed.map(|_| DialogResult::Cancel))
+    }
+
+    /// OK as the button: Import files the choices, and the answer comes once [`poll`] has accepted them.
+    fn confirm(&mut self, _: &Context) -> Option<()> {
+        if self.held.is_accepted() {
+            return self.held.finish().map(|_| ());
+        }
+        if self.held.is_waiting() || !has_maps(&self.value) {
+            return None;
+        }
+        self.held.file(self.value.clone());
+        None
+    }
+
+    fn held_state(&self) -> Option<HeldOk> {
+        self.held.state()
+    }
+
+    /// `name`, `choose` (file per map id), `normal` (`auto`, `openGl`, `directX`), `projection` (`uv`, `triplanar`)
+    /// and, on desktop, `library`.
+    fn json_fields(&self) -> Option<Value> {
+        let dialog = &self.value;
+        let fields = json!({
+            "name": dialog.name,
+            "choose": dialog.choose,
+            "normal": NORMAL_FORMATS[dialog.normal.min(2)],
+            "projection": if dialog.triplanar { "triplanar" } else { "uv" },
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        let fields = {
+            let mut fields = fields;
+            fields["library"] = json!(dialog.library);
+            fields
+        };
+        Some(fields)
+    }
+
+    fn set_json_field(&mut self, _ctx: &Context, field: &str, value: Value) -> Result<(), String> {
+        let rejects = || FieldRefusal::Rejects(&value).message(field);
+        let dialog = &mut self.value;
+        match field {
+            "name" => dialog.name = value.as_str().ok_or_else(rejects)?.to_string(),
+            "choose" => {
+                let picks = value.as_object().ok_or_else(rejects)?;
+                let mut choose = BTreeMap::new();
+                for (id, file) in picks {
+                    let file = file.as_str().ok_or_else(rejects)?;
+                    if !scanned_candidates(&dialog.scan, id).iter().any(|candidate| candidate == file) {
+                        return Err(rejects());
+                    }
+                    choose.insert(id.clone(), file.to_string());
+                }
+                dialog.choose = choose;
+            }
+            "normal" => dialog.normal = value.as_str().and_then(|name| NORMAL_FORMATS.iter().position(|format| *format == name)).ok_or_else(rejects)?,
+            "projection" => {
+                dialog.triplanar = match value.as_str() {
+                    Some("uv") => false,
+                    Some("triplanar") => true,
+                    _ => return Err(rejects()),
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            "library" => dialog.library = value.as_bool().ok_or_else(rejects)?,
+            _ => return Err(FieldRefusal::Unknown.message(field)),
+        }
+        Ok(())
+    }
+}
+
+/// The form's rows.
+fn body(ui: &mut Ui, value: &mut PbrDialog) {
+    Field::new(tr("Layer name").to_string()).show(ui, |ui, _| {
+        TextField::new(tr("Layer name").to_string(), Bind::bound(&mut value.name)).show(ui);
+    });
+
+    let maps = scanned_maps(&value.scan).cloned().unwrap_or_default();
+    let ignored = value.scan.get("ignored").and_then(Value::as_array).map_or(0, Vec::len);
+    GroupBox::new(tr("Detected maps").to_string(), None).show(ui, |ui, _| {
+        for (id, _) in MAPS {
+            if !maps.contains_key(id) {
+                continue;
+            }
+            let Some(shown) = shown_file(value, id) else { continue };
+            let label = tr(label_of(id)).to_string();
+            let candidates = scanned_candidates(&value.scan, id);
+            if candidates.is_empty() {
+                Field::new(label).value(shown.clone()).show(ui, |ui, _| {
+                    Text::new(shown.clone()).shade(Shade::Muted).show(ui);
+                });
+            } else {
+                let entries: Vec<Entry<String>> = candidates.iter().map(|candidate| Entry::new(candidate.clone(), candidate.clone())).collect();
+                Field::new(label.clone()).show(ui, |ui, _| {
+                    if let Some(picked) = Select::new(label.clone(), Bind::given(shown.clone()), &entries).show(ui).value() {
+                        value.choose.insert(id.to_string(), picked.clone());
+                    }
+                });
+            }
+        }
+        if maps.is_empty() {
+            Notice::new(Tone::Neutral, tr("Nothing recognised in this folder").to_string()).layout(NoticeLayout::Inline).show(ui);
+        }
+        if ignored > 0 {
+            Text::new(trf("{n} files ignored", &[("n", &ignored)])).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+        }
+    });
+
+    if maps.contains_key("normal") {
+        let found = shown_file(value, "normal")
+            .and_then(|name| texturecraft_engine::formats::pbr_maps::classify(&name).ok())
+            .is_some_and(|detected| detected.normal == Some(texturecraft_engine::core::NormalFormat::DirectX));
+        let auto = format!("{} ({})", tr("Automatic"), if found { tr("DirectX") } else { tr("OpenGL") });
+        let entries = [Entry::new(0u8, auto), Entry::new(1u8, tr("OpenGL").to_string()), Entry::new(2u8, tr("DirectX").to_string())];
+        let label = tr("Normal map format").to_string();
+        Field::new(label.clone()).show(ui, |ui, _| {
+            let current = u8::try_from(value.normal.min(2)).unwrap_or_default();
+            if let Some(&picked) = Select::new(label.clone(), Bind::given(current), &entries).show(ui).value() {
+                value.normal = usize::from(picked);
+            }
+        });
+    }
+
+    let projections = [Entry::new(false, tr("UV").to_string()), Entry::new(true, tr("Triplanar").to_string())];
+    let label = tr("Projection").to_string();
+    Field::new(label.clone()).show(ui, |ui, _| {
+        if let Some(&picked) = Select::new(label.clone(), Bind::given(value.triplanar), &projections).show(ui).value() {
+            value.triplanar = picked;
+        }
+    });
+    #[cfg(not(target_arch = "wasm32"))]
+    Checkbox::new(Bind::bound(&mut value.library)).label(tr("Add to the material library").to_string()).show(ui);
+}
+
+/// Scan `source` (`{path}` or `{files}`) and open the dialog on the result (an error toast when nothing is found).
+/// An open dialog is replaced by the open itself: a close by id would land at the next run and close the new one.
+pub(crate) fn begin(app: &mut TextureCraftApp, source: Value) {
     let Some(scan) = app.run("file.scanPbrFolder", source.clone()) else { return };
     let name = scan.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
-    app.pbr_import = Some(PbrDialog {
+    let value = PbrDialog {
         source,
         scan,
         name,
@@ -45,14 +267,37 @@ pub fn begin(app: &mut TextureCraftApp, source: Value) {
         triplanar: false,
         #[cfg(not(target_arch = "wasm32"))]
         library: false,
-    });
+    };
+    app.framework_dialogs.open(PbrImportDialog::new(value));
+}
+
+/// Runs the import the dialog's OK filed and answers it: an accepted import closes the dialog, a failed one (the
+/// command already toasted) takes the OK back so the choices stay. Also drops the results of closed dialogs.
+pub(crate) fn poll(app: &mut TextureCraftApp) {
+    if let Some(choices) = app.framework_dialogs.get_mut::<PbrImportDialog>().and_then(|dialog| dialog.held.take()) {
+        let imported = run(app, &choices);
+        if let Some(dialog) = app.framework_dialogs.get_mut::<PbrImportDialog>() {
+            if imported {
+                dialog.held.answer(Ok(()));
+            } else {
+                dialog.held.withdraw();
+            }
+        }
+    }
+    while app.framework_dialogs.take::<PbrImportDialog>().is_some() {}
+}
+
+/// Closes the dialog without an answer, for a project that replaces the one it was opened on.
+pub(crate) fn discard(app: &mut TextureCraftApp) {
+    app.framework_dialogs.close_by_id(dialog_key());
 }
 
 /// File › Import PBR texture folder: choose the folder.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn pick(app: &mut TextureCraftApp) {
-    use crate::file_dialogs::{Bound, FileDialog};
-    app.ask_file(FileDialog::folder(), Bound::Project, |app, paths| {
+    use crate::file_dialogs::Bound;
+
+    app.ask_file(craft::host::PickRequest::folder("pbr-import"), Bound::Project, |app, paths| {
         if let Some(dir) = paths.first() {
             begin(app, json!({ "path": dir.display().to_string() }));
         }
@@ -94,92 +339,11 @@ fn label_of(id: &str) -> &'static str {
     MAPS.iter().find(|(i, _)| *i == id).map_or("", |(_, l)| *l)
 }
 
-/// The dialog, while open.
-pub fn window(app: &mut TextureCraftApp, ctx: &egui::Context) {
-    let Some(mut dialog_state) = app.pbr_import.take() else { return };
-
-    let mut open = true;
-    let (mut import_clicked, mut cancel_clicked) = (false, false);
-    crate::windows::dialog(ctx, "pbrImport", tr("Import PBR Textures"), &mut open).show(ctx, |ui| {
-        ui.set_min_width(380.0);
-        ui.horizontal(|ui| {
-            ui.label(tr("Layer name"));
-            ui.text_edit_singleline(&mut dialog_state.name);
-        });
-        ui.add_space(4.0);
-        ui.label(RichText::new(tr("Detected maps")).strong());
-        let maps = dialog_state.scan.get("maps").and_then(Value::as_object);
-        let candidates = dialog_state.scan.get("candidates").and_then(Value::as_object);
-
-        for (id, _) in MAPS {
-            let Some(file) = maps.and_then(|maps| maps.get(id)).and_then(Value::as_str) else { continue };
-            let shown = dialog_state.choose.get(id).map(String::as_str).unwrap_or(file).to_string();
-            match candidates.and_then(|candidates| candidates.get(id)).and_then(Value::as_array) {
-                Some(all) => {
-                    combo(ui, tr(label_of(id)), shown, |ui| {
-                        for candidate in all.iter().filter_map(Value::as_str) {
-                            let selected = dialog_state.choose.get(id).map(String::as_str).unwrap_or(file);
-                            if ui.selectable_label(selected == candidate, candidate).clicked() {
-                                dialog_state.choose.insert(id.to_string(), candidate.to_string());
-                            }
-                        }
-                    });
-                }
-                None => {
-                    ui.horizontal(|ui| {
-                        ui.label(tr(label_of(id)));
-                        ui.label(RichText::new(shown).weak());
-                    });
-                }
-            }
-        }
-        if maps.is_none_or(|maps| maps.is_empty()) {
-            ui.label(tr("Nothing recognised in this folder"));
-        }
-
-        let ignored = dialog_state.scan.get("ignored").and_then(Value::as_array).map_or(0, Vec::len);
-        if ignored > 0 {
-            ui.label(RichText::new(trf("{n} files ignored", &[("n", &ignored)])).weak());
-        }
-
-        ui.add_space(6.0);
-        if maps.is_some_and(|maps| maps.contains_key("normal")) {
-            let chosen = dialog_state.choose.get("normal").map(String::as_str).or_else(|| maps.and_then(|maps| maps.get("normal")).and_then(Value::as_str));
-            let found = chosen
-                .and_then(|name| texturecraft_engine::formats::pbr_maps::classify(name).ok())
-                .is_some_and(|detected| detected.normal == Some(texturecraft_engine::core::NormalFormat::DirectX));
-            let auto = if found { format!("{} ({})", tr("Automatic"), tr("DirectX")) } else { format!("{} ({})", tr("Automatic"), tr("OpenGL")) };
-            let shown = [auto.clone(), tr("OpenGL").to_string(), tr("DirectX").to_string()][dialog_state.normal.min(2)].clone();
-            combo(ui, tr("Normal map format"), shown, |ui| {
-                ui.selectable_value(&mut dialog_state.normal, 0, auto);
-                ui.selectable_value(&mut dialog_state.normal, 1, tr("OpenGL"));
-                ui.selectable_value(&mut dialog_state.normal, 2, tr("DirectX"));
-            });
-        }
-        combo(ui, tr("Projection"), if dialog_state.triplanar { tr("Triplanar") } else { tr("UV") }, |ui| {
-            ui.selectable_value(&mut dialog_state.triplanar, false, tr("UV"));
-            ui.selectable_value(&mut dialog_state.triplanar, true, tr("Triplanar"));
-        });
-        #[cfg(not(target_arch = "wasm32"))]
-        ui.checkbox(&mut dialog_state.library, tr("Add to the material library"));
-        ui.add_space(8.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_enabled_ui(maps.is_some_and(|maps| !maps.is_empty()), |ui| import_clicked = ui.add(primary_button(ui, tr("Import"))).clicked());
-            cancel_clicked = ui.button(tr("Cancel")).clicked();
-        });
-    });
-
-    let imported = import_clicked && run(app, &dialog_state);
-    if open && !imported && !cancel_clicked {
-        app.pbr_import = Some(dialog_state);
-    }
-}
-
 /// Import with the dialog's choices.
 fn run(app: &mut TextureCraftApp, dialog_state: &PbrDialog) -> bool {
     let mut params = dialog_state.source.clone();
     params["name"] = json!(dialog_state.name.trim());
-    params["normalFormat"] = json!(["auto", "openGl", "directX"][dialog_state.normal.min(2)]);
+    params["normalFormat"] = json!(NORMAL_FORMATS[dialog_state.normal.min(2)]);
     if dialog_state.triplanar {
         params["projection"] = json!("triplanar");
     }

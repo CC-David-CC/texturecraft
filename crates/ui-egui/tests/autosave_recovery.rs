@@ -97,11 +97,12 @@ fn recovered_work_survives_the_originals_next_autosave() {
     let original_path = data.path().join("héro.tcraft");
     let original_params = json!({ "path": original_path.to_str().unwrap() });
 
-    let mut session = Session::new_project("hero", primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+    let mut session = Session::new_project("hero", primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap();
     execute(&mut session, "file.saveAs", &original_params).unwrap();
     let saved_layer_count = layers(&session);
 
     let mut harness = start(session);
+    harness.state_mut().watch_sessions();
     add_layers(harness.state_mut(), 1);
     let original_copy = autosave(&mut harness, &folder, saved_layer_count + 1);
     let copy_params = json!({ "path": original_copy.to_str().unwrap() });
@@ -161,4 +162,6 @@ fn recovered_work_survives_the_originals_next_autosave() {
 
     assert_eq!(startup.state().session.path, None);
     assert!(startup.state().session.modified);
+
+    harness.state_mut().finish_session();
 }

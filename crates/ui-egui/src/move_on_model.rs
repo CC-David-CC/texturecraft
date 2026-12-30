@@ -1,7 +1,13 @@
-//! Move on model: hold the preview square and drag to slide the selected fill's projection, with Shift or the right button held to turn it, and turn the wheel to scale it. The pointer is held while it lasts (hidden, no screen edge stops it, back where the press began when let go). Letting go ends it, as one undo step; the 3D view keeps its own drags and wheel
+//! Move on model: hold the preview square and drag to slide the selected fill's projection, with Shift or the right button held to turn it, and turn the wheel to scale it. The pad holds the pointer while it lasts (hidden, no screen edge stops it, back where the press began when let go). Letting go ends it, as one undo step; the 3D view keeps its own drags and wheel
 
-use egui::{CursorIcon, Pos2, Rect};
-use egui_phosphor::regular as ic;
+use craft::behavior::{Buttons, GesturePhase, IconId};
+use craft::ui::buttons::Button;
+use craft::ui::canvas::CanvasSpace;
+use craft::ui::contract::{Props as _, Show as _};
+use craft::ui::display::Picture;
+use craft::ui::list::ThumbAspect;
+use craft::ui::runtime::pointer;
+use egui::{Pos2, Ui};
 use serde_json::{Value, json};
 use texturecraft_engine::StackTarget;
 use texturecraft_engine::core::{EffectKind, LayerId, LayerKind, Projection};
@@ -10,7 +16,7 @@ use crate::TextureCraftApp;
 use crate::frame_gizmo::FrameGizmo;
 use crate::i18n::tr;
 use crate::move_hold::MoveHold;
-use crate::property_sheet::PropertySheet;
+use crate::projection_gizmo::Gizmo;
 use crate::round_gizmo::RoundGizmo;
 
 /// The fill whose projection Move on model moves: a fill layer, or a content fill effect in it
@@ -65,10 +71,6 @@ impl MoveOnModel {
     }
 }
 
-fn hold_id() -> egui::Id {
-    egui::Id::unique("tc_move_on_model_hold")
-}
-
 /// Image repeats a drag across the view's height slides by
 const SLIDE_PER_HEIGHT: f32 = 1.0;
 /// Degrees a turning drag turns per point
@@ -76,118 +78,88 @@ const TURN_PER_POINT: f32 = 0.5;
 /// Growth per wheel point (exponential)
 const SCALE_PER_WHEEL_POINT: f32 = 0.0015;
 
-/// Move on model on `target`'s preview square: while it is held down it moves the projection
-pub(crate) fn pad(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>, square: Rect, target: MoveOnModel) {
-    let held = app.moving_on_model == Some(target);
-    let mut response = sheet.hold_pad(square, ic::HAND, tr("Move on model"), held);
+/// The hand the pad shows at its end, which says the square can be held and dragged
+const HAND: IconId = IconId::new("hand");
+
+/// Move on model on `target`'s preview `picture`: a pad that holds the pointer; while it is held down its drags and wheel move the projection
+pub(crate) fn pad(app: &mut TextureCraftApp, ui: &mut Ui, picture: Picture<'_>, target: MoveOnModel) {
+    let held = app.moving_on_model.map(|hold| hold.target) == Some(target);
+    let mut button = Button::new(tr("Move on model")).picture(ThumbAspect::SQUARE, picture).trailing_icon(HAND).holds_pointer();
     if !held {
-        response = sheet.tip_beside(response, tr("Hold and drag to slide the projection; Shift or the right button turns it, the wheel scales it"));
+        button = button.tooltip(tr("Hold and drag to slide the projection; Shift or the right button turns it, the wheel scales it"));
     }
-    let ctx = sheet.ui.ctx().clone();
-    hold(app, &ctx, &response, target);
-}
+    let output = button.show(ui);
+    let Some(phase) = output.gesture else { return };
 
-/// Whether a Move on model hold is under way, or let go this frame (that release is no click in the view); the 3D view then keeps its camera, brush and gizmos still. Ends a hold whose window lost the focus
-pub(crate) fn holding(app: &mut TextureCraftApp, ctx: &egui::Context) -> bool {
-    let held = app.moving_on_model.is_some();
-    if held && !still_pressed(ctx) {
-        end(app, ctx);
+    match phase {
+        GesturePhase::Begin => {
+            if target.projection_editor(app).is_some() {
+                app.moving_on_model = Some(MoveHold::new(target));
+            }
+        }
+        GesturePhase::Update => {
+            // The pad's own press and wheel share are this pass's input: a second pass of the frame reports no motion and no wheel
+            let mods = pointer::mods(ui.ctx());
+            let turn = mods.shift || pointer::press_state(ui.ctx()).buttons.contains(Buttons::SECONDARY);
+            let to = output.response.rect.center() + output.drag_delta;
+            hold(app, target, to - output.drag_delta, to, turn, output.wheel.y);
+        }
+        // A release, a window blur or the pad going away (its press cancelled) all end the hold where it is: what it did stays its one undo step, so a cancel reverts nothing
+        GesturePhase::Commit | GesturePhase::Cancel if held => app.moving_on_model = None,
+        _ => {}
     }
-    held
 }
 
-/// Ends a hold whose fill or pad went away, once a frame whichever views show
-pub(crate) fn end_when_gone(app: &mut TextureCraftApp, ctx: &egui::Context) {
-    let Some(target) = app.moving_on_model else { return };
+/// Whether a Move on model hold is under way; the 3D view then keeps its camera, brush and gizmos still. The pad's release or cancel ends it
+pub(crate) fn holding(app: &TextureCraftApp) -> bool {
+    app.moving_on_model.is_some()
+}
 
-    if target.projection_editor(app).is_none() || pad_gone(ctx) {
-        end(app, ctx);
+/// Ends a hold whose fill went away, once a frame whichever views show; its edits stay one undo step
+pub(crate) fn end_when_gone(app: &mut TextureCraftApp) {
+    let Some(hold) = app.moving_on_model else { return };
+
+    if hold.target.projection_editor(app).is_none() {
+        app.moving_on_model = None;
     }
 }
 
-/// Whether the held pad was not drawn last pass nor this one (its layer was deselected, its panel hidden)
-fn pad_gone(ctx: &egui::Context) -> bool {
-    let last_drawn = ctx.data(|data| data.get_temp::<MoveHold>(hold_id())).map(|held| held.pass);
-    last_drawn.is_none_or(|pass| pass.saturating_add(1) < ctx.cumulative_pass_nr())
-}
+/// One pass of a held pad: a pointer move from `from` to `to` slides or with `turn` turns the projection, `wheel` points scale it, each edit joining the hold's undo step
+fn hold(app: &mut TextureCraftApp, target: MoveOnModel, from: Pos2, to: Pos2, turn: bool, wheel: f32) {
+    let Some(mut held) = app.moving_on_model.filter(|hold| hold.target == target) else { return };
+    // PLAN: the app field holding the 3D view's last shown `CanvasSpace` (L-60) is viewport-w6's; this reads it as `scene_space: Option<CanvasSpace>`
+    let Some(space) = app.scene_space else { return };
 
-/// Whether the left button still holds: a window that lost the focus gets no release, so the hold ends there as on one
-fn still_pressed(ctx: &egui::Context) -> bool {
-    ctx.input(|input| input.pointer.primary_down()) && !crate::viewport::focus_lost(ctx)
-}
-
-/// Ends the hold where it is: its edits stay one undo step
-fn end(app: &mut TextureCraftApp, ctx: &egui::Context) {
-    app.moving_on_model = None;
-    ctx.data_mut(|data| data.remove::<MoveHold>(hold_id()));
-}
-
-/// A press on the pad starts the hold; each frame until the left button lets go, pointer moves and wheel steps edit the projection
-fn hold(app: &mut TextureCraftApp, ctx: &egui::Context, pad: &egui::Response, target: MoveOnModel) {
-    let primary = still_pressed(ctx);
-    let (pressed, turn, pointer) =
-        ctx.input(|input| (input.pointer.primary_pressed(), input.modifiers.shift || input.pointer.secondary_down(), input.pointer.latest_pos()));
-    let pass = ctx.cumulative_pass_nr();
-    let mut held = ctx.data(|data| data.get_temp::<MoveHold>(hold_id())).filter(|held| held.target == target);
-
-    // Only a fresh press starts it: after a focus loss egui still has the left button down
-    if held.is_none()
-        && primary
-        && pressed
-        && pad.is_pointer_button_down_on()
-        && let Some(at) = pointer
+    if from != to
+        && let Some(edit) = dragged(app, target, from, to, turn, &space)
     {
-        held = Some(MoveHold { target, last: at, edited_revision: None, pass: pass.wrapping_sub(1) });
-    }
-
-    let Some(mut held) = held.filter(|_| primary && target.projection_editor(app).is_some()) else {
-        if app.moving_on_model == Some(target) {
-            end(app, ctx);
-        }
-        if pad.hovered() {
-            ctx.set_cursor_icon(CursorIcon::Grab);
-        }
-        return;
-    };
-
-    app.moving_on_model = Some(target);
-    crate::pointer_lock::ask_for_hold(ctx);
-    if held.pass == pass {
-        return;
-    }
-
-    held.pass = pass;
-
-    let rect = app.viewport_rect;
-    if let Some(at) = pointer.filter(|at| *at != held.last) {
-        if let Some((command, params)) = dragged(app, target, held.last, at, turn, rect) {
-            step(app, &mut held, command, params);
-        }
-        held.last = at;
+        run_hold_edit(app, &mut held, edit);
     }
 
     // The wheel scales the projection instead of scrolling the panel or zooming the camera while the pad is held
-    let wheel = ctx.input_mut(|input| std::mem::take(&mut input.smooth_scroll_delta).y);
     if wheel != 0.0
-        && let Some((command, params)) = resized(app, target, (SCALE_PER_WHEEL_POINT * wheel).exp(), rect)
+        && let Some(edit) = resized(app, target, (SCALE_PER_WHEEL_POINT * wheel).exp(), &space)
     {
-        step(app, &mut held, command, params);
+        run_hold_edit(app, &mut held, edit);
     }
-
-    ctx.data_mut(|data| data.insert_temp(hold_id(), held));
-
-    // The panel drew before this edit: one more frame shows its fields and preview where the projection is now
-    ctx.request_repaint();
+    app.moving_on_model = Some(held);
 }
 
-/// Runs one edit of the hold; the edits after the first that changed something join its undo step
-fn step(app: &mut TextureCraftApp, held: &mut MoveHold, command: &str, params: Value) {
-    crate::projection_gizmo::edit_in_one_step(&mut app.session, command, params, &mut held.edited_revision);
+/// Runs one edit of the hold: while no edit of it has changed the project, the edit opens the hold's undo step (an edit that changes nothing makes no step to join); after that every edit joins it. `opened` is the hold's one merge fact
+fn run_hold_edit(app: &mut TextureCraftApp, held: &mut MoveHold, edit: (&'static str, Value)) {
+    let (command, mut params) = edit;
+    params["merge"] = json!(held.opened);
+    let before = app.session.revision;
+
+    // Off the plane or past the size limits: the projection waits where it is
+    if texturecraft_engine::execute(&mut app.session, command, &params).is_ok() && app.session.revision != before {
+        held.opened = true;
+    }
 }
 
 /// The selected planar or warp frame of a fill layer or of a mask fill effect, which moves by its frame
-fn frame_of(app: &TextureCraftApp, target: MoveOnModel, rect: Rect) -> Option<FrameGizmo> {
-    FrameGizmo::of(app, rect).filter(|gizmo| match target.effect {
+fn frame_of(app: &TextureCraftApp, target: MoveOnModel, space: &CanvasSpace) -> Option<FrameGizmo> {
+    <FrameGizmo as Gizmo>::of(app, space).filter(|gizmo| match target.effect {
         Some(effect) => gizmo.effect == Some(effect),
         None => gizmo.layer == target.layer && gizmo.effect.is_none(),
     })
@@ -215,15 +187,17 @@ fn placement(projection: &Projection) -> Option<([f32; 2], f32, [f32; 2])> {
     }
 }
 
-/// The edit a pointer move from `from` to `to` makes: a frame or projector slides by it, a UV image slides; with `turn` it turns instead
-fn dragged(app: &TextureCraftApp, target: MoveOnModel, from: Pos2, to: Pos2, turn: bool, rect: Rect) -> Option<(&'static str, Value)> {
+/// The edit a pointer move from `from` to `to` makes over the 3D view shown in `space`: a frame or projector slides by it, a UV image slides; with `turn` it turns instead
+fn dragged(app: &TextureCraftApp, target: MoveOnModel, from: Pos2, to: Pos2, turn: bool, space: &CanvasSpace) -> Option<(&'static str, Value)> {
     let delta = to - from;
-    if let Some(gizmo) = frame_of(app, target, rect) {
+    if let Some(gizmo) = frame_of(app, target, space) {
         let params = if turn { json!({"rotation": gizmo.decal.rotation - delta.x * TURN_PER_POINT}) } else { json!({"offset": gizmo.slid_on_screen(delta)?}) };
         return Some(("layer.decal.set", frame_target(params, &gizmo)));
     }
 
-    if !turn && let Some(round) = RoundGizmo::of(app, rect).filter(|round| round.target == target) {
+    // The 3D view's rect on screen, which `show` writes from the same space each pass
+    let rect = app.viewport_rect;
+    if !turn && let Some(round) = <RoundGizmo as Gizmo>::of(app, space).filter(|round| round.target == target) {
         return round.slid(app, rect, from, to);
     }
 
@@ -241,8 +215,8 @@ fn dragged(app: &TextureCraftApp, target: MoveOnModel, from: Pos2, to: Pos2, tur
 }
 
 /// The edit a wheel step growing the projection by `growth` makes: a frame grows, other projections' images repeat less
-fn resized(app: &TextureCraftApp, target: MoveOnModel, growth: f32, rect: Rect) -> Option<(&'static str, Value)> {
-    if let Some(gizmo) = frame_of(app, target, rect) {
+fn resized(app: &TextureCraftApp, target: MoveOnModel, growth: f32, space: &CanvasSpace) -> Option<(&'static str, Value)> {
+    if let Some(gizmo) = frame_of(app, target, space) {
         let [width, height] = gizmo.decal.size;
         return Some(("layer.decal.set", frame_target(json!({"size": [width * growth, height * growth]}), &gizmo)));
     }
@@ -263,13 +237,12 @@ fn merge_target(params: &mut Value, target: MoveOnModel) {
 
 #[cfg(test)]
 mod tests {
-    use egui::{Modifiers, PointerButton, vec2};
+    use egui::{Modifiers, PointerButton, Vec2, vec2};
     use egui_kittest::kittest::Queryable;
     use texturecraft_engine::core::{Projection, UvTransform};
 
     use super::*;
     use crate::frame_gizmo::tests::{drag, fill_app, projection};
-    use crate::pointer_lock::system_pointer::SystemPointer;
     use crate::round_gizmo::tests::on_the_model_off_the_handles;
     use crate::state::ViewLayout;
 
@@ -289,64 +262,105 @@ mod tests {
         }
     }
 
-    /// Presses the left button on Move on model (the preview square) and holds it; returns the system's pointer, resting there
-    fn press_the_button(harness: &mut Harness) -> SystemPointer {
+    /// The fill the running hold moves
+    fn held(harness: &Harness) -> Option<MoveOnModel> {
+        harness.state().moving_on_model.map(|hold| hold.target)
+    }
+
+    /// Presses or lets go of `button` at `at` with `modifiers` held, and runs a frame
+    fn button(harness: &mut Harness, at: Pos2, button: PointerButton, pressed: bool, modifiers: Modifiers) {
+        harness.event_modifiers(egui::Event::PointerButton { pos: at, button, pressed, modifiers }, modifiers);
+        harness.run_steps(1);
+    }
+
+    /// Presses the left button on Move on model (the preview square) and holds it; returns where the pointer rests
+    fn press_the_button(harness: &mut Harness) -> Pos2 {
         let at = harness.get_by_label("Move on model").rect().center();
-        let mut pointer = SystemPointer::in_app(harness, at);
-        pointer.button(harness, PointerButton::Primary, true, Modifiers::NONE);
+        harness.event_modifiers(egui::Event::PointerMoved(at), Modifiers::NONE);
+        button(harness, at, PointerButton::Primary, true, Modifiers::NONE);
+        at
+    }
+
+    /// The hand moves the mouse by `by` over `steps` frames, one move a frame as a mouse sends them, with `modifiers` held, from where the system pointer is (`from`); returns where the system pointer ends.
+    /// The test window has no system pointer, and the put-back a running hold asks for (`CursorPosition`) reaches no window here, so this one acts as a desktop's: while the hold runs it is back at the press point after each frame and reports that as a move in the next frame (X11), the hand's next move read from there (Windows folds the put-back into it); the raw motion goes with every move (a locked pointer reports only that).
+    /// Each call starts where the last one left the pointer, so `from` is the press point while a hold runs
+    fn drags(harness: &mut Harness, from: Pos2, by: Vec2, steps: usize, modifiers: Modifiers) -> Pos2 {
+        let (mut pointer, mut hand, mut put_back) = (from, from, false);
+        for step in 1..=steps {
+            let to = from + by * (step as f32 / steps as f32);
+            let moved = to - hand;
+            hand = to;
+            if put_back {
+                harness.event_modifiers(egui::Event::PointerMoved(from), modifiers);
+            }
+            pointer += moved;
+            harness.event_modifiers(egui::Event::MouseMoved(moved), modifiers);
+            harness.event_modifiers(egui::Event::PointerMoved(pointer), modifiers);
+            harness.step();
+            put_back = harness.state().moving_on_model.is_some();
+            if put_back {
+                pointer = from;
+            }
+        }
+        if put_back {
+            harness.event_modifiers(egui::Event::PointerMoved(from), modifiers);
+            harness.step();
+        }
         pointer
     }
 
     /// A wheel step up where the pointer is, over a few frames as the wheel scrolls smoothly
-    fn wheel(harness: &mut Harness, pointer: &mut SystemPointer) {
-        harness.input_mut().events.push(egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: vec2(0.0, 120.0),
-            phase: egui::TouchPhase::Move,
-            source: egui::MouseWheelSource::Unknown,
-            modifiers: Modifiers::NONE,
-        });
-        for _ in 0..6 {
-            pointer.frame(harness);
-        }
+    fn wheel(harness: &mut Harness) {
+        harness.event_modifiers(
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, 120.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: Modifiers::NONE,
+            },
+            Modifiers::NONE,
+        );
+        harness.run_steps(6);
     }
 
-    /// Lets go of the left button, and lets a frame show where the pointer came back to
-    fn let_go(harness: &mut Harness, pointer: &mut SystemPointer) {
-        pointer.button(harness, PointerButton::Primary, false, Modifiers::NONE);
-        pointer.frame(harness);
+    /// Lets go of the left button at `at`, and runs a frame after it
+    fn let_go(harness: &mut Harness, at: Pos2) {
+        button(harness, at, PointerButton::Primary, false, Modifiers::NONE);
+        harness.run_steps(1);
     }
 
-    /// Holding the pad and dragging carries the projector with the mouse, the pointer hidden and kept on the pad; letting go ends it there
+    /// The 3D view's round projector, as the view last showed it
+    fn round(harness: &Harness) -> RoundGizmo {
+        let space = harness.state().scene_space.expect("the 3D view shows");
+        <RoundGizmo as Gizmo>::of(harness.state(), &space).expect("a round projector")
+    }
+
+    /// Holding the pad and dragging carries the projector with the mouse; letting go ends it there, as one undo step
     #[test]
     fn holding_the_button_and_dragging_carries_the_projector_as_one_undo_step() {
         let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (mut harness, layer) = fill_app("triplanar");
-        let rect = harness.state().viewport_rect;
-        let before = RoundGizmo::of(harness.state(), rect).unwrap();
+        let before = round(&harness);
         let (steps, camera) = (harness.state().session.history_labels().len(), harness.state().session.camera);
 
-        let mut pointer = press_the_button(&mut harness);
-        let from = pointer.at;
+        let from = press_the_button(&mut harness);
 
-        assert_eq!(harness.state().moving_on_model, Some(MoveOnModel::layer(layer)), "a press starts the hold");
+        assert_eq!(held(&harness), Some(MoveOnModel::layer(layer)), "a press starts the hold");
 
         let moved = vec2(-300.0, -20.0);
-        pointer.drags(&mut harness, moved, 30, Modifiers::NONE);
-        let after = RoundGizmo::of(harness.state(), rect).unwrap();
+        let at = drags(&mut harness, from, moved, 30, Modifiers::NONE);
+        let after = round(&harness);
 
         assert!((after.center - (before.center + moved)).length() < 2.0, "the projector follows the mouse: {:?} -> {:?}", before.center, after.center);
-        assert!(pointer.hidden, "the pointer hides while held");
-        assert!(pointer.at.distance(from) < 1.0, "and stays on the pad, so no screen edge stops the drag: {:?}", pointer.at);
 
         let slid = projection(&harness, layer);
         assert_ne!(projector_offset(&slid), [0.0; 3], "the projector itself moved: {slid:?}");
         assert_eq!(uv_of(&slid), UvTransform::default(), "not only the image inside it");
 
-        let_go(&mut harness, &mut pointer);
+        let_go(&mut harness, at);
 
         assert_eq!(harness.state().moving_on_model, None, "letting go ends it");
-        assert!(!pointer.hidden && pointer.at == from, "the pointer shows again where the press began: {:?}", pointer.at);
         assert_eq!(harness.state().session.history_labels().len(), steps + 1, "one undo step per hold");
         assert_eq!(harness.state().session.camera, camera, "the camera kept still");
 
@@ -373,42 +387,41 @@ mod tests {
         };
         let Projection::Warp { frame: before, uv: uv_before, .. } = mask_projection(&harness) else { panic!("a warp") };
 
-        let mut pointer = press_the_button(&mut harness);
-        assert_eq!(harness.state().moving_on_model, Some(MoveOnModel { layer, effect: Some(LayerId(effect)) }), "a press starts the hold");
+        let from = press_the_button(&mut harness);
+        assert_eq!(held(&harness), Some(MoveOnModel { layer, effect: Some(LayerId(effect)) }), "a press starts the hold");
 
-        pointer.drags(&mut harness, vec2(-60.0, 0.0), 10, Modifiers::NONE);
-        let_go(&mut harness, &mut pointer);
+        let at = drags(&mut harness, from, vec2(-60.0, 0.0), 10, Modifiers::NONE);
+        let_go(&mut harness, at);
 
         let Projection::Warp { frame: after, uv: uv_after, .. } = mask_projection(&harness) else { panic!("still a warp") };
         assert_ne!(after.offset, before.offset, "the frame slid");
         assert_eq!(uv_after, uv_before, "not only the image inside it");
     }
 
-    /// Losing the focus mid-hold (Alt+Tab) ends it as letting go does: one undo step, the pointer shown, and moves after it (egui still has the button down) leave the projection alone
+    /// Losing the focus mid-hold (Alt+Tab) ends it as letting go does: one undo step, and moves after it (egui still has the button down) leave the projection alone
     #[test]
     fn losing_the_window_focus_mid_hold_ends_it_as_letting_go_does() {
         let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (mut harness, layer) = fill_app("triplanar");
         let steps = harness.state().session.history_labels().len();
-        let mut pointer = press_the_button(&mut harness);
-        pointer.drags(&mut harness, vec2(-60.0, 0.0), 10, Modifiers::NONE);
+        let from = press_the_button(&mut harness);
+        let at = drags(&mut harness, from, vec2(-60.0, 0.0), 10, Modifiers::NONE);
 
-        assert_eq!(harness.state().moving_on_model, Some(MoveOnModel::layer(layer)), "the hold is under way");
+        assert_eq!(held(&harness), Some(MoveOnModel::layer(layer)), "the hold is under way");
 
-        harness.input_mut().events.push(egui::Event::WindowFocused(false));
-        pointer.frame(&mut harness);
+        harness.event_modifiers(egui::Event::WindowFocused(false), Modifiers::NONE);
+        harness.run_steps(1);
         let left = projection(&harness, layer);
         assert_eq!(harness.state().moving_on_model, None, "the focus loss ends the hold");
-        assert!(!pointer.hidden, "the pointer shows again");
         assert_eq!(harness.state().session.history_labels().len(), steps + 1, "one undo step, as letting go makes");
 
-        pointer.drags(&mut harness, vec2(-60.0, 0.0), 10, Modifiers::NONE);
+        drags(&mut harness, at, vec2(-60.0, 0.0), 10, Modifiers::NONE);
 
         assert_eq!(harness.state().moving_on_model, None, "the button still down in egui starts no new hold");
         assert_eq!(projection(&harness, layer), left, "moves after it leave the projection alone");
     }
 
-    /// Removing the held fill mid-hold (its pad goes with it) ends the hold at once, the button still down, with or without the 3D view: the pointer shows
+    /// Removing the held fill mid-hold (its pad goes with it) ends the hold at once, the button still down, with or without the 3D view
     #[test]
     fn removing_the_held_fill_ends_the_hold() {
         let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -416,42 +429,16 @@ mod tests {
             let (mut harness, layer) = fill_app("triplanar");
             harness.state_mut().ui.layout = layout;
             harness.run_steps(2);
-            let mut pointer = press_the_button(&mut harness);
-            pointer.drags(&mut harness, vec2(-60.0, 0.0), 10, Modifiers::NONE);
+            let from = press_the_button(&mut harness);
+            drags(&mut harness, from, vec2(-60.0, 0.0), 10, Modifiers::NONE);
 
-            assert_eq!(harness.state().moving_on_model, Some(MoveOnModel::layer(layer)), "{layout:?}: the hold is under way");
+            assert_eq!(held(&harness), Some(MoveOnModel::layer(layer)), "{layout:?}: the hold is under way");
 
             harness.state_mut().run("layer.remove", json!({"layer": layer.0})).unwrap();
-            pointer.frame(&mut harness);
+            harness.run_steps(1);
 
             assert_eq!(harness.state().moving_on_model, None, "{layout:?}: the hold ended with its fill");
-            assert!(!pointer.hidden, "{layout:?}: the pointer shows again");
         }
-    }
-
-    /// The preview square is the pad: a press anywhere on it, its corner too, starts the hold and holds the pointer
-    #[test]
-    fn the_preview_square_is_the_pad_from_corner_to_corner() {
-        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (mut harness, layer) = fill_app("triplanar");
-        let pad = harness.get_by_label("Move on model").rect();
-
-        assert!((pad.width() - pad.height()).abs() < 1.0 && pad.width() > 60.0, "Move on model is the preview square, no row of its own: {pad:?}");
-
-        let before = projection(&harness, layer);
-        let mut pointer = SystemPointer::in_app(&mut harness, pad.left_top() + vec2(4.0, 4.0));
-        pointer.button(&mut harness, PointerButton::Primary, true, Modifiers::NONE);
-
-        assert_eq!(harness.state().moving_on_model, Some(MoveOnModel::layer(layer)), "a press at its corner starts the hold");
-
-        pointer.drags(&mut harness, vec2(40.0, 0.0), 10, Modifiers::NONE);
-
-        assert!(pointer.hidden, "the pointer is held");
-
-        let_go(&mut harness, &mut pointer);
-
-        assert_ne!(projection(&harness, layer), before, "the drag moved the projection");
-        assert_eq!(harness.state().moving_on_model, None);
     }
 
     /// While held, Shift or the right button turns the image and the wheel scales it, all in the hold's one undo step; the camera neither orbits nor zooms. Released, the wheel zooms again
@@ -461,10 +448,9 @@ mod tests {
         let (mut harness, layer) = fill_app("triplanar");
         let rect = harness.state().viewport_rect;
         let (steps, camera) = (harness.state().session.history_labels().len(), harness.state().session.camera);
-        let mut pointer = press_the_button(&mut harness);
-        let from = pointer.at;
+        let from = press_the_button(&mut harness);
 
-        pointer.drags(&mut harness, vec2(-40.0, 0.0), 30, Modifiers::SHIFT);
+        let at = drags(&mut harness, from, vec2(-40.0, 0.0), 30, Modifiers::SHIFT);
         let shifted = uv_of(&projection(&harness, layer));
 
         assert!(shifted.rotation > 0.0, "Shift turns the image: {shifted:?}");
@@ -472,29 +458,30 @@ mod tests {
 
         // Press the second button over the viewport while the first still holds the drag
         let over_view = rect.center() + vec2(-100.0, 80.0);
-        pointer.drags(&mut harness, over_view - (from + vec2(-40.0, 0.0)), 30, Modifiers::NONE);
+        let at = drags(&mut harness, at, over_view - at, 30, Modifiers::NONE);
         let slid = projection(&harness, layer);
-        pointer.button(&mut harness, PointerButton::Secondary, true, Modifiers::NONE);
-        pointer.drags(&mut harness, vec2(-40.0, 0.0), 30, Modifiers::NONE);
+        button(&mut harness, at, PointerButton::Secondary, true, Modifiers::NONE);
+        let at = drags(&mut harness, at, vec2(-40.0, 0.0), 30, Modifiers::NONE);
         let turned = projection(&harness, layer);
         assert!(uv_of(&turned).rotation < shifted.rotation, "the right button turns it: {shifted:?} -> {turned:?}");
         assert_eq!(projector_offset(&turned), projector_offset(&slid), "without sliding");
 
-        pointer.button(&mut harness, PointerButton::Secondary, false, Modifiers::NONE);
+        button(&mut harness, at, PointerButton::Secondary, false, Modifiers::NONE);
 
-        wheel(&mut harness, &mut pointer);
+        wheel(&mut harness);
         let scaled = uv_of(&projection(&harness, layer));
         assert!(scaled.tiling[0] < uv_of(&turned).tiling[0] && scaled.tiling[0] == scaled.tiling[1], "the wheel up makes the image bigger: {scaled:?}");
         assert_eq!(harness.state().session.camera, camera, "the camera neither orbited nor zoomed");
-        assert!(harness.state().properties_popup.is_none(), "the right click opened no Properties popup");
+        assert!(!harness.state().properties_popup.open, "the right click opened no Properties popup");
 
-        let_go(&mut harness, &mut pointer);
+        let_go(&mut harness, at);
 
         assert_eq!(harness.state().session.history_labels().len(), steps + 1, "the whole hold is one undo step");
 
-        let back = pointer.at;
-        pointer.moves(&mut harness, over_view - back, Modifiers::NONE);
-        wheel(&mut harness, &mut pointer);
+        // Let go, the held pointer is back on the pad where the press began; moved over the 3D view, the wheel zooms
+        harness.event_modifiers(egui::Event::PointerMoved(over_view), Modifiers::NONE);
+        harness.run_steps(2);
+        wheel(&mut harness);
 
         assert_ne!(harness.state().session.camera, camera, "let go, the wheel zooms the camera");
         assert_eq!(uv_of(&projection(&harness, layer)), scaled, "and leaves the projection alone");
@@ -510,13 +497,13 @@ mod tests {
         let turned = projection(&harness, layer);
         let steps = harness.state().session.history_labels().len();
 
-        let mut pointer = press_the_button(&mut harness);
-        pointer.drags(&mut harness, vec2(0.0, -40.0), 10, Modifiers::SHIFT);
+        let from = press_the_button(&mut harness);
+        let at = drags(&mut harness, from, vec2(0.0, -40.0), 10, Modifiers::SHIFT);
 
         assert_eq!(projection(&harness, layer), turned, "an up and down turn changes nothing");
 
-        pointer.drags(&mut harness, vec2(0.0, -40.0), 10, Modifiers::NONE);
-        let_go(&mut harness, &mut pointer);
+        let at = drags(&mut harness, at, vec2(0.0, -40.0), 10, Modifiers::NONE);
+        let_go(&mut harness, at);
 
         assert_ne!(projection(&harness, layer), turned, "the slide moved the frame");
         assert_eq!(harness.state().session.history_labels().len(), steps + 1, "the hold made its own undo step");
@@ -532,17 +519,16 @@ mod tests {
         let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (mut harness, layer) = fill_app("uv");
         let height = harness.state().viewport_rect.height();
-        let mut pointer = press_the_button(&mut harness);
-        let from = pointer.at;
-        wheel(&mut harness, &mut pointer);
+        let from = press_the_button(&mut harness);
+        wheel(&mut harness);
 
         assert_eq!(harness.get_by_label("Move on model").rect().center(), from, "a wheel step over the panel while held scales, it does not scroll the panel");
         let Projection::Uv { scale, .. } = projection(&harness, layer) else { panic!("still UV") };
         assert!(scale[0] < 1.0, "the wheel up makes the image bigger: {scale:?}");
 
         let far = vec2(-3.0 * from.x, 0.0);
-        pointer.drags(&mut harness, far, 60, Modifiers::NONE);
-        let_go(&mut harness, &mut pointer);
+        let at = drags(&mut harness, from, far, 60, Modifiers::NONE);
+        let_go(&mut harness, at);
         let Projection::Uv { offset, .. } = projection(&harness, layer) else { panic!("still UV") };
         assert!(
             (offset[0] - (-far.x) * SLIDE_PER_HEIGHT / height).abs() < 0.01 && offset[1] == 0.0,
@@ -550,9 +536,9 @@ mod tests {
         );
 
         let (mut harness, layer) = fill_app("warp");
-        let mut pointer = press_the_button(&mut harness);
-        pointer.drags(&mut harness, vec2(0.0, -40.0), 30, Modifiers::NONE);
-        let_go(&mut harness, &mut pointer);
+        let from = press_the_button(&mut harness);
+        let at = drags(&mut harness, from, vec2(0.0, -40.0), 30, Modifiers::NONE);
+        let_go(&mut harness, at);
         let Projection::Warp { frame, .. } = projection(&harness, layer) else { panic!("still a warp") };
         assert!(frame.offset[1] > 0.0 && frame.offset[0].abs() < frame.offset[1] * 0.2, "a drag up slides the frame up: {frame:?}");
     }

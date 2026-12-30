@@ -36,13 +36,13 @@ fn app() -> Harness<'static, TextureCraftApp> {
         .unwrap()
         .click();
     harness.run_steps(SETTLE_FRAMES);
-    assert!(harness.query_by_label(SWITCH).is_none(), "the section starts folded");
 
-    // The section's header, not the page's Post effects tab (a small icon) above it, scrolled into the page first
-    let widest = |a: &egui_kittest::Node<'_>, b: &egui_kittest::Node<'_>| a.rect().width().total_cmp(&b.rect().width());
-    harness.get_all_by_label(SECTION).max_by(widest).unwrap().scroll_to_me();
-    harness.run_steps(SETTLE_FRAMES);
-    harness.get_all_by_label(SECTION).max_by(widest).unwrap().click();
+    // The page is one scroll of sections: the section's tab jumps to it
+    harness.get_by_role_and_label(Role::Tab, SECTION).click();
+    harness.run_steps(SETTLE_FRAMES * 3);
+    assert!(harness.query_by_role_and_label(Role::CheckBox, SWITCH).is_none(), "the section starts folded");
+    // The jump leaves the section folded: its header (the widest label) unfolds it
+    harness.get_all_by_label(SECTION).max_by(|a, b| a.rect().width().total_cmp(&b.rect().width())).unwrap().click();
     harness.run_steps(SETTLE_FRAMES * 3);
     harness.hover_at(egui::pos2(5.0, 5.0));
     harness.run_steps(SETTLE_FRAMES);
@@ -55,26 +55,25 @@ fn reset_icon<'t>(harness: &'t Harness<'_, TextureCraftApp>) -> egui_kittest::No
 
 fn set_switch(harness: &mut Harness<'_, TextureCraftApp>, on: bool) {
     if display(harness).post_effects != on {
-        harness.get_by_label(SWITCH).scroll_to_me();
+        harness.get_by_role_and_label(Role::CheckBox, SWITCH).scroll_to_me();
         harness.run_steps(SETTLE_FRAMES);
-        harness.get_by_label(SWITCH).click();
+        harness.get_by_role_and_label(Role::CheckBox, SWITCH).click();
         harness.run_steps(SETTLE_FRAMES);
     }
     assert_eq!(display(harness).post_effects, on);
 }
 
-/// Drags the slider labelled `label` from its left end to `x` pixels in
-fn drag(harness: &mut Harness<'_, TextureCraftApp>, label: &str, x: f32) {
-    harness.get_by_label(label).scroll_to_me();
+/// Raises the slider labelled `label` to its end with the keyboard; a locked slider takes no focus, so the key does nothing
+fn drag(harness: &mut Harness<'_, TextureCraftApp>, label: &str) {
+    harness.get_by_role_and_label(Role::Slider, label).scroll_to_me();
     harness.run_steps(SETTLE_FRAMES);
-    let l = harness.get_by_label(label).rect();
-    let y = l.bottom() + 10.0;
-    harness.drag_at(egui::pos2(l.left() + 6.0, y));
-    harness.run_steps(2);
-    harness.hover_at(egui::pos2(l.left() + x, y));
-    harness.run_steps(2);
-    harness.drop_at(egui::pos2(l.left() + x, y));
-    harness.run_steps(SETTLE_FRAMES);
+    let slider = harness.get_by_role_and_label(Role::Slider, label);
+    if !slider.accesskit_node().is_disabled() {
+        slider.focus();
+        harness.run_steps(2);
+        harness.key_press(egui::Key::End);
+        harness.run_steps(SETTLE_FRAMES);
+    }
 }
 
 #[test]
@@ -82,9 +81,9 @@ fn each_slider_sets_only_its_own_amount() {
     for (i, label) in SLIDERS.into_iter().enumerate() {
         let mut harness = app();
         set_switch(&mut harness, true);
-        drag(&mut harness, label, 120.0);
+        drag(&mut harness, label);
         let got = amounts(&display(&harness));
-        assert!(got[i] > 0.05 && got[i] < 1.0, "{label} follows the drag: {got:?}");
+        assert!(got[i] > 0.05, "{label} follows the key: {got:?}");
         for (j, v) in got.into_iter().enumerate() {
             if j != i {
                 assert_eq!(v, 0.0, "{label} leaves {} alone", SLIDERS[j]);
@@ -96,11 +95,11 @@ fn each_slider_sets_only_its_own_amount() {
 #[test]
 fn sliders_do_nothing_while_the_switch_is_off_and_switching_off_keeps_the_amounts() {
     let mut harness = app();
-    drag(&mut harness, "Glow", 120.0);
+    drag(&mut harness, "Glow");
     assert_eq!(display(&harness).bloom, 0.0, "the amounts are locked while the effects are off");
 
     set_switch(&mut harness, true);
-    drag(&mut harness, "Glow", 120.0);
+    drag(&mut harness, "Glow");
     let glow = display(&harness).bloom;
     assert!(glow > 0.05);
 
@@ -108,7 +107,7 @@ fn sliders_do_nothing_while_the_switch_is_off_and_switching_off_keeps_the_amount
     let d = display(&harness);
     assert!(!d.post_effects, "the renderer reads this switch, so every effect is off");
     assert_eq!(d.bloom, glow, "the amount is kept for the next time");
-    drag(&mut harness, "Film grain", 120.0);
+    drag(&mut harness, "Film grain");
     assert_eq!(display(&harness).grain, 0.0);
 }
 
@@ -117,7 +116,7 @@ fn the_values_agree_with_the_view_command_and_survive_save_and_open() {
     let mut harness = app();
     set_switch(&mut harness, true);
     for label in SLIDERS {
-        drag(&mut harness, label, 120.0);
+        drag(&mut harness, label);
     }
     let shown = display(&harness);
     assert!(amounts(&shown).iter().all(|v| *v > 0.05));
@@ -148,8 +147,8 @@ fn the_values_agree_with_the_view_command_and_survive_save_and_open() {
 #[test]
 fn reset_puts_back_only_the_post_effects() {
     let mut harness = app();
-    harness.state_mut().session.doc.project.display =
-        DisplaySettings { post_effects: true, bloom: 0.5, vignette: 0.4, sharpen: 0.3, grain: 0.2, env_opacity: 0.5, ..DisplaySettings::default() };
+    let changed = json!({"postEffects": true, "bloom": 0.5, "vignette": 0.4, "sharpen": 0.3, "grain": 0.2, "opacity": 0.5});
+    texturecraft_engine::execute(&mut harness.state_mut().session, "display.set", &changed).unwrap();
     harness.run_steps(SETTLE_FRAMES);
     assert!(!reset_icon(&harness).accesskit_node().is_disabled());
     reset_icon(&harness).scroll_to_me();

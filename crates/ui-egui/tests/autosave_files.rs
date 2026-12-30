@@ -20,7 +20,7 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A project named as one made from `hero.fbx` would be, with `layers` paint layers added since it was saved
 fn unsaved_hero(layers: usize) -> Session {
-    let mut session = Session::new_project("hero", primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+    let mut session = Session::new_project("hero", primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap();
     for _ in 0..layers {
         execute(&mut session, "layer.add.paint", &json!({})).unwrap();
     }

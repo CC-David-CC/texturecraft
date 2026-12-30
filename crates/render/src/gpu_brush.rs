@@ -161,7 +161,7 @@ mod tests {
         const WAIT_TIMEOUT: Duration = Duration::from_secs(60);
         const POLL_INTERVAL: Duration = Duration::from_millis(5);
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let uv = Arc::new(UvGBuffer::new(&mesh, 0, 64, 64));
+        let uv = Arc::new(UvGBuffer::new(&mesh, 0, 64, 64).unwrap());
         let bvh = Arc::new(Bvh::new(&mesh));
         let input = |alpha| BrushInput {
             mesh: mesh.clone(),
@@ -213,7 +213,7 @@ mod tests {
         }
         assert!(stroke.pipeline != round, "changing the tip selects a different kernel");
 
-        let dab = UvStamp { center: Vec2::splat(0.5), radius: 0.2, angle: 0.0, flow: 0.5, hardness: 0.7, seed: 0, source: None };
+        let dab = UvStamp { clip: None, center: Vec2::splat(0.5), radius: 0.2, angle: 0.0, flow: 0.5, hardness: 0.7, seed: 0, source: None };
         let tiles = stroke.append_uv(&[dab]).unwrap();
         assert!(stroke.read_alpha(&tiles).unwrap().get(32, 32)[0] > 0, "the first input painted on the GPU");
         let square = stroke.pipeline.clone();
@@ -229,7 +229,7 @@ mod tests {
         let Ok(mut gpu) = crate::headless::Headless::new() else { return };
         const SIZE: u32 = 128;
         let mesh = Arc::new(texturecraft_geom::primitives::plane(1.0, 1));
-        let uv = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let uv = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let bvh = Arc::new(Bvh::new(&mesh));
         for (tile, srgb) in [(false, true), (true, false)] {
             let stencil = Stencil {
@@ -256,7 +256,7 @@ mod tests {
                 smudge: None,
             };
             let mut stroke = gpu.renderer.start_gpu_brush(&gpu.device, &gpu.queue, input).unwrap();
-            let dab = UvStamp { center: Vec2::splat(0.5), radius: 0.41, angle: 0.0, flow: 0.8, hardness: 0.7, seed: 5, source: None };
+            let dab = UvStamp { clip: None, center: Vec2::splat(0.5), radius: 0.41, angle: 0.0, flow: 0.8, hardness: 0.7, seed: 5, source: None };
             let tiles = stroke.append_uv(&[dab]).unwrap();
             let coverage = stroke.read_alpha(&tiles).unwrap();
             let projected = stroke.read_projection(&tiles).unwrap();
@@ -293,7 +293,7 @@ mod tests {
     fn brush_start_rejects_incomplete_uv_surfaces() {
         let Some(mut gpu) = Headless::for_required_tests() else { return };
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let grid = UvGBuffer::new(&mesh, 0, TILE, TILE);
+        let grid = UvGBuffer::new(&mesh, 0, TILE, TILE).unwrap();
         let mut empty = grid.clone();
         empty.width = 0;
         let mut incomplete = grid.clone();
@@ -322,7 +322,7 @@ mod tests {
         let Some(mut gpu) = Headless::for_required_tests() else { return };
         let mesh = Arc::new(primitives::plane(1.0, 1));
         let (width, height) = (2 * TILE, TILE);
-        let mut grid = UvGBuffer::new(&mesh, 0, width, height);
+        let mut grid = UvGBuffer::new(&mesh, 0, width, height).unwrap();
         for (i, triangle) in grid.tri.iter_mut().enumerate() {
             let (x, y) = (i as u32 % width, i as u32 / width);
             if (x + y) % 37 < 11 {
@@ -331,28 +331,32 @@ mod tests {
         }
 
         let uv = Arc::new(grid);
-        let input = BrushInput {
-            mesh: mesh.clone(),
-            bvh: Arc::new(Bvh::new(&mesh)),
-            uv: uv.clone(),
-            material: 0,
-            depth: None,
-            settings: BrushSettings::default(),
-            alpha_image: None,
-            stencil: None,
-            limit: None,
-            clone: None,
-            smudge: None,
-        };
-        let mut stroke = gpu.renderer.start_gpu_brush_for_view(&gpu.device, &gpu.queue, input, true).unwrap();
-        let dab = UvStamp { center: Vec2::splat(0.5), radius: 0.4, angle: 0.0, flow: 1.0, hardness: 1.0, seed: 0, source: None };
-        let written = stroke.append_uv(&[dab]).unwrap();
-        let actual = stroke.read_alpha(&written).unwrap();
-        let mut cpu = StrokeCanvas::new(width, height);
-        let shape = Shape::new(BrushAlpha::Round, None, None, BrushSettings::default().alpha_params);
-        rasterize_uv(&mut cpu, &uv, shape, &[dab]);
 
-        assert_coverage_matches(&cpu.alpha, &actual, "UV coverage with holes");
+        // Clip at atlas seams even inside a GPU work tile
+        for clip in [None, Some([0, 0, TILE - 3, height])] {
+            let input = BrushInput {
+                mesh: mesh.clone(),
+                bvh: Arc::new(Bvh::new(&mesh)),
+                uv: uv.clone(),
+                material: 0,
+                depth: None,
+                settings: BrushSettings::default(),
+                alpha_image: None,
+                stencil: None,
+                limit: None,
+                clone: None,
+                smudge: None,
+            };
+            let mut stroke = gpu.renderer.start_gpu_brush_for_view(&gpu.device, &gpu.queue, input, true).unwrap();
+            let dab = UvStamp { clip, center: Vec2::splat(0.5), radius: 0.4, angle: 0.0, flow: 1.0, hardness: 1.0, seed: 0, source: None };
+            let written = stroke.append_uv(&[dab]).unwrap();
+            let actual = stroke.read_alpha(&written).unwrap();
+            let mut cpu = StrokeCanvas::new(width, height);
+            let shape = Shape::new(BrushAlpha::Round, None, None, BrushSettings::default().alpha_params);
+            rasterize_uv(&mut cpu, &uv, shape, &[dab]);
+
+            assert_coverage_matches(&cpu.alpha, &actual, "UV coverage with holes");
+        }
     }
 
     #[test]
@@ -361,7 +365,7 @@ mod tests {
         let mesh = Arc::new(primitives::plane(1.0, 1));
         let input = BrushInput {
             bvh: Arc::new(Bvh::new(&mesh)),
-            uv: Arc::new(UvGBuffer::new(&mesh, 0, 2 * TILE, TILE)),
+            uv: Arc::new(UvGBuffer::new(&mesh, 0, 2 * TILE, TILE).unwrap()),
             mesh,
             material: 0,
             depth: None,
@@ -388,7 +392,7 @@ mod tests {
         let size = 128;
         let mesh = Arc::new(primitives::plane(1.0, 1));
         let bvh = Arc::new(Bvh::new(&mesh));
-        let uv = Arc::new(UvGBuffer::new(&mesh, 0, size, size));
+        let uv = Arc::new(UvGBuffer::new(&mesh, 0, size, size).unwrap());
         let input = || BrushInput {
             mesh: mesh.clone(),
             bvh: bvh.clone(),
@@ -402,7 +406,7 @@ mod tests {
             clone: None,
             smudge: None,
         };
-        let dab = |center: Vec2| UvStamp { center, radius: 0.1, angle: 0.0, flow: 0.9, hardness: 0.8, seed: 0, source: None };
+        let dab = |center: Vec2| UvStamp { clip: None, center, radius: 0.1, angle: 0.0, flow: 0.9, hardness: 0.8, seed: 0, source: None };
         let mut first = gpu.renderer.start_gpu_brush(&gpu.device, &gpu.queue, input()).unwrap();
         let first_tiles = first.append_uv(&[dab(Vec2::splat(0.25))]).unwrap();
         let first_map = first.alpha.clone();
@@ -429,7 +433,7 @@ mod tests {
         let Some(mut gpu) = Headless::for_required_tests() else { return };
         let size = 128;
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let uv = Arc::new(UvGBuffer::new(&mesh, 0, size, size));
+        let uv = Arc::new(UvGBuffer::new(&mesh, 0, size, size).unwrap());
         let settings = BrushSettings::default();
         let mut stroke = gpu
             .renderer
@@ -458,7 +462,7 @@ mod tests {
                 releases.fetch_add(1, Ordering::Relaxed);
             }
         }));
-        let dab = UvStamp { center: Vec2::splat(0.5), radius: 0.2, angle: 0.0, flow: 0.5, hardness: 0.7, seed: 0, source: None };
+        let dab = UvStamp { clip: None, center: Vec2::splat(0.5), radius: 0.2, angle: 0.0, flow: 0.5, hardness: 0.7, seed: 0, source: None };
         stroke.failing_scratch_allocations = 1;
 
         let tiles = stroke.append_uv(&[dab]).unwrap();
@@ -477,7 +481,7 @@ mod tests {
         let size = 128;
         let mesh = Arc::new(primitives::plane(1.0, 4));
         let bvh = Arc::new(Bvh::new(&mesh));
-        let uv = Arc::new(UvGBuffer::new(&mesh, 0, size, size));
+        let uv = Arc::new(UvGBuffer::new(&mesh, 0, size, size).unwrap());
         for alpha in [BrushAlpha::Spray, BrushAlpha::Grunge, BrushAlpha::Cloud, BrushAlpha::Star, BrushAlpha::Streaks] {
             for (seed, invert) in [(19, false), (37, true)] {
                 let mut settings = BrushSettings { alpha, backface_culling: false, ..Default::default() };
@@ -501,7 +505,7 @@ mod tests {
                     smudge: None,
                 };
 
-                let uv_dab = UvStamp { center: Vec2::splat(0.48), radius: 0.29, angle: 35.0, flow: 0.8, hardness: 0.6, seed, source: None };
+                let uv_dab = UvStamp { clip: None, center: Vec2::splat(0.48), radius: 0.29, angle: 35.0, flow: 0.8, hardness: 0.6, seed, source: None };
                 let mut cpu = StrokeCanvas::new(size, size);
                 rasterize_uv(&mut cpu, &uv, shape, &[uv_dab]);
                 let mut stroke = gpu.renderer.start_gpu_brush(&gpu.device, &gpu.queue, input()).unwrap();
@@ -575,7 +579,7 @@ mod tests {
         let library = settings.library_alpha_image();
         let mesh = Arc::new(mesh);
         let bvh = Arc::new(Bvh::new(&mesh));
-        let uv = Arc::new(UvGBuffer::new(&mesh, 0, size, size));
+        let uv = Arc::new(UvGBuffer::new(&mesh, 0, size, size).unwrap());
         let depth = camera.map(|camera| Arc::new(EyeDepth::render(&mesh, &camera, size, size)));
         let context = RasterCtx {
             mesh: &mesh,
@@ -739,7 +743,7 @@ mod tests {
         let size = 2048;
         let mesh = Arc::new(primitives::plane(1.0, 1));
         let bvh = Arc::new(Bvh::new(&mesh));
-        let uv = Arc::new(UvGBuffer::new(&mesh, 0, size, size));
+        let uv = Arc::new(UvGBuffer::new(&mesh, 0, size, size).unwrap());
         let settings = BrushSettings { alpha_library: Some("scratches".into()), size: 0.5, ..Default::default() };
         let input = || BrushInput {
             mesh: mesh.clone(),
@@ -782,7 +786,7 @@ mod tests {
             )
             .unwrap(),
         );
-        let (bvh, uv) = (Arc::new(Bvh::new(&mesh)), Arc::new(UvGBuffer::new(&mesh, 0, 64, 64)));
+        let (bvh, uv) = (Arc::new(Bvh::new(&mesh)), Arc::new(UvGBuffer::new(&mesh, 0, 64, 64).unwrap()));
         assert!(uv.shared_surfaces);
         let input = || BrushInput {
             mesh: mesh.clone(),
@@ -853,7 +857,7 @@ mod tests {
             "Walls sharing UVs",
         )
         .unwrap();
-        assert!(UvGBuffer::new(&mesh, 0, 128, 128).shared_surfaces);
+        assert!(UvGBuffer::new(&mesh, 0, 128, 128).unwrap().shared_surfaces);
 
         let dab = |center: Vec3| Stamp {
             center,
@@ -896,7 +900,7 @@ mod tests {
         let mesh = Arc::new(Mesh::from_parts(positions, Some(vec![Vec3::Y; 8]), uvs, vec![0, 2, 1, 1, 2, 3, 4, 6, 5, 5, 6, 7], "Seam").unwrap());
         let camera = OrbitCamera { pitch: 1.2, ..OrbitCamera::default() };
         let bvh = Arc::new(Bvh::new(&mesh));
-        let uv = Arc::new(UvGBuffer::new(&mesh, 0, 128, 128));
+        let uv = Arc::new(UvGBuffer::new(&mesh, 0, 128, 128).unwrap());
         let depth = Arc::new(EyeDepth::render(&mesh, &camera, 128, 128));
         let dab = Stamp {
             center: Vec3::ZERO,

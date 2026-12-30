@@ -14,8 +14,8 @@ use texturecraft_compose::{BakedMaps, DisplayKind, ImageStore, PixelStore};
 use texturecraft_core::project::DisplaySettings;
 use texturecraft_core::{
     BakedMap, BlendMode, Channel, ChannelKind, ColorSelection, CompareOp, CompareSource, ContentsOffset, CurvatureDetail, CurvatureMode, Effect, EffectKind,
-    Filter, Generator, GeneratorKind, LayerId, LayerKind, Mask, MaskBackground, NormalFormat, ProceduralKind, Project, Projection, Sampling, Source,
-    ThresholdMode,
+    Filter, Generator, GeneratorKind, LayerId, LayerKind, LevelsCurve, Mask, MaskBackground, NormalFormat, ProceduralKind, Project, Projection, Sampling,
+    Source, ThresholdMode,
 };
 use texturecraft_geom::{Mesh, NO_TRI, UvGBuffer, glam::Vec3};
 use texturecraft_texel::{TILE, TileImage};
@@ -72,6 +72,7 @@ mod material_cache_use;
 pub use material_cache_use::MaterialCacheUse;
 
 const NO_PAINT_IMAGE: u32 = u32::MAX;
+const LEVELS_OPCODE: u32 = 20;
 const BAKED_LIGHTING_OPCODE: u32 = 35;
 const NEIGHBOURHOOD_OPCODE: u32 = 36;
 const COMPARE_OPCODE: u32 = 37;
@@ -495,9 +496,9 @@ fn uniform_blend(effect: &Effect) -> bool {
 }
 
 /// Whether a content effect lays onto each channel apart: per-channel blends, switched-off
-/// channels, or Levels remapping one channel only (`Levels::affects`).
+/// channels, or Levels that depend on which channel they remap.
 fn blends_per_channel(effect: &Effect) -> bool {
-    !uniform_blend(effect) || matches!(&effect.kind, EffectKind::Levels(levels) if levels.affects.is_some())
+    !uniform_blend(effect) || matches!(&effect.kind, EffectKind::Levels(levels) if levels.affects.is_some() || levels.has_component_curves())
 }
 
 /// A content filter's operation on `channel`: lowered with the channel's own blend and opacity
@@ -516,9 +517,17 @@ fn channel_filter(effect: &Effect, channel: Channel, procedural: &mut Procedural
     on_channel.opacity = blend.opacity;
     on_channel.channel_blends.clear();
     on_channel.off_channels.clear();
+
     if let EffectKind::Levels(levels) = &mut on_channel.kind {
         levels.affects = None;
+        if channel.kind() != ChannelKind::Color {
+            levels.rgb = [LevelsCurve::default(); 3];
+        } else if !channel.is_shaded() && levels.has_component_curves() {
+            // The material shader's color path only covers shaded channels
+            return None;
+        }
     }
+
     content_filter(&on_channel, procedural)
 }
 
@@ -1005,9 +1014,20 @@ fn point_effect(effect: &Effect, inputs: &mut ProceduralInputs) -> Option<Operat
     let mut op = Operation::zeroed();
     let (kind, params) = match &effect.kind {
         EffectKind::Levels(levels) => {
-            // Unclamped Levels keep values outside the input range on the line through it
+            // The shader reads clamp alongside the combined output handles
             op.high[..3].copy_from_slice(&[levels.out_low, levels.out_high, f32::from(u8::from(levels.clamp))]);
-            (20, [levels.in_low, levels.in_high, levels.gamma])
+            let mut component_words = [[0.0; 5]; 3];
+            for (index, (values, curve)) in component_words.iter_mut().zip(levels.rgb).enumerate() {
+                if curve != LevelsCurve::default() {
+                    op.ids[2] |= 1 << index;
+                    *values = [curve.in_low, curve.in_high, curve.gamma, curve.out_low, curve.out_high];
+                }
+            }
+            if op.ids[2] != 0 {
+                op.ext[0] = inputs.pack_params(component_words.as_flattened())?;
+            }
+
+            (LEVELS_OPCODE, [levels.in_low, levels.in_high, levels.gamma])
         }
         EffectKind::Filter(filter) => match filter {
             Invert => (21, [0.0; 3]),
@@ -1422,7 +1442,7 @@ mod procedural_tests {
         let Ok(mut gpu) = Headless::new() else { return };
         const SIZE: u32 = 64;
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let mut project = Project::new("Anchor stages", "builtin:plane");
         project.texture_sets.push(TextureSet::new("Plane", 0, SIZE));
         let channels = [Channel::BaseColor, Channel::Height];
@@ -1542,7 +1562,7 @@ mod procedural_tests {
         mesh.submeshes[0].count = 3;
         mesh.submeshes.push(SubMesh { name: "Other part".into(), start: 3, count: 3, ..original.clone() });
         let mesh = Arc::new(mesh);
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, TILE, TILE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, TILE, TILE).unwrap());
         let probes = [0, 1].map(|id| gbuf.tri.iter().position(|&tri| tri == id).unwrap());
 
         let mut project = Project::new("Part-restricted anchors", "builtin:plane");
@@ -1636,7 +1656,7 @@ mod procedural_tests {
             *uv = *uv * 0.8 + texturecraft_geom::glam::Vec2::splat(0.1);
         }
         let mesh = Arc::new(mesh);
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let mut project = Project::new("Generator ramp", "builtin:plane");
         project.texture_sets.push(TextureSet::new("Plane", 0, SIZE));
         let owner = project.alloc_id();
@@ -1708,7 +1728,7 @@ mod procedural_tests {
         let size = (SIZE, SIZE);
         let channels = [Channel::BaseColor, Channel::Height];
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let mut project = Project::new("Content effects", "builtin:plane");
         project.texture_sets.push(TextureSet::new("Plane", 0, SIZE));
         let owner = project.alloc_id();
@@ -1841,7 +1861,7 @@ mod procedural_tests {
         let size = (SIZE, SIZE);
         let tiles = [(0, 0), (1, 0), (0, 1), (1, 1)];
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let baked = BakedMaps::default();
         let images = ImageStore::default();
         let channels = [Channel::BaseColor];
@@ -2062,7 +2082,7 @@ mod procedural_tests {
         let work = program.tile_work_per_pixel().unwrap();
         assert!(u64::from(SIZE) * u64::from(SIZE) * work > 8 << 30, "{work} per texel");
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         program.set_surface_inputs(&mesh, &gbuf, None).unwrap();
         program.set_tile_images(&ImageStore::default());
         gpu.renderer.set_texture_sets(&gpu.device, &gpu.queue, &[((SIZE, SIZE), 0)], 1);
@@ -2086,7 +2106,7 @@ mod procedural_tests {
             }
         }
         let mesh = Arc::new(mesh);
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let baked = BakedMaps { resolution: 2, maps: BTreeMap::from([(BakedMap::AmbientOcclusion, Arc::new(vec![0.25, 0.7, 0.9, 0.45]))]) };
         let images = ImageStore::default();
         let pixels = PixelStore::default();
@@ -2121,7 +2141,7 @@ mod procedural_tests {
         ];
 
         // Levels from older saves clamp; new ones keep values outside the input range on the line through it
-        let levels = |clamp| Levels { in_low: 0.38, in_high: 0.52, gamma: 1.6, out_low: 0.1, out_high: 0.85, affects: None, clamp };
+        let levels = |clamp| Levels { in_low: 0.38, in_high: 0.52, gamma: 1.6, out_low: 0.1, out_high: 0.85, clamp, ..Levels::default() };
         let kinds = filters.into_iter().map(EffectKind::Filter).chain([EffectKind::Levels(levels(true)), EffectKind::Levels(levels(false))]);
         gpu.renderer.set_texture_sets(&gpu.device, &gpu.queue, &[((SIZE, SIZE), 0)], 1);
 
@@ -2204,7 +2224,7 @@ mod procedural_tests {
         let Ok(mut gpu) = Headless::new() else { return };
         const SIZE: u32 = TILE;
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let mut project = Project::new("ID color selection", "builtin:plane");
         project.texture_sets.push(TextureSet::new("Plane", 0, SIZE));
         let owner = project.alloc_id();
@@ -2288,7 +2308,7 @@ mod procedural_tests {
         const SIZE: u32 = 256;
         let channels = [Channel::BaseColor, Channel::Height];
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let mut project = Project::new("Linked paint", "builtin:plane");
         project.texture_sets.extend([TextureSet::new("Source", 0, SOURCE), TextureSet::new("Instance", 1, SIZE)]);
         let source = project.alloc_id();
@@ -2409,7 +2429,7 @@ mod procedural_tests {
             .map(|(name, start, count)| SubMesh { name: name.into(), start, count, ..original.clone() })
             .collect();
         let mesh = Arc::new(mesh);
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let [shared, folder_only, layer_only, uncovered] = [0, 1, 2, NO_TRI].map(|id| gbuf.tri.iter().position(|&tri| tri == id).unwrap());
 
         let mut project = Project::new("Layer mask constraints", "builtin:plane");
@@ -2541,7 +2561,7 @@ mod procedural_tests {
         const SIZE: u32 = TILE;
         let channels = [Channel::BaseColor, Channel::Roughness, Channel::Normal, Channel::Height];
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let mut project = Project::new("Nested material folders", "builtin:plane");
         project.texture_sets.push(TextureSet::new("Plane", 0, SIZE));
         let below = project.alloc_id();
@@ -2649,7 +2669,7 @@ mod procedural_tests {
             *uv = *uv * 0.5 + Vec2::splat(0.25);
         }
         let mesh = Arc::new(mesh);
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let padding = DilationMap::new(&gbuf.coverage_mask(), SIZE, SIZE, Some(PADDING));
         let gutter = ((SIZE / 2) * SIZE + SIZE / 4 - 1) as usize;
         assert!(!gbuf.covered(gutter) && padding.source(SIZE / 4 - 1, SIZE / 2).is_some());
@@ -2709,13 +2729,13 @@ mod procedural_tests {
 
     /// The ball with the second material's padding across UV seams, and a padding texel that
     /// continues from far across a seam
-    fn ball_padded_across_seams() -> Option<(Arc<texturecraft_geom::Mesh>, texturecraft_compose::PaddingMaps, u32)> {
+    fn ball_padded_across_seams() -> Result<(Arc<texturecraft_geom::Mesh>, texturecraft_compose::PaddingMaps, u32), String> {
         use texturecraft_compose::{PaddingMaps, SeamPaddingInput};
         use texturecraft_core::UvPaddingMode;
         use texturecraft_geom::UvSeam;
 
-        let mesh = Arc::new(primitives::material_ball());
-        let gbuf = UvGBuffer::new(&mesh, SEAM_MATERIAL, SEAM_SIZE, SEAM_SIZE);
+        let mesh = Arc::new(primitives::material_ball().map_err(|error| error.to_string())?);
+        let gbuf = UvGBuffer::new(&mesh, SEAM_MATERIAL, SEAM_SIZE, SEAM_SIZE).map_err(|error| error.to_string())?;
         let seams = UvSeam::of_material(&mesh, SEAM_MATERIAL);
         let input = SeamPaddingInput::with_material_seams(&mesh, SEAM_MATERIAL, &gbuf.tri, &seams);
         let covered = gbuf.coverage_mask();
@@ -2729,8 +2749,8 @@ mod procedural_tests {
                 && y % 4 == 0
                 && flat.source(false, x, y).is_some_and(|(flat_x, flat_y)| flat_x.abs_diff(source % SEAM_SIZE) + flat_y.abs_diff(source / SEAM_SIZE) > TILE)
         });
-        let &(texel, _) = far_across?;
-        Some((mesh, across, texel))
+        let &(texel, _) = far_across.ok_or("no padding texel continues from far across a seam")?;
+        Ok((mesh, across, texel))
     }
 
     /// The ball's second material painted with values that change at every texel, so the two sides of a seam differ
@@ -2817,7 +2837,7 @@ mod procedural_tests {
         let (project, mut pixels) = ball_painted_for_seams(false).unwrap();
         let set = &project.texture_sets[0];
         let paint = set.stack[0];
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, SEAM_MATERIAL, SEAM_SIZE, SEAM_SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, SEAM_MATERIAL, SEAM_SIZE, SEAM_SIZE).unwrap());
         assert!(gbuf.covered(source as usize));
         let (baked, images) = (BakedMaps::default(), ImageStore::default());
         let size = (SEAM_SIZE, SEAM_SIZE);
@@ -2894,7 +2914,7 @@ mod procedural_tests {
     fn coverage_upload_rejects_an_incomplete_final_row() {
         let Some(gpu) = Headless::for_required_tests() else { return };
         let mesh = primitives::plane(1.0, 1);
-        let mut grid = UvGBuffer::new(&mesh, 0, 33, 2);
+        let mut grid = UvGBuffer::new(&mesh, 0, 33, 2).unwrap();
         grid.tri.pop();
         let mut compositor = GpuCompositor::new(&gpu.device);
 
@@ -2916,7 +2936,7 @@ mod procedural_tests {
         let sources = BTreeMap::from([(Channel::BaseColor, Source::Uniform([0.8, 0.2, 0.1]))]);
         project.insert_layer(0, Layer::new(id, "Color", LayerKind::Fill(Fill { sources, ..Fill::default() }), &[Channel::BaseColor]), None, false).unwrap();
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIDE, SIDE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIDE, SIDE).unwrap());
         let baked = BakedMaps { resolution: SIDE, maps: BTreeMap::from([(BakedMap::AmbientOcclusion, Arc::new(vec![0.5; (SIDE * SIDE) as usize]))]) };
         let mut good = CompositeProgram::try_compile_region(&project, &PixelStore::default(), 0, None).unwrap();
         good.set_surface_inputs(&mesh, &gbuf, Some(&baked)).unwrap();
@@ -2939,7 +2959,7 @@ mod procedural_tests {
         let (device, queue) = (&gpu.device, &gpu.queue);
         let mut compositor = GpuCompositor::new(device);
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let grids = [128, 256].map(|side| Arc::new(UvGBuffer::new(&mesh, 0, side, side)));
+        let grids = [128, 256].map(|side| Arc::new(UvGBuffer::new(&mesh, 0, side, side).unwrap()));
         for grid in &grids {
             compositor.coverage_buffer(device, Some(grid)).unwrap();
         }
@@ -2956,7 +2976,7 @@ mod procedural_tests {
         project.texture_sets.push(TextureSet::new("Plane", 0, 128));
         let mut programs = [128, 256].map(|side| {
             let mut program = CompositeProgram::try_compile_region(&project, &PixelStore::default(), 0, None).unwrap();
-            let grid = Arc::new(UvGBuffer::new(&mesh, 0, side, side));
+            let grid = Arc::new(UvGBuffer::new(&mesh, 0, side, side).unwrap());
             program.needs_surface = true;
             program.curvature_sizes.fill(true);
             program.set_surface_inputs(&mesh, &grid, Some(&baked)).unwrap();
@@ -3003,7 +3023,7 @@ mod procedural_tests {
         let Ok(mut gpu) = Headless::new() else { return };
         const SIZE: u32 = 64;
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let mut project = Project::new("Narrow mask ramp", "builtin:plane");
         project.texture_sets.push(TextureSet::new("Plane", 0, SIZE));
         let owner = project.alloc_id();
@@ -3053,7 +3073,7 @@ mod procedural_tests {
             *uv = *uv * 0.75 + texturecraft_geom::glam::Vec2::splat(0.125);
         }
         let mesh = Arc::new(mesh);
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let curvature = (0..BAKE_SIZE * BAKE_SIZE)
             .map(|i| {
                 let x = i % BAKE_SIZE;
@@ -3132,7 +3152,7 @@ mod procedural_tests {
         let Ok(mut gpu) = Headless::new() else { return };
         const SIZE: u32 = 64;
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let mut project = Project::new("Steep baked normal", "builtin:plane");
         project.texture_sets.push(TextureSet::new("Plane", 0, SIZE));
         let owner = project.alloc_id();
@@ -3161,7 +3181,7 @@ mod procedural_tests {
         use ProceduralKind::*;
         const SIZE: u32 = 128;
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let (lo, hi) = mesh.bounds();
         let mut gpu = Headless::new().ok();
         if let Some(gpu) = &mut gpu {
@@ -3236,7 +3256,7 @@ mod procedural_tests {
 
         const SIZE: u32 = 128;
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let (lo, hi) = mesh.bounds();
         let image = |rgba| Arc::new(ImageRes::new(2, 2, rgba, false));
         let images = ImageStore::from([
@@ -3348,7 +3368,7 @@ mod procedural_tests {
         let mut mesh = primitives::plane(1.0, 1);
         mesh.normals.fill(Vec3::new(0.3, 0.9, -0.2).normalize());
         let mesh = Arc::new(mesh);
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let image = |rgba, srgb| Arc::new(ImageRes::new(2, 2, rgba, srgb));
         let bytes = [[18, 206, 44, 17], [191, 51, 20, 237], [44, 12, 99, 0], [213, 221, 40, 110]].map(|pixel| pixel.map(|v| v as f32 / 255.0));
         let shorts = [[15324, 60403, 21177, 65535], [33499, 2177, 5828, 0], [21643, 8005, 11999, 9001], [57132, 39801, 6021, 32777]]

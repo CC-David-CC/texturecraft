@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 use texturecraft_engine::core::Channel;
 use texturecraft_engine::geom::glam::{Vec2, Vec3, Vec4};
-use texturecraft_engine::geom::{Mesh, primitives};
+use texturecraft_engine::geom::{Mesh, SubMesh, primitives};
 use texturecraft_engine::{Session, execute};
 
 const TEXTURE_SIZE: f32 = 256.0;
@@ -304,7 +304,7 @@ fn smudge_a_red_dab(session: &mut Session, symmetry: bool, x: f32, step: f32) ->
 
 #[test]
 fn smudge_drags_the_mirrored_spot_equally() {
-    let mut session = session(primitives::cube(2.0));
+    let mut session = session(primitives::cube(2.0).unwrap());
     let (right, left) = smudge_a_red_dab(&mut session, true, 240.0, 1.0);
     assert!(right.x > 0.0 && left.x < 0.0 && (right.x + left.x).abs() < 1e-3, "{right:?} {left:?}");
     let (on_source, on_copy) = (color_at(&session, right), color_at(&session, left));
@@ -316,7 +316,7 @@ fn smudge_drags_the_mirrored_spot_equally() {
 
 #[test]
 fn smudge_without_symmetry_leaves_the_mirrored_spot_alone() {
-    let mut session = session(primitives::cube(2.0));
+    let mut session = session(primitives::cube(2.0).unwrap());
     let (right, left) = smudge_a_red_dab(&mut session, false, 240.0, 1.0);
     let (on_source, on_far_side) = (color_at(&session, right), color_at(&session, left));
     assert!(on_source[0] - on_source[1] > 0.2, "the stroke drags red along +X: {on_source:?}");
@@ -339,6 +339,62 @@ fn uv_hit(session: &Session, from: Vec3, direction: Vec3) -> Vec2 {
 fn dab_uv(session: &mut Session, uv: Vec2) {
     execute(session, "tool.strokeUv", &json!({"points": [[uv.x, uv.y]]})).unwrap();
     session.update();
+}
+
+fn tiled_mirror_dab(source_resolution: u32, surface_gap: f32) -> (bool, bool, bool) {
+    let mesh = Mesh {
+        positions: vec![
+            Vec3::X,
+            2.0 * Vec3::X,
+            Vec3::X + Vec3::Y,
+            Vec3::new(-1.0, 0.0, surface_gap),
+            Vec3::new(-2.0, 0.0, surface_gap),
+            Vec3::new(-1.0, 1.0, surface_gap),
+        ],
+        uvs: vec![Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::X, 2.0 * Vec2::X, Vec2::ONE],
+        indices: (0..6).collect(),
+        normals: vec![Vec3::Z; 6],
+        tangents: vec![Vec4::X; 6],
+        submeshes: vec![SubMesh { name: "Mirror pair".into(), material: 0, start: 0, count: 6 }],
+        materials: vec!["Default".into()],
+        ..Mesh::default()
+    };
+    let mut session = session(mesh);
+    execute(&mut session, "textureSet.tile.resolution", &json!({"tile": 1001, "resolution": source_resolution})).unwrap();
+    execute(&mut session, "tool.brush", &json!({"size": 6, "hardness": 100, "symmetryX": true})).unwrap();
+    let set = &session.doc.project.texture_sets[0];
+    let layout = set.block_scales();
+    let (width, height) = set.size();
+    let source = layout.atlas_uv([0.125, 0.25]);
+    let copy = [0.625, 0.25];
+
+    dab_uv(&mut session, source.into());
+
+    let red_at = |[u, v]: [f32; 2]| {
+        let color = session.caches[0].composite.value(Channel::BaseColor, (u * width as f32) as u32, (v * height as f32) as u32);
+        color[0] > 0.85 && color[1] < 0.15
+    };
+
+    // The brush radius is 0.03 in the view, so a copy should still cover this point
+    (red_at(source), red_at(copy), red_at([copy[0] + 0.02, copy[1]]))
+}
+
+#[test]
+fn shrinking_the_source_tile_does_not_extend_uv_mirror_reach() {
+    // The displayed dab reaches about 0.042 world units on these triangles
+    let (source_painted, copy_painted, _) = tiled_mirror_dab(128, 0.06);
+
+    assert!(source_painted, "the sample hits the source tile");
+    assert!(!copy_painted, "the surface is beyond the dab's search reach");
+}
+
+#[test]
+fn a_uv_mirror_copy_keeps_its_view_radius() {
+    let (source_painted, copy_painted, copy_edge_painted) = tiled_mirror_dab(128, 0.025);
+
+    assert!(source_painted, "the sample hits the source tile");
+    assert!(copy_painted, "a nearer surface receives a copy");
+    assert!(copy_edge_painted, "the copy keeps the brush's view-space radius");
 }
 
 #[test]
@@ -367,7 +423,7 @@ fn a_2d_dab_paints_its_copy_where_the_3d_stroke_paints_it() {
 
 #[test]
 fn a_2d_dab_on_the_cube_paints_the_opposite_face() {
-    let mut session = session(primitives::cube(2.0));
+    let mut session = session(primitives::cube(2.0).unwrap());
     execute(&mut session, "tool.brush", &json!({"size": 1, "symmetryX": true})).unwrap();
 
     let right = uv_hit(&session, Vec3::new(5.0, 0.3, 0.2), Vec3::NEG_X);

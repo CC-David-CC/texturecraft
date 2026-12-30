@@ -1,4 +1,5 @@
-use egui_phosphor::regular as ic;
+use craft::behavior::IconId;
+use craft::ui::primitives::IconSpec;
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::n_;
@@ -26,11 +27,12 @@ impl BakingLogTab {
         }
     }
 
-    pub(crate) fn icon(self) -> &'static str {
-        match self {
-            BakingLogTab::BakingProcess => ic::LIST_CHECKS,
-            BakingLogTab::HighPolyParameters => ic::CUBE,
-            BakingLogTab::MatchingByName => ic::ARROWS_LEFT_RIGHT,
-        }
+    /// The icon the tab carries before its name
+    pub(crate) fn icon(self) -> IconSpec<'static> {
+        IconSpec::svg(IconId::new(match self {
+            BakingLogTab::BakingProcess => "list_checks",
+            BakingLogTab::HighPolyParameters => "cube",
+            BakingLogTab::MatchingByName => "swap_horizontal",
+        }))
     }
 }

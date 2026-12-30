@@ -15,10 +15,11 @@
 use std::collections::{BTreeSet, HashMap, hash_map::Entry};
 use std::io::Cursor;
 
-use craft_image_codecs::{ChannelLayout, EncodeOptions, Format as CodecFormat, Image as CodecImage, SampleType};
+use craft::image_codecs::{ChannelLayout, EncodeOptions, Format as CodecFormat, Image as CodecImage, SampleType};
 use icu_normalizer::DecomposingNormalizerBorrowed;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use texturecraft_compose::orm_export::OrmExportDevice;
 use texturecraft_compose::{BakedMaps, Composite, SeamPaddingInput};
 use texturecraft_core::{AoMixing, BakedMap, BlockScales, Channel, ChannelKind, NormalFormat, Project, TextureSet};
 use texturecraft_geom::glam::Vec3;
@@ -1377,7 +1378,7 @@ fn render_planned_maps_within(input: &ExportInput, options: &ExportOptions, plan
     let mut rendered = Vec::new();
 
     // The caller keeps every file, so one at a time costs nothing
-    render_planned_maps_streaming_within(input, options, planned, budget, 0, &mut |files| {
+    render_planned_maps_streaming_within(input, options, planned, budget, 0, None, &mut |files| {
         rendered.extend(files);
         Ok(())
     })?;
@@ -1396,7 +1397,19 @@ pub fn render_planned_maps_streaming(
     working_budget_bytes: u64,
     sink: &mut dyn FnMut(Vec<ExportedFile>) -> Result<()>,
 ) -> Result<()> {
-    render_planned_maps_streaming_within(input, options, planned, PsdBudget::TARGET, working_budget_bytes, sink)
+    render_planned_maps_with_device(input, options, planned, working_budget_bytes, None, sink)
+}
+
+/// Use the application's device for compatible output maps while keeping CPU export available for every format.
+pub fn render_planned_maps_with_device(
+    input: &ExportInput,
+    options: &ExportOptions,
+    planned: Vec<PlannedFile>,
+    working_budget_bytes: u64,
+    device: Option<&dyn OrmExportDevice>,
+    sink: &mut dyn FnMut(Vec<ExportedFile>) -> Result<()>,
+) -> Result<()> {
+    render_planned_maps_streaming_within(input, options, planned, PsdBudget::TARGET, working_budget_bytes, device, sink)
 }
 
 fn render_planned_maps_streaming_within(
@@ -1405,6 +1418,7 @@ fn render_planned_maps_streaming_within(
     planned: Vec<PlannedFile>,
     budget: PsdBudget,
     working_budget_bytes: u64,
+    device: Option<&dyn OrmExportDevice>,
     sink: &mut dyn FnMut(Vec<ExportedFile>) -> Result<()>,
 ) -> Result<()> {
     if planned.is_empty() {
@@ -1455,9 +1469,9 @@ fn render_planned_maps_streaming_within(
 
         // A lone file leaves the parallel work to its own rows
         let rendered: Vec<Result<ExportedFile>> = if jobs.len() > 1 {
-            jobs.into_par_iter().map(|(file, psd_size)| render_planned_file(&renderer, file, psd_size)).collect()
+            jobs.into_par_iter().map(|(file, psd_size)| render_planned_file(&renderer, file, psd_size, device)).collect()
         } else {
-            jobs.into_iter().map(|(file, psd_size)| render_planned_file(&renderer, file, psd_size)).collect()
+            jobs.into_iter().map(|(file, psd_size)| render_planned_file(&renderer, file, psd_size, device)).collect()
         };
 
         // The first failing file in export order is the error
@@ -1467,9 +1481,21 @@ fn render_planned_maps_streaming_within(
     Ok(())
 }
 
-fn render_planned_file(renderer: &MapRenderer, planned_file: PlannedFile, psd_size: Option<(u32, u32)>) -> Result<ExportedFile> {
+fn render_planned_file(
+    renderer: &MapRenderer,
+    planned_file: PlannedFile,
+    psd_size: Option<(u32, u32)>,
+    device: Option<&dyn OrmExportDevice>,
+) -> Result<ExportedFile> {
     if let Some(size) = psd_size {
         return layered_psd::render_psd(renderer, planned_file, size);
+    }
+
+    if let Some((size, pixels)) = device.and_then(|device| renderer.pack_orm(&planned_file, device)) {
+        let image =
+            CodecImage::from_raw(size.0, size.1, ChannelLayout::Rgb, SampleType::U8, pixels).map_err(|error| FormatError::Invalid(error.to_string()))?;
+        let bytes = write_raster(&image, CodecFormat::Png).map_err(|error| FormatError::Invalid(error.to_string()))?;
+        return Ok(ExportedFile { name: planned_file.name, bytes, width: size.0, height: size.1, warnings: planned_file.warnings });
     }
 
     let map = renderer.render(planned_file.map, planned_file.tile, planned_file.format, planned_file.bit_depth)?;
@@ -1891,8 +1917,8 @@ fn check_psd_size(sizes: impl IntoIterator<Item = (u32, u32)>, folder_count: usi
 }
 
 /// A PSD of only an RGBA merged image with no pixels yet, to measure
-fn flat_psd((width, height): (u32, u32), depth: u8) -> craft_psd::PsdFile {
-    use craft_psd::{ColorMode, Compression, Header, ImageData, PsdFile, Version};
+fn flat_psd((width, height): (u32, u32), depth: u8) -> craft::psd::PsdFile {
+    use craft::psd::{ColorMode, Compression, Header, ImageData, PsdFile, Version};
 
     let header = Header::new(Version::Psd, width, height, PSD_RGBA_PLANES as u16, u16::from(depth), ColorMode::Rgb);
     PsdFile {
@@ -1964,11 +1990,11 @@ fn write_float_raster(
     layout: ChannelLayout,
     samples: Vec<f32>,
     profile: Option<Vec<u8>>,
-) -> std::result::Result<Vec<u8>, craft_image_codecs::CodecError> {
+) -> std::result::Result<Vec<u8>, craft::image_codecs::CodecError> {
     // The shared codec owns native-endian bytes and stages its own typed samples
     let source = bytemuck::cast_slice(&samples);
     let mut bytes = Vec::new();
-    bytes.try_reserve_exact(source.len()).map_err(|error| craft_image_codecs::CodecError::LimitExceeded(error.to_string()))?;
+    bytes.try_reserve_exact(source.len()).map_err(|error| craft::image_codecs::CodecError::LimitExceeded(error.to_string()))?;
     bytes.extend_from_slice(source);
     drop(samples);
 
@@ -1976,7 +2002,7 @@ fn write_float_raster(
     write_raster(&image, format)
 }
 
-fn write_raster(image: &CodecImage, format: CodecFormat) -> std::result::Result<Vec<u8>, craft_image_codecs::CodecError> {
+fn write_raster(image: &CodecImage, format: CodecFormat) -> std::result::Result<Vec<u8>, craft::image_codecs::CodecError> {
     let options = EncodeOptions {
         jpeg_quality: JPEG_QUALITY,
         jpeg_chroma_subsampling: false, // Keep the 4:4:4 sampling used before the cutover.
@@ -1985,7 +2011,7 @@ fn write_raster(image: &CodecImage, format: CodecFormat) -> std::result::Result<
         embed_metadata: false,
         ..EncodeOptions::default()
     };
-    craft_image_codecs::encode(image, format, &options)
+    craft::image_codecs::encode(image, format, &options)
 }
 
 /// OpenEXR with Y / YA / RGB / RGBA channels, half or full float, ZIP16 compression.
@@ -1995,25 +2021,25 @@ fn write_exr(
     data: &[f32],
     half: bool,
     space: Option<ColorSpace>,
-) -> std::result::Result<Vec<u8>, craft_image_codecs::CodecError> {
+) -> std::result::Result<Vec<u8>, craft::image_codecs::CodecError> {
     let layout = match n {
-        1 => craft_image_codecs::ChannelLayout::Gray,
-        2 => craft_image_codecs::ChannelLayout::GrayA,
-        3 => craft_image_codecs::ChannelLayout::Rgb,
-        _ => craft_image_codecs::ChannelLayout::Rgba,
+        1 => craft::image_codecs::ChannelLayout::Gray,
+        2 => craft::image_codecs::ChannelLayout::GrayA,
+        3 => craft::image_codecs::ChannelLayout::Rgb,
+        _ => craft::image_codecs::ChannelLayout::Rgba,
     };
     let img = if half {
         let samples: Vec<half::f16> = data.iter().map(|v| half::f16::from_f32(*v)).collect();
-        craft_image_codecs::Image::from_f16(w, h, layout, &samples)?
+        craft::image_codecs::Image::from_f16(w, h, layout, &samples)?
     } else {
-        craft_image_codecs::Image::from_f32(w, h, layout, data)?
+        craft::image_codecs::Image::from_f32(w, h, layout, data)?
     };
-    let opts = craft_image_codecs::EncodeOptions {
-        exr_compression: craft_image_codecs::ExrCompression::Zip16,
+    let opts = craft::image_codecs::EncodeOptions {
+        exr_compression: craft::image_codecs::ExrCompression::Zip16,
         exr_chromaticities: space.map(|s| s.chromaticities().map(|xy| [xy[0] as f32, xy[1] as f32])),
         ..Default::default()
     };
-    craft_image_codecs::encode(&img, craft_image_codecs::Format::OpenExr, &opts)
+    craft::image_codecs::encode(&img, craft::image_codecs::Format::OpenExr, &opts)
 }
 
 /// Leave out each file named like an earlier one of `files` (ignoring case, as Windows and macOS

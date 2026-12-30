@@ -52,7 +52,7 @@ These come from Rust crate dependencies (not files in this repository) and keep 
 | Phosphor Icons (regular), via the `egui-phosphor` crate (vendored in `vendor/egui-phosphor` for egui 0.37) | Every UI icon (tools, layers, panels) | Phosphor Icons (Helena Zhang, Tobias Fried) | https://phosphoricons.com, https://github.com/amPerl/egui-phosphor | MIT (icons); crate MIT OR Apache-2.0 |
 | egui default fonts (Ubuntu-Light, Hack, Noto Emoji, emoji-icon-font), via `epaint_default_fonts` | UI text; Ubuntu Light and Hack also as the built-in fonts for text alphas and decals | Canonical / Source Foundry / Google / Jessie Jung | https://github.com/emilk/egui | Ubuntu Font Licence 1.0, MIT + Bitstream Vera License, OFL 1.1, MIT |
 | Only in builds made with `CRAFT_FONTS_DIR`: Inter Regular and SemiBold (desktop and web), from storytold/craft-fonts' Latin catalog (`crates/ui-egui/build.rs`) | Interface text | The Inter Project Authors | https://github.com/storytold/craft-fonts (pinned sources in its `fonts/latin-manifest.txt` and `ATTRIBUTION.md`) | OFL 1.1 |
-| Only in builds made with `CRAFT_FONTS_DIR`: BIZ UDPGothic Regular (desktop and web), Noto Sans CJK SC Regular (desktop) and Noto Sans Arabic Regular (desktop and web), from storytold/craft-fonts (`crates/ui-egui/build.rs`) | Japanese, Chinese and Arabic UI text | The BIZ UDGothic Project Authors (Morisawa Inc.); The Noto Project Authors | https://github.com/storytold/craft-fonts (pinned sources in its `fonts/manifest.txt` and `ATTRIBUTION.md`) | OFL 1.1 |
+| Only in builds made with `CRAFT_FONTS_DIR`: the Japanese (`Jpan`), Simplified Chinese (`Hans`) and Arabic (`Arab`) faces of storytold/craft-fonts' manifest (desktop and web), cut to the characters the shipped catalogs use (`crates/ui-egui/build.rs`) | Japanese, Chinese and Arabic UI text | The BIZ UDGothic Project Authors (Morisawa Inc.); The Noto Project Authors | https://github.com/storytold/craft-fonts (pinned sources in its `fonts/manifest.txt` and `ATTRIBUTION.md`) | OFL 1.1 |
 
 Without craft-fonts, Chinese, Japanese, Korean and Arabic UI text uses the operating system's fonts at run
 time (nothing is bundled); see [docs/localization-parity.md](docs/localization-parity.md).
@@ -74,6 +74,11 @@ time (nothing is bundled); see [docs/localization-parity.md](docs/localization-p
 
 Built-in environments (`crates/render/src/ibl.rs`), smart materials and procedurals
 (`crates/engine/src/materials.rs`, `crates/compose/src/pattern.rs`), brush alphas
-(`crates/paint/src/brush.rs`), meshes (`crates/geom/src/primitives.rs`) and shelf thumbnails
-(`crates/ui-egui/src/thumbs.rs`) are generated in code by TextureCraft contributors (MIT OR
-Apache-2.0). None of them is derived from another product's presets, shaders, materials or images.
+(`crates/paint/src/brush.rs`) and shelf thumbnails (`crates/ui-egui/src/thumbs.rs`) are generated
+in code by TextureCraft contributors (MIT OR Apache-2.0). The built-in meshes are generated in code
+by storytold/craft-libs (`crates/mesh-ops/src/primitives.rs` there, MIT OR Apache-2.0). None of them
+is derived from another product's presets, shaders, materials or images.
+
+The [modal file-drop test](crates/ui-egui/tests/it/modal_dialogs.rs) generates its temporary
+`.tcraft` input with TextureCraft's `sample_session(256, 64)` and serializes it with
+`to_project_bytes`. The generated project is original TextureCraft content (MIT OR Apache-2.0).

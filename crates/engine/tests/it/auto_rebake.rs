@@ -84,7 +84,7 @@ fn a_new_output_size_rebakes_every_checked_map_so_none_is_lost() {
 
 #[test]
 fn an_unchanged_uv_atlas_size_rebakes_only_the_auto_rebake_map() {
-    let mut session = Session::new_project("t", primitives::udim_plane(), "builtin:udim_plane", None, 128).unwrap();
+    let mut session = Session::new_project("t", primitives::udim_plane().unwrap(), "builtin:udim_plane", None, 128).unwrap();
     execute(&mut session, "bake.run", &json!({ "resolution": 64, "maps": ["position", "id"], "dilation": 0 })).unwrap();
     let id_before = session.baked(0).unwrap().maps[&BakedMap::Id].clone();
     execute(&mut session, "bake.autoRebake", &json!({ "map": "position" })).unwrap();
@@ -136,6 +136,21 @@ fn a_skew_stroke_rebakes_only_its_box_and_the_box_matches_a_whole_bake() {
 
     session.apply_streamed_bake(0, output).unwrap();
     assert!(session.auto_rebake_painted().is_empty(), "the rebake took the stroke");
+}
+
+#[test]
+fn a_single_uv_tile_with_a_size_override_keeps_skew_rebakes_regional() {
+    let mut session = baked_plane();
+    execute(&mut session, "textureSet.uvTiles", &json!({"enabled": true})).unwrap();
+    execute(&mut session, "textureSet.tile.resolution", &json!({"tile": 1001, "resolution": 256})).unwrap();
+    execute(&mut session, "bake.run", &json!({"resolution": 64, "maps": ["position"], "dilation": 0})).unwrap();
+
+    execute(&mut session, "bake.skew.paint", &json!({"points": [[0.5, 0.5]], "radius": 0.05, "size": 64})).unwrap();
+
+    let region = session.bake_painted_task(0, BakedMap::Position).unwrap().region.expect("one tile can rebake the painted box");
+    let (width, height) = (region.max.0 - region.min.0, region.max.1 - region.min.1);
+    eprintln!("Position rebake region: {width}×{height} texels");
+    assert!(region.contains(32, 32) && width < 32 && height < 32, "expected a small box around the stroke, got {width}×{height}");
 }
 
 #[test]

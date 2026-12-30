@@ -29,3 +29,16 @@ The labels describe TextureCraft's behavior in independent wording. The review
 compared them with the wording recorded in [#663](https://github.com/storytold/texturecraft/issues/663)
 and looked for exact phrase matches in painting software on 2026-12-01.
 Trademark registry coverage remains open.
+
+## Zoom axis
+
+**Zoom axis** describes the direction of the drag that controls zoom. On
+2026-12-14, the review checked the phrase against Adobe's published trademark
+list and found descriptive uses in three independent products' documentation.
+The USPTO, TMview and WIPO interfaces did not expose searchable results in
+this review environment.
+
+- [Adobe's published trademark list](https://www.adobe.com/cc-shared/assets/pdf/legal/documents/adobe-trademark-database-external.pdf)
+- [NWH Vehicle Physics camera controls](https://nwhcoding.com/VehiclePhysics/manual/InputSystemSceneInputProvider.html)
+- [Air Electronics U-See joystick settings](https://airelectronics.es/wp-content/uploads/2025/08/airelectronics_u_see_manual.pdf#page=114)
+- [Central Control camera controls](https://help.centralcontrol.io/modules/category/camera-control-ptz/panasonic-ue-ptz-control/)

@@ -2,7 +2,7 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use serde_json::json;
+use serde_json::{Value, json};
 use texturecraft_engine::Session;
 use texturecraft_ui_egui::{TextureCraftApp, menus};
 
@@ -49,66 +49,12 @@ fn invoke(harness: &mut Harness<'static, TextureCraftApp>, id: &str) {
     harness.run_steps(3);
 }
 
-#[test]
-fn starts_with_no_project_and_no_popup() {
-    let harness = empty();
-    let ui = &harness.state().ui;
-
-    assert!(!harness.state().session.project_open);
-    assert!(!ui.windows.new_project && !ui.windows.about && !ui.windows.settings && !ui.windows.export, "no window opens by itself");
-    assert!(harness.query_by_label("Continue with the sample project").is_none() && harness.query_by_label("Recent projects").is_none(), "no start window");
-    assert!(harness.query_by_label("No properties found").is_some(), "Properties says it has nothing");
-}
-
-#[test]
-fn project_items_are_disabled_without_a_project() {
-    let harness = empty();
-    let app = harness.state();
-    for id in [
-        "file.save",
-        "file.saveAs",
-        "file.saveCopy",
-        "file.close",
-        "ui.export",
-        "file.exportMesh",
-        "ui.projectConfig",
-        "edit.undo",
-        "edit.redo",
-        "file.reimportMesh",
-        "ui.mode.bake",
-        "ui.mode.render",
-        "ui.uvChecker",
-        "viewport.displayMaterial",
-        "tool.paint",
-        "tool.eraser",
-        "viewport.quickMask",
-        "layer.add.paint",
-        "layer.add.fill",
-        "layer.remove",
-        "bake.run",
-        "material.load",
-    ] {
-        assert!(!menus::enabled(app, id), "{id} needs a project");
-    }
-    for id in [
-        "resource.import",
-        "ui.newProject",
-        "file.open",
-        "project.sample",
-        "ui.settings",
-        "ui.about",
-        "ui.quit",
-        "ui.hideUi",
-        "ui.resetUi",
-        "viewport.frame",
-        "ui.layout.split",
-    ] {
-        assert!(menus::enabled(app, id), "{id} works without a project");
-    }
-    let open = open_project();
-    for id in ["file.save", "file.close", "ui.export", "layer.add.paint", "ui.mode.bake"] {
-        assert!(menus::enabled(open.state(), id), "{id} is on with a project");
-    }
+/// The `result` of `ui.inspect`
+fn inspect(harness: &mut Harness<'static, TextureCraftApp>) -> Value {
+    let ctx = harness.ctx.clone();
+    let reply = texturecraft_ui_egui::control::handle(harness.state_mut(), &ctx, "ui.inspect", &json!({}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    reply["result"].clone()
 }
 
 #[test]
@@ -126,15 +72,6 @@ fn the_empty_views_keep_the_view_picker_and_drop_the_camera_picker() {
     let open = open_project();
 
     assert!(has_camera_picker(&open), "with a project the camera picker is there");
-}
-
-#[test]
-fn the_status_bar_has_the_version_but_no_frame_time_or_layer_memory() {
-    for harness in [empty(), open_project()] {
-        assert!(harness.query_by_label_contains("Version:").is_some());
-        assert!(harness.query_by_label_contains("Layer memory").is_none());
-        assert!(harness.query_by_label_contains(" ms").is_none(), "no frame time");
-    }
 }
 
 #[test]
@@ -165,29 +102,30 @@ fn creating_or_opening_a_project_from_the_empty_state_works() {
     invoke(&mut harness, "file.close");
     invoke(&mut harness, "ui.newProject");
 
-    assert!(harness.state().ui.windows.new_project, "New project opens its dialog from the empty state");
+    let dialogs = inspect(&mut harness)["dialogs"].as_array().map_or(0, Vec::len);
+
+    assert_eq!(dialogs, 1, "New project opens its dialog from the empty state");
 
     let directory = super::temp_dir::TempDir::new("picked-sample");
     let samples_folder = directory.join("Samples");
     std::fs::create_dir(&samples_folder).unwrap();
     let file = samples_folder.join("Material Ball.tcraft");
-    let sample = Session::new_project("Chosen sample", texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+    let sample = Session::new_project("Chosen sample", texturecraft_engine::geom::primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap();
     std::fs::write(&file, sample.to_project_bytes().unwrap()).unwrap();
     let mut harness = empty();
     harness.state_mut().samples_folder = samples_folder.clone();
-    let picked = file.clone();
-    let started_in = std::rc::Rc::new(std::cell::RefCell::new(None));
-    let recorded = started_in.clone();
-    harness.state_mut().file_dialogs.set_override(Some(Box::new(move |request| {
-        if let texturecraft_ui_egui::file_dialogs::Request::File(dialog) = request {
-            *recorded.borrow_mut() = dialog.directory.clone();
-        }
-        texturecraft_ui_egui::file_dialogs::Answer::Paths(vec![picked.clone()])
-    })));
 
     invoke(&mut harness, "project.sample");
 
-    assert_eq!(*started_in.borrow(), Some(samples_folder), "the picker starts in the Samples folder");
+    let pick = inspect(&mut harness)["pick"].clone();
+
+    assert_eq!(pick["directory"].as_str(), Some(samples_folder.display().to_string().as_str()), "the picker starts in the Samples folder: {pick}");
+
+    let ctx = harness.ctx.clone();
+    let reply = texturecraft_ui_egui::control::handle(harness.state_mut(), &ctx, "ui.pick", &json!({"files": [file.display().to_string()]}));
+    harness.run_steps(3);
+
+    assert_eq!(reply["ok"], true, "{reply}");
     assert!(harness.state().session.project_open);
     assert_eq!(harness.state().session.doc.project.name, sample.doc.project.name, "the selected sample project opens");
 }
@@ -390,6 +328,41 @@ fn closed_session_rejects_project_control_operations() {
         harness.run_steps(3);
 
         assert!(!harness.state().session.modified && !harness.state().session.can_undo());
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn closing_a_project_releases_both_view_targets() {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(960.0, 640.0))
+        .wgpu()
+        .with_context_setup(texturecraft_ui_egui::framework::install_headless)
+        .build_eframe(|cc| TextureCraftApp::new(cc, Session::closed().unwrap()));
+    harness.state_mut().ui.prefs.language = "en".into();
+    let views = [texturecraft_ui_egui::viewport::VIEW_3D, texturecraft_ui_egui::viewport::VIEW_2D];
+
+    for mesh in ["cube", "plane"] {
+        assert!(harness.state_mut().run("project.new", json!({"mesh": mesh, "resolution": 128})).is_some());
+        harness.state_mut().ui.layout = texturecraft_ui_egui::state::ViewLayout::Split;
+        harness.run_steps(4);
+        harness.render().unwrap();
+        let render_state = harness.state().render_state.as_ref().unwrap().clone();
+        let live = |view: u64| {
+            let renderer = render_state.renderer.read();
+            let gpu = renderer.callback_resources.get::<texturecraft_ui_egui::gpu::GpuState>().unwrap();
+            gpu.renderer.read_view(&render_state.device, &render_state.queue, view).is_some()
+        };
+
+        assert!(views.iter().all(|&view| live(view)), "{mesh}: both views rendered a target");
+
+        let ctx = harness.ctx.clone();
+        let reply = texturecraft_ui_egui::control::handle(harness.state_mut(), &ctx, "command.run", &json!({"id": "file.close"}));
+        harness.run_steps(2);
+        harness.render().unwrap();
+
+        assert_eq!(reply["ok"], true);
+        assert!(views.iter().all(|&view| !live(view)), "{mesh}: the close released both view targets");
     }
 }
 

@@ -284,7 +284,7 @@ mod tests {
         project.texture_sets.push(TextureSet::new("Plane", 0, 64));
         let mut program = CompositeProgram::try_compile_region(&project, &PixelStore::default(), 0, None).unwrap();
         let mesh = texturecraft_geom::primitives::plane(1.0, 1);
-        let mut grid = UvGBuffer::new(&mesh, 0, 64, 64);
+        let mut grid = UvGBuffer::new(&mesh, 0, 64, 64).unwrap();
         grid.tri.pop();
         program.coverage = Some((Arc::new(grid), 0));
         let limits = wgpu::Limits { max_storage_buffer_binding_size: 64, ..Default::default() };

@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 use texturecraft_engine::core::{EffectKind, LayerId};
 use texturecraft_engine::geom::glam::Vec2;
-use texturecraft_engine::geom::primitives;
+use texturecraft_engine::geom::{primitives, texel_at};
 use texturecraft_engine::{Session, execute};
 
 const TOP_LEFT_ID: [u8; 3] = [200, 30, 10];
@@ -69,8 +69,7 @@ fn a_color_picked_on_the_mesh_is_selected_where_it_was_picked() {
     let (layer, effect) = masked_layer(&mut session, true);
     let center = Vec2::new(200.0, 200.0);
     let hit = session.pick(center, session.viewport).unwrap();
-    let (width, height) = session.caches[0].size;
-    let texel = ((hit.uv.x * width as f32) as u32, (hit.uv.y * height as f32) as u32);
+    let texel = texel_at(hit.uv, session.caches[0].size);
     assert_eq!(session.mask_at(layer, &[texel]).unwrap(), vec![0.0], "nothing selected before the pick");
 
     let picked = execute(&mut session, "effect.colorSelection.pick", &json!({"effect": effect.0, "x": center.x, "y": center.y})).unwrap();
@@ -178,7 +177,7 @@ fn hostile_params_never_crash_the_color_selection_commands() {
 
 #[test]
 fn a_hidden_texture_set_does_not_block_a_pick_behind_it() {
-    let mut session = Session::new_project("t", primitives::material_ball(), "builtin:material_ball", None, 256).unwrap();
+    let mut session = Session::new_project("t", primitives::material_ball().unwrap(), "builtin:material_ball", None, 256).unwrap();
     session.viewport = Vec2::new(400.0, 400.0);
     session.update();
     let set_named = |name: &str| session.doc.project.texture_sets.iter().position(|set| set.name == name).unwrap();
@@ -253,7 +252,7 @@ fn inspect_exposes_the_selected_colors_and_tolerance() {
 
 #[test]
 fn picks_use_the_working_texel_on_a_smaller_uv_tile() {
-    let mut session = Session::new_project("UV tiles", primitives::udim_plane(), "builtin:udim_plane", None, 256).unwrap();
+    let mut session = Session::new_project("UV tiles", primitives::udim_plane().unwrap(), "builtin:udim_plane", None, 256).unwrap();
     for tile in [1001, 1002] {
         session.import_resource_bytes(&format!("id.{tile}.png"), id_map_png()).unwrap();
     }

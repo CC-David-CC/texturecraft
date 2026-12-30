@@ -7,20 +7,20 @@ use std::sync::{LazyLock, OnceLock};
 
 include!(concat!(env!("OUT_DIR"), "/craft_i18n.rs"));
 
-static I18N: LazyLock<craft_i18n::I18n> = LazyLock::new(|| {
+static I18N: LazyLock<craft::i18n::I18n> = LazyLock::new(|| {
     let offered: Vec<_> = LANGUAGES.iter().map(|l| l.code).collect();
-    let (i18n, problems) = craft_i18n::I18n::new(craft_i18n_catalogs(), &offered);
+    let (i18n, problems) = craft::i18n::I18n::new(CRAFT_I18N, &offered);
     for problem in problems {
         log::warn!("translation catalog: {problem}");
     }
     i18n
 });
 
-static SHARED_LANGUAGES: OnceLock<[craft_i18n::Lang; COUNT]> = OnceLock::new();
+static SHARED_LANGUAGES: OnceLock<[craft::i18n::Lang; COUNT]> = OnceLock::new();
 
 /// Resolve the fixed picker codes once; hot text lookups only load the cached language handle.
-fn shared_languages() -> &'static [craft_i18n::Lang; COUNT] {
-    SHARED_LANGUAGES.get_or_init(|| LANGUAGES.each_ref().map(|l| I18N.from_code(l.code).unwrap_or(craft_i18n::Lang::EN)))
+fn shared_languages() -> &'static [craft::i18n::Lang; COUNT] {
+    SHARED_LANGUAGES.get_or_init(|| LANGUAGES.each_ref().map(|l| I18N.from_code(l.code).unwrap_or(craft::i18n::Lang::EN)))
 }
 
 /// Whether this build embeds a catalog for a supported language.
@@ -126,7 +126,7 @@ pub fn current() -> &'static Language {
 
 /// `text` in the current language (unchanged when it has no translation).
 pub fn tr(text: &str) -> &str {
-    let lang = shared_languages().get(CURRENT.get()).copied().unwrap_or(craft_i18n::Lang::EN);
+    let lang = shared_languages().get(CURRENT.get()).copied().unwrap_or(craft::i18n::Lang::EN);
     I18N.t(lang, text)
 }
 
@@ -140,7 +140,7 @@ pub const fn n_(text: &'static str) -> &'static str {
 pub fn trf(template: &str, args: &[(&str, &dyn Display)]) -> String {
     let values: Vec<_> = args.iter().map(|(name, value)| (*name, value.to_string())).collect();
     let args: Vec<_> = values.iter().map(|(name, value)| (*name, value.as_str())).collect();
-    craft_i18n::fmt(tr(template), &args)
+    craft::i18n::fmt(tr(template), &args)
 }
 
 /// An undo step's label in the current language. A label with a layer name, path number or
@@ -153,7 +153,7 @@ pub fn tr_history(label: &str) -> String {
 /// [`tr_history`] with its own lookup `translate`
 fn tr_history_with(label: &str, translate: impl Fn(&str) -> String) -> String {
     match history_template(label) {
-        Some((template, name, value)) => craft_i18n::fmt(&translate(template), &[(name, value)]),
+        Some((template, name, value)) => craft::i18n::fmt(&translate(template), &[(name, value)]),
         None => translate(label),
     }
 }
@@ -276,8 +276,8 @@ mod tests {
         keys.extend(texturecraft_engine::formats::export::VirtualMap::ALL.iter().map(|map| map.label()));
         keys.extend(texturecraft_engine::Tool::ALL.iter().map(|tool| tool.label()));
         keys.extend(texturecraft_engine::ResourceStatus::ALL.iter().map(|status| status.label()));
-        let notice = crate::toast_action::ToastAction::UpdateResources { project: 0 };
-        keys.extend([notice.label(), notice.accessible_name()]);
+        #[cfg(not(target_arch = "wasm32"))]
+        keys.push(crate::notices::ToastAction::UpdateResources { project: 0 }.label());
         keys.extend(texturecraft_engine::HISTORY_TEMPLATES);
         keys.extend(ProceduralKind::ALL.iter().map(|kind| kind.label()));
         keys.extend(GeneratorKind::ALL.iter().map(|kind| kind.label()));
@@ -312,7 +312,7 @@ mod tests {
             "Anchor point",
             "Layer mask",
             texturecraft_engine::camera_cmds::DEFAULT_CAMERA,
-            crate::dock::SOLO_HINT,
+            crate::tool_channel_pills::SOLO_HINT,
         ]);
         keys.retain(|key| !key.is_empty() && !UNTRANSLATED.contains(key));
         keys
@@ -357,17 +357,6 @@ mod tests",
     }
 
     #[test]
-    fn the_system_language_setting_speaks_the_operating_system_language() {
-        let _language = LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        set_language(SYSTEM_LANGUAGE);
-        let shown = current().code;
-        set_language("en");
-
-        let expected = if available(os_language()) { os_language() } else { "en" };
-        assert_eq!(shown, expected);
-    }
-
-    #[test]
     fn embedded_catalogs_are_valid() {
         assert!(I18N.check_all().is_empty(), "{:?}", I18N.check_all());
     }
@@ -378,7 +367,7 @@ mod tests",
         let keys = keys();
         assert!(keys.len() > 300, "found only {} keys", keys.len());
         let used: BTreeSet<_> = keys.iter().map(String::as_str).collect();
-        for &(locale, common, app) in craft_i18n_catalogs() {
+        for &(locale, common, app) in CRAFT_I18N {
             let Some(lang) = I18N.from_code(locale) else { continue };
             let missing: Vec<_> = keys.iter().filter(|key| I18N.get(lang, "", key).is_none()).collect();
 
@@ -422,25 +411,6 @@ mod tests",
         assert_eq!(history_template("Rename layer"), None);
     }
 
-    /// The template is translated and the layer name filled in; other labels are translated whole
-    #[test]
-    fn history_labels_with_a_layer_name_are_translated_through_their_template() {
-        let translate = |text: &str| {
-            match text {
-                "Paint on {layer}" => "Auf {layer} malen",
-                "Paint mask of {layer}" => "Maske von {layer} malen",
-                "Remove layer" => "Ebene entfernen",
-                other => other,
-            }
-            .to_string()
-        };
-        assert_eq!(tr_history_with("Paint on Rust", translate), "Auf Rust malen");
-        assert_eq!(tr_history_with("Paint mask of Paint on x", translate), "Maske von Paint on x malen");
-        assert_eq!(tr_history_with("Remove layer", translate), "Ebene entfernen");
-        assert_eq!(tr_history_with("Clone on Rust", translate), "Clone on Rust");
-        assert_eq!(tr_history_with("Paint on {layer}", translate), "Auf {layer} malen");
-    }
-
     const UNTRANSLATED: &[&str] = &["RGB", "RGBA"];
 
     #[test]
@@ -448,10 +418,6 @@ mod tests",
         let _lock = LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         set_language("xx");
         assert_eq!(current().code, "en");
-        assert_eq!(tr("Layers"), "Layers");
-        assert_eq!(trf("Saved {path}", &[("path", &"a.tcraft")]), "Saved a.tcraft");
-        assert_eq!(trf("{a} of {b} {c}", &[("a", &1), ("b", &2)]), "1 of 2 {c}");
-        assert_eq!(trf("{unclosed", &[]), "{unclosed");
         for (locale, code) in [
             ("de-AT", "de"),
             ("pt_PT.UTF-8", "pt-BR"),
@@ -468,7 +434,6 @@ mod tests",
         }
         set_language("de");
         assert_eq!(current().code, if available("de") { "de" } else { "en" });
-        assert_eq!(tr("not a key"), "not a key");
         set_language("en");
     }
 

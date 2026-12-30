@@ -5,10 +5,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
+use texturecraft_compose::tile_length::MeshSize;
 use texturecraft_compose::{BakedMaps, BelowCache, Composite, PaintTarget, PixelStore, SeamPaddingInput, StackKey, StrokePreview, covered_tiles};
-use texturecraft_core::{Channel, ChannelFormat, Layer, LayerId, LayerKind, Project, TextureSet, UvPaddingMode};
-use texturecraft_geom::glam::Vec2;
-use texturecraft_geom::{Bvh, Mesh, OrbitCamera, UvGBuffer};
+use texturecraft_core::{Channel, ChannelFormat, Layer, LayerId, LayerKind, Project, TextureSet, TileGrid, UvPaddingMode};
+use texturecraft_geom::glam::{Vec2, Vec3};
+use texturecraft_geom::{Bvh, MAX_NUMBERED_TRIANGLES, Mesh, OrbitCamera, UvGBuffer, UvMapOptions, build_uv_gbuffer};
 use texturecraft_paint::{BrushSettings, EyeDepth, Stroke, StrokeCanvas};
 use texturecraft_texel::TILE;
 
@@ -87,7 +88,11 @@ impl SetCache {
         }
 
         let (w, h) = ts.size();
-        let gbuf = UvGBuffer::try_new(mesh, ts.material, w, h).map_err(|_| EngineError::Other(format!("Not enough memory for a {w} x {h} texture set")))?;
+        // A side past the library's own limit counts as too large for memory; an empty side is invalid
+        let gbuf = build_uv_gbuffer(mesh, ts.material, w, h).map_err(|error| match (w, h) {
+            (0, _) | (_, 0) => error.into(),
+            _ => EngineError::Other(format!("Not enough memory for a {w} x {h} texture set")),
+        })?;
         let gbuf = Arc::new(gbuf);
         let covered = covered_tiles(&gbuf);
         let dilation = DisplayPadding::new(mesh, ts, &gbuf, !covered.is_empty(), ts.block_size());
@@ -579,6 +584,7 @@ pub fn stroke_template(tool: Tool, on_mask: bool) -> &'static str {
 }
 
 pub struct Session {
+    pub orm_export_device: Option<Arc<dyn texturecraft_compose::orm_export::OrmExportDevice>>,
     pub brush_device: Option<crate::brush_device::BrushBackend>,
     /// Rasterizes the paint camera's depth on the GPU (None: in software)
     pub depth_device: Option<Arc<dyn crate::depth_device::DepthDevice>>,
@@ -597,6 +603,8 @@ pub struct Session {
     pub(crate) source: Arc<Mesh>,
     /// Fingerprint of the bake inputs in `source`, computed on first use
     pub(crate) low_poly_fingerprint: std::sync::OnceLock<u64>,
+    /// Upper limits of the bake distances for `source`, computed on first use
+    pub(crate) bake_distance_limits: std::sync::OnceLock<crate::bake::BakeDistanceLimits>,
     /// Fingerprint of the packed mesh file, computed only for bakes that read its material colors.
     pub(crate) low_material_file_fingerprint: std::sync::OnceLock<u64>,
     /// Skew and cage strokes so far
@@ -604,6 +612,8 @@ pub struct Session {
     pub bvh: Arc<Bvh>,
     /// Original mesh file (saved inside the project); None for built-in meshes.
     pub mesh_source: Option<(String, Arc<Vec<u8>>)>,
+    /// Additional layouts omitted on project open because they exceeded the file work budget
+    pub(crate) omitted_uv_sets: usize,
     pub caches: Vec<SetCache>,
     pub(crate) undo: VecDeque<(String, Document)>,
     pub(crate) redo: Vec<(String, Document)>,
@@ -688,6 +698,17 @@ pub struct Session {
     pub(crate) polygon_fill_drag: Option<crate::polygon_fill_drag::PolygonFillDrag>,
     /// The user's export presets (kept when another project opens).
     pub export_presets: crate::preset_cmds::UserPresets,
+    /// The mesh's size per material, measured when the mesh is set (one entry per material, at least one).
+    mesh_sizes: Vec<MeshSize>,
+    /// Where each mirrored axis' plane cuts the mesh; empty for an axis whose mirror is off.
+    symmetry_cuts: [Arc<Vec<[Vec3; 2]>>; 3],
+    /// The mesh id, symmetry offset and mirrored axes `symmetry_cuts` was computed at.
+    symmetry_cut_inputs: Option<(u64, [f32; 3], [bool; 3])>,
+    /// The sampled surface curve of each stored mesh-space path, by path effect and index, with the shape it was
+    /// sampled from (L-65): kept in step by `sync_path_samples`.
+    pub(crate) path_samples: BTreeMap<(LayerId, usize), (texturecraft_core::PathShape, crate::path_tool::PathSurfaceSamples)>,
+    /// The mesh id `path_samples` was sampled on.
+    pub(crate) path_samples_mesh: Option<u64>,
     /// The user's brush presets (kept when another project opens).
     pub brush_presets: crate::brush_preset_cmds::UserBrushes,
     /// The user's project templates (kept when another project opens).
@@ -695,6 +716,9 @@ pub struct Session {
     /// Backing files in the native template library, keyed by ASCII case-insensitive name.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) template_files: BTreeMap<String, std::path::PathBuf>,
+    /// Where the app writes autosave copies, listed by `project.autosaves` (kept when another project opens).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub autosave_dir: Option<std::path::PathBuf>,
 }
 
 impl Session {
@@ -704,20 +728,28 @@ impl Session {
     }
 
     pub(crate) fn new_for_project(mut doc: Document, mesh: Mesh, mesh_source: Option<(String, Vec<u8>)>, project_id: u64) -> Result<Session> {
-        mesh.validate().map_err(|error| EngineError::Other(error.to_string()))?;
+        mesh.validate_with_limit(MAX_NUMBERED_TRIANGLES)?;
         doc.bake_meshes.project_id = project_id;
 
         let source = Arc::new(mesh);
-        let mesh = tiled_mesh(&source, &doc.project);
+        let mesh = tiled_mesh(&source, &doc.project)?;
 
         let bvh = Bvh::new(&mesh);
-        let mut camera = OrbitCamera { yaw: 0.6, pitch: 0.25, ..OrbitCamera::default() };
+        let mut camera = OrbitCamera::default();
+        camera.set_angles(0.6, 0.25);
         let (bounds_min, bounds_max) = mesh.bounds();
+        // Bounds that no finite view can frame keep the default view, so the project still opens
         camera.frame(bounds_min, bounds_max);
         let caches = doc.project.texture_sets.iter().map(|texture_set| SetCache::new(&mesh, texture_set)).collect::<Result<_>>()?;
         let selected = doc.project.texture_sets.iter().enumerate().filter_map(|(index, texture_set)| texture_set.stack.last().map(|id| (index, *id))).collect();
 
-        Ok(Session {
+        let mut session = Session {
+            mesh_sizes: Vec::new(),
+            symmetry_cuts: Default::default(),
+            symmetry_cut_inputs: None,
+            path_samples: BTreeMap::new(),
+            path_samples_mesh: None,
+            orm_export_device: None,
             brush_device: None,
             depth_device: None,
             composite_device: None,
@@ -727,11 +759,13 @@ impl Session {
             project_id,
             source,
             low_poly_fingerprint: Default::default(),
+            bake_distance_limits: Default::default(),
             low_material_file_fingerprint: Default::default(),
             painted_strokes: 0,
             mesh,
             bvh: Arc::new(bvh),
             mesh_source: mesh_source.map(|(extension, bytes)| (extension, Arc::new(bytes))),
+            omitted_uv_sets: 0,
             caches,
             undo: VecDeque::new(),
             redo: Vec::new(),
@@ -784,7 +818,56 @@ impl Session {
             templates: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             template_files: Default::default(),
-        })
+            #[cfg(not(target_arch = "wasm32"))]
+            autosave_dir: None,
+        };
+        session.refresh_mesh_derived();
+        Ok(session)
+    }
+
+    /// Measure what the session derives from `self.mesh`: the size per material and the mirror cuts
+    fn refresh_mesh_derived(&mut self) {
+        let radius = self.mesh.radius();
+        self.mesh_sizes =
+            (0..self.mesh.materials.len().max(1)).map(|material| MeshSize { radius, uv_density: self.mesh.uv_density(material).unwrap_or(1.0) }).collect();
+        self.sync_symmetry_cuts();
+        self.sync_path_samples();
+    }
+
+    /// The mesh's size as the projections see it for `material`, measured once per mesh
+    pub fn mesh_size(&self, material: usize) -> MeshSize {
+        self.mesh_sizes
+            .get(material)
+            .copied()
+            .unwrap_or_else(|| MeshSize { radius: self.mesh_sizes.first().map_or_else(|| self.mesh.radius(), |size| size.radius), uv_density: 1.0 })
+    }
+
+    /// Where the mirror plane `p[axis] = center[axis] + offset[axis]` cuts the mesh's triangles; empty for an axis whose mirror is off or past 2
+    pub fn symmetry_cut_lines(&self, axis: usize) -> Arc<Vec<[Vec3; 2]>> {
+        self.symmetry_cuts.get(axis).cloned().unwrap_or_default()
+    }
+
+    /// Apply restored tool settings, keeping the mirror cuts at the settings' offset
+    pub fn apply_tool_settings(&mut self, settings: &crate::tool_settings::ToolSettings) {
+        settings.apply(&mut self.tool);
+        self.sync_symmetry_cuts();
+    }
+
+    /// Recompute the mirror cuts when the mesh, the symmetry offset or the mirrored axes differ from the ones they were computed at;
+    /// only a mirrored axis walks the mesh
+    pub(crate) fn sync_symmetry_cuts(&mut self) {
+        let symmetry = &self.tool.brush.symmetry;
+        let inputs = (self.mesh_id, symmetry.offset, [symmetry.x, symmetry.y, symmetry.z]);
+        if self.symmetry_cut_inputs == Some(inputs) {
+            return;
+        }
+
+        let (lo, hi) = self.mesh.bounds();
+        let origin = symmetry.origin((lo + hi) * 0.5);
+        self.symmetry_cuts = std::array::from_fn(|axis| {
+            if inputs.2[axis] { Arc::new(crate::symmetry_cut_lines::cut_lines(&self.mesh, axis, origin[axis])) } else { Default::default() }
+        });
+        self.symmetry_cut_inputs = Some(inputs);
     }
 
     /// The empty state: no project is open. Holds a tiny placeholder document that the UI never
@@ -798,7 +881,7 @@ impl Session {
     }
 
     /// Replace this session with `next` (another project), keeping the viewport size, the
-    /// user's brush presets, export presets and project templates and the tool settings.
+    /// user's brush presets, export presets, project templates and autosave folder and the tool settings.
     pub fn switch_to(&mut self, mut next: Session) {
         // Invalidate caches even when both projects were loaded with the same revision
         next.revision = self.revision.wrapping_add(1);
@@ -812,9 +895,10 @@ impl Session {
         #[cfg(not(target_arch = "wasm32"))]
         {
             next.template_files = std::mem::take(&mut self.template_files);
+            next.autosave_dir = self.autosave_dir.take();
         }
 
-        crate::tool_settings::ToolSettings::of(&self.tool).apply(&mut next.tool);
+        next.apply_tool_settings(&crate::tool_settings::ToolSettings::of(&self.tool));
         *self = next;
     }
 
@@ -870,6 +954,52 @@ impl Session {
     /// The mesh with its own UVs (UV-tiled sets' UVs outside their atlas), for mesh export.
     pub fn source_mesh(&self) -> Mesh {
         (*self.source).clone()
+    }
+
+    /// Full-size tile positions and packed texture coordinates for the 2D view. Uniform
+    /// sets can draw directly from the 3D mesh, without an extra buffer.
+    pub fn uv_view_vertices(&self) -> Option<Vec<[f32; 4]>> {
+        let sets = &self.doc.project.texture_sets;
+        if !sets.iter().any(TextureSet::has_mixed_tile_sizes) {
+            return None;
+        }
+
+        let mut vertices: Vec<_> = (0..self.mesh.positions.len())
+            .map(|index| {
+                let uv = self.mesh.uvs.get(index).copied().unwrap_or_default();
+                [uv.x, uv.y, uv.x, uv.y]
+            })
+            .collect();
+
+        let mut mapped_materials = BTreeSet::new();
+        for set in sets {
+            let Some(grid) = set.tile_grid() else { continue };
+
+            if !mapped_materials.insert(set.material) || !set.has_mixed_tile_sizes() {
+                continue;
+            }
+
+            // Atlas packing may duplicate shared vertices while preserving triangle order
+            for triangle in self.mesh.triangles_of(set.material) {
+                let (Some(packed), Some(view_uvs)) = (self.mesh.tri(triangle), self.uv_view_triangle(grid, triangle)) else { continue };
+
+                for (packed_index, uv) in packed.into_iter().zip(view_uvs) {
+                    if let Some(vertex) = vertices.get_mut(packed_index) {
+                        vertex[0] = uv.x;
+                        vertex[1] = uv.y;
+                    }
+                }
+            }
+        }
+
+        Some(vertices)
+    }
+
+    /// The displayed corners of a mixed-resolution triangle, in full-grid UVs.
+    pub(crate) fn uv_view_triangle(&self, grid: TileGrid, triangle: usize) -> Option<[Vec2; 3]> {
+        let [a, b, c] = self.source.tri(triangle)?;
+        let corners = [*self.source.uvs.get(a)?, *self.source.uvs.get(b)?, *self.source.uvs.get(c)?];
+        Some(corners.map(|uv| Vec2::from_array(grid.to_atlas(uv.to_array()))))
     }
 
     pub fn project(&self) -> &Project {
@@ -1143,10 +1273,16 @@ impl Session {
     /// resolutions) between `before` and the current project, map the mesh's UVs into the new
     /// atlas and rebuild those sets' caches.
     fn follow_uv_layouts(&mut self, before: &Project) -> Result<()> {
-        let layout = |p: &Project, ts: usize| p.texture_sets.get(ts).map(uv_layout);
-        let changed: Vec<usize> = (0..self.doc.project.texture_sets.len()).filter(|ts| layout(before, *ts) != layout(&self.doc.project, *ts)).collect();
+        let changed: Vec<usize> = self
+            .doc
+            .project
+            .texture_sets
+            .iter()
+            .enumerate()
+            .filter_map(|(index, set)| before.texture_sets.get(index).is_none_or(|old| !same_uv_layout(old, set)).then_some(index))
+            .collect();
         let new_layout = !changed.is_empty() || before.texture_sets.len() != self.doc.project.texture_sets.len();
-        let mesh = if new_layout { tiled_mesh(&self.source, &self.doc.project) } else { self.mesh.clone() };
+        let mesh = if new_layout { tiled_mesh(&self.source, &self.doc.project)? } else { self.mesh.clone() };
 
         // Keep every previous cache until the entire restored layout fits
         let mut rebuilt = Vec::new();
@@ -1156,11 +1292,44 @@ impl Session {
             }
         }
 
+        let active_set = self.ts();
+        if let Some((_, next_cache)) = rebuilt.iter().find(|(index, _)| *index == active_set)
+            && let Some(installed_cache) = self.caches.get(active_set)
+            && let (Some(old_set), Some(new_set)) = (before.texture_sets.get(active_set), self.doc.project.texture_sets.get(active_set))
+            && old_set.uv_tiles == new_set.uv_tiles
+        {
+            let old = &installed_cache.composite.block_scales;
+            let new = &next_cache.composite.block_scales;
+
+            // A rejected layout may be in the previous document while the tools still use the installed cache's layout
+            if old.layout().2 != new.layout().2 {
+                let remap = |uv| new.atlas_uv(old.view_uv(uv, uv));
+                if self.tool.path.uv {
+                    for point in &mut self.tool.path.points {
+                        let [x, y] = remap([point.x, point.y]);
+                        point.x = x;
+                        point.y = y;
+                    }
+                }
+
+                if let Some(source) = &mut self.tool.clone_source {
+                    let next = remap(source.uv);
+                    if let Some(offset) = &mut source.offset {
+                        let target = remap([source.uv[0] - offset[0], source.uv[1] - offset[1]]);
+                        *offset = [next[0] - target[0], next[1] - target[1]];
+                    }
+
+                    source.uv = next;
+                }
+            }
+        }
+
         if new_layout {
             self.mesh = mesh;
             self.mesh_id = next_mesh_id();
             self.stroke_visibility = None;
             self.projector_depth_cache = Default::default();
+            self.refresh_mesh_derived();
         }
 
         for (index, cache) in rebuilt {
@@ -1186,6 +1355,11 @@ impl Session {
         for c in &mut self.caches {
             c.invalidate_all();
         }
+    }
+
+    /// The generation of saved data, independent of viewport and tool changes.
+    pub fn saved_data_revision(&self) -> u64 {
+        self.save_revision
     }
 
     /// Mark saved data changed without invalidating the texture sets.
@@ -2002,9 +2176,18 @@ pub(crate) fn detect_uv_tiles(mesh: &Mesh, m: usize, mode: Option<bool>, log: &m
     }
 }
 
-/// Where texture set `t`'s UV tiles sit in its atlas (the mesh maps its UVs by this).
-pub(crate) fn uv_layout(t: &TextureSet) -> (usize, Vec<(u32, f32)>) {
-    (t.material, t.uv_tiles.iter().map(|u| (*u, t.tile_scale(*u))).collect())
+/// Whether the mesh can keep its packed UV coordinates after a texture set edit.
+pub(crate) fn same_uv_layout(before: &TextureSet, after: &TextureSet) -> bool {
+    if before.material != after.material || before.uv_tiles != after.uv_tiles {
+        return false;
+    }
+
+    if before.resolution == after.resolution && before.tile_resolutions == after.tile_resolutions {
+        return true;
+    }
+
+    // A proportional resize preserves the UVs even when the block size changes
+    before.block_scales().layout().2 == after.block_scales().layout().2
 }
 
 pub(crate) fn next_mesh_id() -> u64 {
@@ -2012,23 +2195,45 @@ pub(crate) fn next_mesh_id() -> u64 {
     NEXT_MESH.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Copy the mesh for operations on its working layout. Leave the additional UV arrays
+/// on the source so splitting atlas vertices never duplicates those arrays.
+pub(crate) fn working_mesh_copy(source: &Mesh) -> Mesh {
+    Mesh {
+        positions: source.positions.clone(),
+        normals: source.normals.clone(),
+        tangents: source.tangents.clone(),
+        uvs: source.uvs.clone(),
+        extra_uvs: Vec::new(),
+        colors: source.colors.clone(),
+        indices: source.indices.clone(),
+        submeshes: source.submeshes.clone(),
+        materials: source.materials.clone(),
+        diagonals: source.diagonals.clone(),
+    }
+}
+
 /// `source` with the UVs of each UV-tiled set's material mapped into its atlas (shared when no
-/// set is UV-tiled).
-fn tiled_mesh(source: &Arc<Mesh>, project: &Project) -> Arc<Mesh> {
-    let tiled: Vec<_> = project.texture_sets.iter().filter_map(|ts| Some((ts, ts.tile_grid()?))).collect();
+/// set is UV-tiled). The mapped UVs keep the source's tangents.
+fn tiled_mesh(source: &Arc<Mesh>, project: &Project) -> Result<Arc<Mesh>> {
+    // A set can name a material the mesh does not have; it has no triangles to map
+    let materials = source.materials.len().max(1);
+    let tiled: Vec<_> = project.texture_sets.iter().filter(|ts| ts.material < materials).filter_map(|ts| Some((ts, ts.tile_grid()?))).collect();
     if tiled.is_empty() {
-        return source.clone();
+        return Ok(source.clone());
     }
 
-    let mut mesh = (**source).clone();
+    let mut mesh = working_mesh_copy(source);
     let mut done = BTreeSet::new();
     for (ts, grid) in tiled {
         if done.insert(ts.material) {
-            mesh.map_material_uvs_with(ts.material, |c, uv| Vec2::from(ts.to_atlas(&grid, c.to_array(), uv.to_array())));
+            mesh.map_material_uvs_with_options(ts.material, ATLAS_MAP, |c, uv| Vec2::from(ts.to_atlas(&grid, c.to_array(), uv.to_array())))?;
         }
     }
-    Arc::new(mesh)
+    Ok(Arc::new(mesh))
 }
+
+/// How UVs move into a UV-tiled set's atlas: tiles only move and scale, so the tangents stay valid
+pub(crate) const ATLAS_MAP: UvMapOptions = UvMapOptions { keep_tangents: true, max_triangles: MAX_NUMBERED_TRIANGLES };
 
 /// Tests make set caches fail from a chosen build on, as when memory runs out
 #[cfg(test)]
@@ -2038,6 +2243,7 @@ mod failing_caches {
     thread_local! {
         /// Builds left before every further build fails (None: none fails)
         static BUILDS_LEFT: Cell<Option<usize>> = const { Cell::new(None) };
+        static FAIL_NEXT_BUILD: Cell<bool> = const { Cell::new(false) };
     }
 
     /// Let `builds` more set caches build on this thread, then fail every one after them
@@ -2045,7 +2251,15 @@ mod failing_caches {
         BUILDS_LEFT.set(Some(builds));
     }
 
+    pub(super) fn fail_next() {
+        FAIL_NEXT_BUILD.set(true);
+    }
+
     pub(super) fn fails_now() -> bool {
+        if FAIL_NEXT_BUILD.take() {
+            return true;
+        }
+
         match BUILDS_LEFT.get() {
             Some(0) => true,
             Some(left) => {
@@ -2060,10 +2274,82 @@ mod failing_caches {
 #[cfg(test)]
 mod uv_layout_tests {
     use super::*;
+    use serde_json::json;
+    use texturecraft_geom::glam::{Vec3, Vec4};
+
+    #[test]
+    fn triangles_sharing_vertices_on_a_tile_border_map_into_their_own_tiles_and_keep_their_tangents() {
+        // The middle vertex column lies on the border of tiles 1001 and 1002, and both tiles use it
+        let mut mesh = texturecraft_geom::primitives::plane(1.0, 2);
+        for uv in &mut mesh.uvs {
+            uv.x *= 2.0;
+        }
+
+        // Tangents a recomputation would not give
+        mesh.tangents.fill(Vec4::new(0.0, 1.0, 0.0, -1.0));
+
+        let mut session = Session::new_project("Two tiles", mesh, "builtin:test", None, 256).unwrap();
+        crate::execute(&mut session, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": 128})).unwrap();
+
+        let set = &session.doc.project.texture_sets[0];
+        let grid = set.tile_grid().unwrap();
+        assert_eq!(session.mesh.triangle_count(), session.source.triangle_count());
+        for triangle in 0..session.source.triangle_count() {
+            let uvs = session.source.tri(triangle).unwrap().map(|vertex| session.source.uvs[vertex]);
+            let centroid = uvs.iter().sum::<Vec2>() / 3.0;
+            let mapped = session.mesh.tri(triangle).unwrap().map(|vertex| session.mesh.uvs[vertex]);
+            assert_eq!(mapped, uvs.map(|uv| Vec2::from(set.to_atlas(&grid, centroid.to_array(), uv.to_array()))), "triangle {triangle}");
+        }
+        assert!(session.mesh.tangents.iter().all(|tangent| *tangent == session.source.tangents[0]));
+    }
+
+    #[test]
+    fn a_tiled_set_of_a_material_the_mesh_lacks_leaves_the_mesh_as_it_is() {
+        let source = Arc::new(texturecraft_geom::primitives::plane(1.0, 1));
+        let mut project = Project::new("Missing", "builtin:test");
+        let mut set = TextureSet::new("Missing", source.materials.len(), 256);
+        set.uv_tiles = vec![1001, 1002];
+        project.texture_sets.push(set);
+
+        assert!(Arc::ptr_eq(&tiled_mesh(&source, &project).unwrap(), &source));
+    }
+
+    #[test]
+    fn a_failed_tile_resize_leaves_tool_coordinates_in_the_restored_layout() {
+        // Stretch a generated plane's UVs across two tiles
+        let mut mesh = texturecraft_geom::primitives::plane(1.0, 2);
+        for uv in &mut mesh.uvs {
+            uv.x *= 2.0;
+        }
+
+        let mut session = Session::new_project("Two tiles", mesh, "builtin:test", None, 256).unwrap();
+        let path_point = Vec3::new(0.75, 0.5, 0.0);
+        let clone_source = CloneSource { uv: [0.75, 0.5], offset: Some([0.5, 0.25]) };
+        session.tool.path.push(path_point, true);
+        session.tool.clone_source = Some(clone_source);
+        let resize = json!({"tile": 1002, "resolution": 128});
+
+        failing_caches::fail_next();
+        let error = crate::execute(&mut session, "textureSet.tile.resolution", &resize).unwrap_err();
+
+        assert!(error.to_string().contains("Not enough memory (injected)"));
+        assert_eq!(session.doc.project.texture_sets[0].tile_resolution(1002), 256);
+        assert_eq!(
+            (session.tool.path.points[0], session.tool.clone_source),
+            (path_point, Some(clone_source)),
+            "the failed resize must preserve both tool coordinates and the clone offset"
+        );
+        assert!(!session.can_undo(), "the failed resize did not add an undo step");
+
+        crate::execute(&mut session, "textureSet.tile.resolution", &resize).unwrap();
+
+        assert_eq!(session.tool.path.points[0], Vec3::new(0.625, 0.25, 0.0));
+        assert_eq!(session.tool.clone_source, Some(CloneSource { uv: [0.625, 0.25], offset: Some([0.375, 0.0]) }));
+    }
 
     #[test]
     fn failed_history_resize_preserves_saved_state_and_can_retry() {
-        let mut session = Session::new_project("Resize", texturecraft_geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+        let mut session = Session::new_project("Resize", texturecraft_geom::primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap();
         session
             .edit("Resize", |session| {
                 session.doc.project.texture_set_mut(0)?.set_size(256, 256);
@@ -2088,7 +2374,8 @@ mod uv_layout_tests {
     /// A set that runs out of memory after another set's new cache was built leaves the mesh and every cache as they were
     #[test]
     fn a_layout_change_that_runs_out_of_memory_keeps_the_old_mesh_and_caches() {
-        let mut session = Session::new_project("Two sets", texturecraft_geom::primitives::material_ball(), "builtin:material_ball", None, 128).unwrap();
+        let mut session =
+            Session::new_project("Two sets", texturecraft_geom::primitives::material_ball().unwrap(), "builtin:material_ball", None, 128).unwrap();
 
         assert_eq!(session.caches.len(), 2);
         let before = session.doc.project.clone();

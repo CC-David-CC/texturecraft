@@ -168,7 +168,7 @@ fn malformed_high_poly_input_errors_cleanly() {
 
 #[test]
 fn bake_settings_apply_atomically() {
-    let mut session = Session::new_project("t", primitives::material_ball(), "builtin:material_ball", None, 256).unwrap();
+    let mut session = Session::new_project("t", primitives::material_ball().unwrap(), "builtin:material_ball", None, 256).unwrap();
     let result = execute(&mut session, "bake.settings", &json!({ "ts": "all", "antialiasing": 4, "maps": ["bentNormal", "opacity"] })).unwrap();
     assert_eq!(result.as_array().map(Vec::len), Some(2));
 
@@ -244,7 +244,7 @@ fn current_ui_parameters_preserve_nested_model_settings() {
 fn complete_model_edits_round_trip_and_preserve_texture_set_selection() {
     use texturecraft_core::{BakeResolution, HeightNormalization, IdColorGenerator, IdColorSource};
 
-    let mut session = Session::new_project("t", primitives::material_ball(), "builtin:material_ball", None, 256).unwrap();
+    let mut session = Session::new_project("t", primitives::material_ball().unwrap(), "builtin:material_ball", None, 256).unwrap();
     execute(&mut session, "bake.settings", &json!({"ts": 1, "enabled": false})).unwrap();
     let mut model = session.doc.project.texture_sets[0].bake.clone();
     model.common.resolution_height = Some(BakeResolution::R512);
@@ -269,7 +269,7 @@ fn complete_model_edits_round_trip_and_preserve_texture_set_selection() {
 
 #[test]
 fn invalid_model_edits_leave_all_texture_sets_unchanged() {
-    let mut session = Session::new_project("t", primitives::material_ball(), "builtin:material_ball", None, 256).unwrap();
+    let mut session = Session::new_project("t", primitives::material_ball().unwrap(), "builtin:material_ball", None, 256).unwrap();
     let before = session.doc.project.clone();
     let model = json!(before.texture_sets[0].bake);
     for (path, invalid_value) in [

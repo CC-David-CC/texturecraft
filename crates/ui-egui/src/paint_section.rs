@@ -1,6 +1,6 @@
 //! The sections of a paint tool's Properties, each with its jump tab
 
-use egui_phosphor::regular as ic;
+use craft::behavior::IconId;
 
 use crate::i18n::tr;
 
@@ -37,14 +37,14 @@ impl PaintSection {
         }
     }
 
-    /// The tab's icon
-    pub(crate) fn icon(self) -> &'static str {
-        match self {
-            PaintSection::Brush => ic::PAINT_BRUSH,
-            PaintSection::Alpha => ic::CIRCLE_HALF,
-            PaintSection::Stencil => ic::FRAME_CORNERS,
-            PaintSection::Material => ic::SPHERE,
-            PaintSection::Grayscale => ic::SQUARE_HALF,
-        }
+    /// The tab's icon, a catalog id
+    pub(crate) fn icon(self) -> IconId {
+        IconId::new(match self {
+            PaintSection::Brush => "brush",
+            PaintSection::Alpha => "contrast",
+            PaintSection::Stencil => "artboard",
+            PaintSection::Material => "sphere",
+            PaintSection::Grayscale => "square_half",
+        })
     }
 }

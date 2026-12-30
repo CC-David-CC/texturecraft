@@ -4,7 +4,6 @@ use egui::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use texturecraft_ui_egui::TextureCraftApp;
-use texturecraft_ui_egui::docking::Panel;
 
 const WINDOW_SIZE: egui::Vec2 = egui::vec2(1600.0, 960.0);
 
@@ -24,10 +23,13 @@ fn display_picks_the_tone_mapping_from_a_dropdown() {
         .build_eframe(|cc| TextureCraftApp::new(cc, session));
     // The labels below are English; a first run would speak the system's language
     harness.state_mut().ui.prefs.language = "en".into();
-    harness.state_mut().ui.dock.focus(Panel::Display);
+    harness.run_steps(STARTUP_FRAMES);
+    // Display Settings sits in the icon column: Window ▸ Views shows it in its flyout
+    let ctx = harness.ctx.clone();
+    texturecraft_ui_egui::menus::invoke(harness.state_mut(), &ctx, "ui.view.display");
     harness.run_steps(STARTUP_FRAMES);
 
-    let tone_mapping = harness.get_all_by_role(Role::ComboBox).find(|combo| combo.accesskit_node().value().as_deref() == Some("ACES filmic"));
-    assert!(tone_mapping.is_some(), "the tone mapping is a dropdown showing ACES filmic");
+    let tone_mapping = harness.get_by_role_and_label(Role::ComboBox, "Tone mapping");
+    assert_eq!(tone_mapping.accesskit_node().value().as_deref(), Some("ACES filmic"), "the tone mapping is a dropdown showing ACES filmic");
     assert!(harness.query_by_label("Ambient occlusion intensity").is_none(), "the AO intensity is in Shader Settings");
 }

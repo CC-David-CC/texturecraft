@@ -56,6 +56,6 @@ mod tests {
         assert!(first_saved && second_saved, "the second save gets its own file");
         assert!(texturecraft_engine::formats::load_project_bytes(&bytes).is_ok(), "the file is a project container");
         assert!(app.library.is_none(), "the shelf rescans the library");
-        assert_eq!(app.toasts.len(), 2, "each save says where it went");
+        assert_eq!(app.notices.shown().len(), 2, "each save says where it went");
     }
 }

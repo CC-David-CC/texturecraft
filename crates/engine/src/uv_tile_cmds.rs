@@ -152,6 +152,22 @@ pub(crate) fn relayout(doc: &mut Document, ts: usize, old: &TextureSet, log: &mu
     crate::layer_ops::map_set_images(doc, ts, |image, empty| remap_image(image, new_size, empty, &texel, &tiles, true));
     remap_bake_paint(doc, ts, old, &new, &map)?;
 
+    // Path handles use the same packed coordinates as their rasterized preview
+    let (before, after) = (old.block_scales(), new.block_scales());
+    if old.uv_tiles == new.uv_tiles && before.layout().2 != after.layout().2 {
+        for (id, _) in doc.project.walk(ts) {
+            let Some(layer) = doc.project.layers.get_mut(&id) else { continue };
+            for effect in layer.mask.iter_mut().flat_map(|m| &mut m.effects).chain(&mut layer.content_effects) {
+                let texturecraft_core::EffectKind::Path(paths) = &mut effect.kind else { continue };
+                for point in paths.iter_mut().filter(|path| path.uv).flat_map(|path| &mut path.points) {
+                    let uv = [point[0], point[1]];
+                    let next = after.atlas_uv(before.view_uv(uv, uv));
+                    point[..2].copy_from_slice(&next);
+                }
+            }
+        }
+    }
+
     if old.uv_tiles != new.uv_tiles
         && let Some(baked) = doc.baked.get(&ts)
     {
@@ -295,6 +311,146 @@ mod tests {
         assert_eq!(s.doc.project.texture_sets[0].uv_tiles, vec![1001, 1002]);
         s.update();
         s
+    }
+
+    #[test]
+    fn mixed_tile_strokes_follow_the_pointer_and_keep_the_same_width_across_the_seam() {
+        use texturecraft_geom::glam::Vec2;
+
+        for right in [128u32, 512] {
+            let mut session = udim_session();
+            execute(&mut session, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": right})).unwrap();
+            session.update();
+            let block = 256.max(right);
+            let size = Vec2::new((2 * block) as f32, block as f32);
+            let left_center = Vec2::splat(128.0) / size;
+            let right_center = Vec2::new((block + right / 2) as f32, (right / 2) as f32) / size;
+            session.tool.brush.size = 0.025;
+            session.tool.brush.hardness = 1.0;
+
+            session.stroke_uv_points(&[left_center, right_center]).unwrap();
+
+            let id = session.doc.project.texture_sets[0].stack[0];
+            let image = session.doc.pixels.layer(id, Channel::BaseColor).unwrap();
+            for (origin, side, from, to) in [(0, 256, 128, 256), (block, right, 0, right / 2)] {
+                for x in from..to {
+                    let alpha = |y| image.get(origin + x, y)[3];
+                    assert!(alpha(side / 2) > 0, "gap at {origin}+{x} with right tile {right}");
+                    assert!(alpha(side / 2 + side / 16) > 0, "too thin at {origin}+{x} with right tile {right}");
+                    assert_eq!(alpha(side / 2 + side / 8), 0, "too wide at {origin}+{x} with right tile {right}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_tile_vertices_and_picks_agree_on_full_squares() {
+        for right in [128u32, 512] {
+            let mut session = udim_session();
+            assert!(session.uv_view_vertices().is_none());
+            let original = session.mesh.uvs.clone();
+
+            execute(&mut session, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": right})).unwrap();
+            let vertices = session.uv_view_vertices().unwrap();
+
+            assert_eq!(vertices.len(), original.len());
+            for ((vertex, expected), packed) in vertices.iter().zip(original).zip(&session.mesh.uvs) {
+                assert_eq!(*vertex, [expected.x, expected.y, packed.x, packed.y]);
+            }
+
+            let layout = session.doc.project.texture_sets[0].block_scales();
+            for view in [[0.375, 0.75], [0.875, 0.75]] {
+                let packed = layout.atlas_uv(view);
+                assert_eq!(layout.view_uv(packed, packed), view);
+                assert!(vertices.contains(&[view[0], view[1], packed[0], packed[1]]));
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_tile_resolution_keeps_stored_path_handles_under_the_pointer() {
+        let mut session = udim_session();
+        execute(&mut session, "tool.path", &json!({"uvPoints": [[0.75, 0.5], [0.875, 0.5]], "commit": true})).unwrap();
+        let first =
+            |session: &Session| session.doc.project.layers.values().flat_map(|l| &l.content_effects).find_map(|e| session.paths(e.id)).unwrap()[0].points[0];
+        assert_eq!(first(&session), [0.75, 0.5, 0.0]);
+
+        execute(&mut session, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": 128})).unwrap();
+        assert_eq!(first(&session), [0.625, 0.25, 0.0]);
+
+        execute(&mut session, "textureSet.resolution", &json!({"resolution": 512})).unwrap();
+        assert_eq!(first(&session), [0.5625, 0.125, 0.0]);
+
+        session.undo().unwrap();
+        assert_eq!(first(&session), [0.625, 0.25, 0.0]);
+
+        session.undo().unwrap();
+        assert_eq!(first(&session), [0.75, 0.5, 0.0]);
+    }
+
+    #[test]
+    fn mixed_tile_bake_paint_and_clone_marker_follow_the_view() {
+        use texturecraft_geom::glam::Vec2;
+
+        let mut session = udim_session();
+        execute(&mut session, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": 128})).unwrap();
+
+        execute(&mut session, "bake.skew.paint", &json!({"points": [[0.25, 0.5], [0.625, 0.25]], "radius": 0.04, "size": 512, "hardness": 1.0})).unwrap();
+
+        let map = &session.doc.bake_paint[&(0, texturecraft_core::BakePaintTarget::Skew)];
+        assert!(map.sample(Vec2::new(0.49, 0.5)) > 0.9);
+        assert!(map.sample(Vec2::new(0.505, 0.25)) > 0.9);
+        assert_eq!(map.sample(Vec2::new(0.625, 0.31)), 0.0);
+
+        session.tool.clone_source = Some(crate::session::CloneSource { uv: [0.25, 0.5], offset: Some([-0.375, 0.25]) });
+        assert_eq!(session.clone_source_marker_uv(Some(Vec2::new(0.6875, 0.25))), Some(Vec2::new(0.375, 0.5)));
+    }
+
+    fn smudge_across_seam(session: &mut Session, white: (u32, u32), centers: [f32; 2]) -> &TileImage {
+        use texturecraft_geom::glam::Vec2;
+
+        paint_all(session, 0);
+        let set = &session.doc.project.texture_sets[0];
+        let layer = set.stack[0];
+        let size = set.size();
+        let image = session.doc.pixels.layer_mut(layer, Channel::BaseColor, size);
+        image.set(white.0, white.1, &[u16::MAX; 4]);
+
+        session.tool.tool = crate::Tool::Smudge;
+        session.tool.brush.size = 16.0 / (2.0 * size.0 as f32);
+        session.tool.brush.spacing = 0.125;
+        session.tool.brush.hardness = 1.0;
+        session.tool.smudge_strength = 1.0;
+        let layout = set.block_scales();
+        let points = centers.map(|x| Vec2::from_array(layout.atlas_uv([x / size.0 as f32, 0.5])));
+
+        session.stroke_uv_points(&points).unwrap();
+        session.doc.pixels.layer(layer, Channel::BaseColor).unwrap()
+    }
+
+    #[test]
+    fn equal_tile_overrides_preserve_smudge_across_the_seam() {
+        let mut session = udim_session();
+        for tile in [1001, 1002] {
+            execute(&mut session, "textureSet.tile.resolution", &json!({"tile": tile, "resolution": 128})).unwrap();
+        }
+
+        // Only the second dab reaches the neighboring tile
+        let image = smudge_across_seam(&mut session, (124, 64), [112.0, 116.0]);
+
+        assert!(image.get(128, 64)[0] > 0, "a uniform atlas carries the white pickup across the boundary");
+        assert!(session.uv_view_vertices().is_none(), "uniform tiles use the existing mesh buffer");
+    }
+
+    #[test]
+    fn mixed_tile_smudge_uses_the_previous_dab_at_the_seam() {
+        let mut session = udim_session();
+        execute(&mut session, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": 128})).unwrap();
+
+        let image = smudge_across_seam(&mut session, (249, 129), [252.0, 256.0]);
+
+        assert!(image.get(253, 129)[0] > 0, "the left tile deposited its white pickup");
+        assert_eq!(image.get(256, 64)[0], 0, "the right tile sampled black before the left tile's deposit");
     }
 
     /// Paint a constant value over every covered texel of layer `id` (base color).

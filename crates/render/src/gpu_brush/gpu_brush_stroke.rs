@@ -132,9 +132,11 @@ impl GpuBrushStroke {
             let center = stamp.center * size;
             let radius = stamp.radius * size.x;
             let (sin, cos) = stamp.angle.to_radians().sin_cos();
+            let clip = stamp.clip.unwrap_or([0, 0, self.input.uv.width, self.input.uv.height]).map(|v| v as f32);
             let dab = Dab {
                 center: [center.x, center.y, 0.0, radius],
-                normal: [0.0; 4],
+                // UV dabs reuse the normal's slots for tile bounds
+                normal: clip,
                 tangent: [cos, sin, 0.0, stamp.flow],
                 bitangent: [0.0, 0.0, 0.0, stamp.hardness],
                 seed: stamp.seed,
@@ -143,7 +145,9 @@ impl GpuBrushStroke {
                 to_source: [[0.0; 4]; 3],
             };
             let reach = Vec2::splat(radius * Stamp::PLANAR_RADIUS_SCALE);
-            let touched: Tiles = covered_tiles(center - reach, center + reach, size).collect();
+            let lower = (center - reach).max(Vec2::new(clip[0], clip[1]));
+            let upper = (center + reach).min(Vec2::new(clip[2], clip[3]));
+            let touched: Tiles = covered_tiles(lower, upper, size).collect();
             batch.push(dab, touched, stamp.source);
         }
 

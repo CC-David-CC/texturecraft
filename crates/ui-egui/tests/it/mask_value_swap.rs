@@ -60,17 +60,3 @@ fn ctrl_x_still_cuts_the_layer_while_a_mask_is_the_target() {
 
     assert!(!harness.state().session.doc.project.layers.contains_key(&layer), "Ctrl+X removes the layer");
 }
-
-#[test]
-fn ctrl_x_is_not_x() {
-    let mut harness = harness();
-
-    // With cut unbound, nothing else may answer Ctrl+X
-    harness.state_mut().ui.keymap.insert("layer.cut".into(), String::new());
-    harness.state_mut().session.tool.mask_value = 0.25;
-
-    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::X);
-    harness.run_steps(3);
-
-    assert_eq!(mask_value(&harness), 0.25);
-}

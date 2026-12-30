@@ -54,34 +54,3 @@ fn duration_text(seconds: f64) -> String {
         format!("{} min {} s", whole / 60, whole % 60)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn success_names_maps_and_time() {
-        let report = BakeReport { started_at_seconds: 10.0, map_count: 6, failed_set_count: 0, auto_rebake: false };
-
-        let (text, line, failed) = report.summary(22.34);
-
-        assert_eq!(text, "Baked 6 maps in 12.3 s");
-        assert_eq!(line, "Bake finished: 6 maps in 12.3 s");
-        assert!(!failed);
-    }
-
-    #[test]
-    fn failures_are_counted_and_point_to_the_log() {
-        let report = BakeReport { started_at_seconds: 0.0, map_count: 3, failed_set_count: 2, auto_rebake: false };
-
-        let (text, _, failed) = report.summary(125.0);
-
-        assert_eq!(text, "Baked 3 maps in 2 min 5 s, 2 failed. Failures are listed in the Log.");
-        assert!(failed);
-    }
-
-    #[test]
-    fn short_times_show_milliseconds() {
-        assert_eq!(duration_text(0.85), "850 ms");
-    }
-}

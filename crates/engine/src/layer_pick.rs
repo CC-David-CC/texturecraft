@@ -1,7 +1,7 @@
 //! Picking a layer on the mesh (R + click in the viewport, `layer.layersAt` and `layer.pickAt`): the layers laying something down where the mesh is clicked, and selecting one of them
 
 use texturecraft_core::{Channel, LayerId, LayerKind};
-use texturecraft_geom::glam::Vec2;
+use texturecraft_geom::{glam::Vec2, texel_at};
 use texturecraft_paint::{PickCtx, stroke::pick_filtered};
 
 use crate::session::ViewMode;
@@ -29,9 +29,7 @@ impl Session {
         };
 
         let cache = self.caches.get(ts)?;
-        let (width, height) = (cache.size.0 as f32, cache.size.1 as f32);
-        let texel = ((hit.uv.x * width).clamp(0.0, width - 1.0) as u32, (hit.uv.y * height).clamp(0.0, height - 1.0) as u32);
-        Some((ts, texel))
+        Some((ts, texel_at(hit.uv, cache.size)))
     }
 
     /// The layers laying something down at `texel` of texture set `ts` in the shown channels (every channel outside a single-channel view), top first, each with the channels it changes there

@@ -2,7 +2,7 @@
 
 use std::io::Read as _;
 
-use craft_usd::scene::{Budget, Prop, SceneError, UsdAttr, UsdLayer, UsdPrim, UsdValue, Val, read_layer, read_layer_with_budget, write_usda, write_usdc};
+use craft::usd::scene::{Budget, Prop, SceneError, UsdAttr, UsdLayer, UsdPrim, UsdValue, Val, read_layer, read_layer_with_budget, write_usda, write_usdc};
 use texturecraft_geom::Mesh;
 use texturecraft_geom::glam::{Vec2, Vec3, Vec4};
 
@@ -707,7 +707,7 @@ def Xform "Root"
 }
 "#;
     let albedo = png([200, 10, 10]);
-    let mut writer = craft_zip::Writer::new();
+    let mut writer = craft::zip::Writer::new();
     writer.add_stored_aligned("sub/scene.usda", usda.as_bytes(), 64).unwrap();
     writer.add_stored_aligned("sub/tex/albedo.png", &albedo, 64).unwrap();
     let pkg = writer.finish().unwrap();

@@ -1,31 +1,27 @@
-use egui::collapsing_header::CollapsingState;
-use egui::{Rect, Ui, vec2};
-use egui_phosphor::regular as icon;
+//! The Baking Visualization card in the top-start corner of bake mode's 3D view
+
+use craft::behavior::cursor::IconId;
+use craft::color_ui::ui::{ColorPopover, ColorPopoverKind, PickedColor, ScreenPickGesture};
+use craft::theme::Srgba;
+use craft::ui::buttons::{IconButton, ToggleButton};
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, BodyCx, Entry, FieldLayout, LeastWidth, Props as _, Show, ShowContainer, Sizing};
+use craft::ui::form::{Field, FieldDecimals, Help, SliderField};
+use craft::ui::layout::Placed;
+use craft::ui::layout_components::Stack;
+use craft::ui::pickers::Select;
+use craft::ui::sections::{Panel, Section};
+use egui::Ui;
 use texturecraft_engine::core::{BakeResolution, BakedMap};
 use texturecraft_render::BakeOverlay;
 
 use super::BakeVisualizationToggles;
 use super::map_preview_fold::MapPreviewFold;
-use super::section_opening::SectionOpening;
 use crate::TextureCraftApp;
 use crate::i18n::{n_, tr, trf};
-use crate::screen_color_pick::eyedropper;
-use crate::theme::Tokens;
-use crate::widgets::{color_swatch, combo, icon_button, section_chevron, slider};
-
-/// The panel's width and its gap from the 3D view's top-left corner
-const PANEL_WIDTH: f32 = 280.0;
-const PANEL_MARGIN: f32 = 12.0;
-
-/// Opacity of the panel's backing
-const PANEL_OPACITY: f32 = 0.92;
-
-/// Size of the panel's eye button, and of the smaller buttons on its rows
-const EYE_BUTTON_SIZE: f32 = 22.0;
-const ROW_BUTTON_SIZE: f32 = 18.0;
-
-/// Width of an overlay's color swatch
-const SWATCH_WIDTH: f32 = 44.0;
+// PLAN: assumed path of ct.A2's `picker_setup` and `take_picked` (controls-w9).
+use crate::color_bar::{picker_setup, take_picked};
+use crate::state::BakeCardSections;
 
 /// The map preview's sizes and how the list names them
 const PREVIEW_SIZES: [(BakeResolution, &str); 4] =
@@ -41,205 +37,304 @@ const QUALITIES: [(u32, &str); 6] = [
     (256, n_("Ultra (256 spp)")),
 ];
 
-/// The Baking Visualization panel in the top-left corner of bake mode's 3D view `view`
-pub(crate) fn bake_visualization_panel(app: &mut TextureCraftApp, ui: &Ui, view: Rect) {
-    let matching_error_applies = super::matching_error_applies(&app.session);
-    let (shown, selected) = (app.live_preview.shown(), super::live_preview::map_settings_shown(app).map(|target| target.map));
-    let toggles = &mut app.ui.bake_visualization;
-    let tokens = Tokens::get(ui.ctx());
-    egui::Area::new(ui.scope_id().with("bake_visualization_panel")).fixed_pos(view.left_top() + vec2(PANEL_MARGIN, PANEL_MARGIN)).constrain_to(view).show(
-        ui.ctx(),
-        |ui| {
-            // Its own backing, so the panel reads in every theme over whatever the 3D view shows
-            egui::Frame::popup(ui.style()).fill(tokens.panel.gamma_multiply(PANEL_OPACITY)).show(ui, |ui| {
-                ui.set_width(PANEL_WIDTH);
-
-                // New section IDs keep legacy fold states separate
-                let mut collapsing_state = CollapsingState::load_with_default_open(ui.ctx(), ui.make_persistent_id("baking_visualization_open"), true);
-                if header(ui, toggles, collapsing_state.is_open()).clicked() {
-                    collapsing_state.toggle(ui);
-                }
-
-                collapsing_state.show_body_unindented(ui, |ui| sections(ui, toggles, matching_error_applies, shown, selected));
-            });
-        },
-    );
+/// The overlays that have a colour, each the owner of its own screen pick
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Overlay {
+    HighPoly,
+    MatchingError,
+    CageSurface,
+    CageWire,
+    MissingSeams,
+    ProjectMesh,
 }
 
-/// The panel's sections below its header; the Matching Error row greys unless `matching_error_applies`
-fn sections(ui: &mut Ui, toggles: &mut BakeVisualizationToggles, matching_error_applies: bool, shown: Option<BakedMap>, selected: Option<BakedMap>) {
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut toggles.selected_set_only, tr("Show for Selected Texture Set Only"));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(egui::RichText::new(icon::INFO).color(Tokens::get(ui.ctx()).text_dim))
-                .on_hover_text(tr("Only the cage and the high poly meshes of the selected texture set show."));
+impl Overlay {
+    const ALL: [Overlay; 6] = [Overlay::HighPoly, Overlay::MatchingError, Overlay::CageSurface, Overlay::CageWire, Overlay::MissingSeams, Overlay::ProjectMesh];
+
+    /// The key the overlay's screen pick is asked and answered under
+    fn id(self) -> &'static str {
+        match self {
+            Overlay::HighPoly => "bake_high_poly_color",
+            Overlay::MatchingError => "bake_matching_error_color",
+            Overlay::CageSurface => "bake_cage_surface_color",
+            Overlay::CageWire => "bake_cage_wire_color",
+            Overlay::MissingSeams => "bake_missing_seam_color",
+            Overlay::ProjectMesh => "bake_project_mesh_color",
+        }
+    }
+
+    /// The overlay's English name, as the row shows it
+    fn label(self) -> &'static str {
+        match self {
+            Overlay::HighPoly => "Mesh",
+            Overlay::MatchingError => "Matching Error",
+            Overlay::CageSurface => "Cage Surface",
+            Overlay::CageWire => "Cage Wireframe",
+            Overlay::MissingSeams => "Missing Seams on Hard Edges",
+            Overlay::ProjectMesh => "Project Mesh",
+        }
+    }
+
+    /// The overlay's settings in `toggles`
+    fn slot(self, toggles: &mut BakeVisualizationToggles) -> &mut BakeOverlay {
+        match self {
+            Overlay::HighPoly => &mut toggles.high_poly_mesh,
+            Overlay::MatchingError => &mut toggles.matching_error,
+            Overlay::CageSurface => &mut toggles.cage_surface,
+            Overlay::CageWire => &mut toggles.cage_wire,
+            Overlay::MissingSeams => &mut toggles.missing_seams,
+            Overlay::ProjectMesh => &mut toggles.project_mesh,
+        }
+    }
+}
+
+/// What the card changed in a pass: the settings and fold states it edited, and the overlay whose eyedropper was pressed
+// PLAN: the contract names an enum; a pass can report an edit and an arm together, so it is a struct.
+pub(crate) struct CardEdit {
+    toggles: Option<BakeVisualizationToggles>,
+    sections: Option<BakeCardSections>,
+    arm: Option<Overlay>,
+}
+
+impl CardEdit {
+    /// Writes the edited copies back and arms the screen pick of the overlay whose eyedropper was pressed.
+    pub(crate) fn apply(self, app: &mut TextureCraftApp) {
+        if let Some(toggles) = self.toggles {
+            app.ui.bake_visualization = toggles;
+        }
+        if let Some(sections) = self.sections {
+            app.ui.bake_card = sections;
+        }
+        if let Some(overlay) = self.arm {
+            app.screen_pick.arm(overlay.id());
+        }
+    }
+}
+
+/// Writes the colours the eyedropper answered into the overlays, before the card is built, so it shows them in the same pass
+pub(crate) fn take_picks(app: &mut TextureCraftApp) {
+    for overlay in Overlay::ALL {
+        if let Some(color) = take_picked(app, overlay.id()) {
+            overlay.slot(&mut app.ui.bake_visualization).color = color;
+        }
+    }
+}
+
+/// What the card reads of the app besides its two copies
+#[derive(Clone, Copy)]
+struct Inputs {
+    matching_error_applies: bool,
+    shown: Option<BakedMap>,
+    selected: Option<BakedMap>,
+    space: craft::color_ui::ui::ShownSpace,
+    model: Option<&'static str>,
+}
+
+/// The Baking Visualization card for the top-start corner of the 3D view; its edits leave in `out`
+pub(crate) fn card<'c>(app: &'c TextureCraftApp, out: &'c mut Option<CardEdit>) -> Option<Placed<'c>> {
+    let mut toggles = app.ui.bake_visualization;
+    let mut sections = app.ui.bake_card.clone();
+    let inputs = Inputs {
+        matching_error_applies: super::matching_error_applies(&app.session),
+        shown: app.live_preview.shown(),
+        selected: super::live_preview::map_settings_shown(app).map(|target| target.map),
+        space: app.picker_space,
+        model: app.picker_model,
+    };
+    let body = move |ui: &mut Ui, _: &mut BodyCx<'_>| {
+        // A column of settings as wide as a dock column, as the reference's card kept one width: its rows fill the
+        // width they are given, so without it the card would measure as the whole view and the corner would drop it
+        let arm = Stack::new().width(LeastWidth::DockColumn).show(ui, |ui, _| card_body(ui, &mut toggles, &mut sections, inputs)).inner.flatten();
+        let edit = CardEdit {
+            toggles: (toggles != app.ui.bake_visualization).then_some(toggles),
+            sections: (sections != app.ui.bake_card).then(|| sections.clone()),
+            arm,
+        };
+        (edit.toggles.is_some() || edit.sections.is_some() || edit.arm.is_some()).then_some(edit)
+    };
+    // As wide and tall as its content; where the view is shorter than the card, the furniture gives it the room left
+    // and it scrolls there
+    let panel = Panel::new(tr("Baking Visualization")).framed().sizing(Sizing::Content);
+    Some(Placed::container_with_output("bake_card", panel, body, out))
+}
+
+/// The card's outer section with the eye; returns the overlay whose eyedropper was pressed
+fn card_body(ui: &mut Ui, toggles: &mut BakeVisualizationToggles, sections: &mut BakeCardSections, inputs: Inputs) -> Option<Overlay> {
+    let mut arm = None;
+    let mut hide = toggles.hide_baking_meshes;
+    let BakeCardSections { card, high_poly, cage, seams, project_mesh, neutral, map_preview, fold } = sections;
+    let mut opens = Opens { high_poly, cage, seams, project_mesh, neutral, map_preview, fold };
+
+    Section::new(tr("Baking Visualization"))
+        .open(Bind::bound(card))
+        .controls(|ui, _| {
+            ToggleButton::new(tr("Hide Baking Meshes"), Bind::bound(&mut hide)).icon(IconId::new("eye_slash")).icon_only().show(ui);
+        })
+        .show(ui, |ui, _| {
+            sections_body(ui, toggles, &mut opens, inputs, &mut arm);
         });
-    });
+    if hide != toggles.hide_baking_meshes {
+        toggles.toggle_hiding();
+    }
+    arm
+}
+
+/// The fold states of the card's inner sections
+struct Opens<'a> {
+    high_poly: &'a mut bool,
+    cage: &'a mut bool,
+    seams: &'a mut bool,
+    project_mesh: &'a mut bool,
+    neutral: &'a mut bool,
+    map_preview: &'a mut bool,
+    fold: &'a mut MapPreviewFold,
+}
+
+/// The card's sections below its header; the Matching Error row greys unless `matching_error_applies`
+fn sections_body(ui: &mut Ui, toggles: &mut BakeVisualizationToggles, opens: &mut Opens<'_>, inputs: Inputs, arm: &mut Option<Overlay>) {
+    Field::new(tr("Show for Selected Texture Set Only"))
+        .layout(FieldLayout::After)
+        .help(Help::Text(tr("Only the cage and the high poly meshes of the selected texture set show.").into()))
+        .show(ui, |ui, _| {
+            Checkbox::new(Bind::bound(&mut toggles.selected_set_only)).show(ui);
+        });
 
     // The eye greys what it hides, and holds the project mesh shown
     let meshes_editable = !toggles.hide_baking_meshes;
-    if collapsible(ui, "high_poly", tr("High Definition Mesh (HP)"), SectionOpening::Open, true, meshes_editable, |ui| {
-        overlay_row(ui, "bake_high_poly_color", tr("Mesh"), &mut toggles.high_poly_mesh);
-        ui.add_enabled_ui(matching_error_applies, |ui| overlay_row(ui, "bake_matching_error_color", tr("Matching Error"), &mut toggles.matching_error));
-    }) {
+
+    let mut reset = false;
+    section(ui, tr("High Definition Mesh (HP)"), opens.high_poly, Some(&mut reset), meshes_editable, |ui, editable| {
+        overlay_row(ui, Overlay::HighPoly, toggles, editable, inputs, arm);
+        overlay_row(ui, Overlay::MatchingError, toggles, editable && inputs.matching_error_applies, inputs, arm);
+    });
+    if reset {
         toggles.reset_high_poly();
     }
 
-    if collapsible(ui, "cage", tr("Cage"), SectionOpening::Open, true, meshes_editable, |ui| {
-        overlay_row(ui, "bake_cage_surface_color", tr("Cage Surface"), &mut toggles.cage_surface);
-        ui.add_enabled_ui(toggles.cage_surface.shown, |ui| slider(ui, tr("Cage Surface Opacity"), &mut toggles.cage_surface.opacity, 0.0..=1.0, 2));
-        overlay_row(ui, "bake_cage_wire_color", tr("Cage Wireframe"), &mut toggles.cage_wire);
-        ui.add_enabled_ui(toggles.cage_wire.shown, |ui| slider(ui, tr("Cage Wireframe Opacity"), &mut toggles.cage_wire.opacity, 0.0..=1.0, 2));
-    }) {
+    let mut reset = false;
+    section(ui, tr("Cage"), opens.cage, Some(&mut reset), meshes_editable, |ui, editable| {
+        overlay_row(ui, Overlay::CageSurface, toggles, editable, inputs, arm);
+        let on = editable && toggles.cage_surface.shown;
+        slider(ui, tr("Cage Surface Opacity"), &mut toggles.cage_surface.opacity, on);
+        overlay_row(ui, Overlay::CageWire, toggles, editable, inputs, arm);
+        let on = editable && toggles.cage_wire.shown;
+        slider(ui, tr("Cage Wireframe Opacity"), &mut toggles.cage_wire.opacity, on);
+    });
+    if reset {
         toggles.reset_cage();
     }
 
-    if collapsible(ui, "seams", tr("UV Seams"), SectionOpening::Closed, true, true, |ui| {
-        overlay_row(ui, "bake_missing_seam_color", tr("Missing Seams on Hard Edges"), &mut toggles.missing_seams);
-    }) {
+    let mut reset = false;
+    section(ui, tr("UV Seams"), opens.seams, Some(&mut reset), true, |ui, editable| {
+        overlay_row(ui, Overlay::MissingSeams, toggles, editable, inputs, arm);
+    });
+    if reset {
         toggles.reset_seams();
     }
 
-    if collapsible(ui, "project_mesh", tr("Project Mesh (LP)"), SectionOpening::Closed, true, true, |ui| {
-        ui.add_enabled_ui(meshes_editable, |ui| overlay_row(ui, "bake_project_mesh_color", tr("Project Mesh"), &mut toggles.project_mesh));
-        ui.add_enabled_ui(toggles.project_mesh.shown, |ui| {
-            collapsible(ui, "neutral_material", tr("Neutral Material"), SectionOpening::Open, false, true, |ui| neutral_material(ui, toggles))
-        });
-    }) {
+    let mut reset = false;
+    section(ui, tr("Project Mesh (LP)"), opens.project_mesh, Some(&mut reset), true, |ui, editable| {
+        overlay_row(ui, Overlay::ProjectMesh, toggles, editable && meshes_editable, inputs, arm);
+        let neutral_editable = editable && toggles.project_mesh.shown && toggles.neutral_shown;
+        section(ui, tr("Neutral Material"), opens.neutral, None, neutral_editable, |ui, editable| neutral_material(ui, &mut toggles.neutral, editable));
+    });
+    if reset {
         toggles.reset_project_mesh();
     }
 
-    map_preview_section(ui, toggles, shown, selected);
-}
-
-/// The Map Preview section: whether the selected map shows on the model, and the size it bakes at; it opens by itself while a preview shows
-fn map_preview_section(ui: &mut Ui, toggles: &mut BakeVisualizationToggles, shown: Option<BakedMap>, selected: Option<BakedMap>) {
-    let fold_id = ui.make_persistent_id("map_preview_fold");
-    let mut fold: MapPreviewFold = ui.ctx().data(|data| data.get_temp(fold_id)).unwrap_or_default();
-    let section = section_id(ui, "map_preview");
-    let mut state = CollapsingState::load_with_default_open(ui.ctx(), section, false);
-    if let Some(open) = fold.follow(shown, selected, !toggles.map_preview) {
-        state.set_open(open);
-        state.store(ui.ctx());
+    // It opens by itself while a preview shows
+    if let Some(open) = opens.fold.follow(inputs.shown, inputs.selected, !toggles.map_preview) {
+        *opens.map_preview = open;
     }
-    let open_before = state.is_open();
-
-    let reset = collapsible(ui, "map_preview", tr("Map Preview"), SectionOpening::Closed, true, true, |ui| {
-        ui.checkbox(&mut toggles.map_preview, tr("Preview the Selected Map"));
-        ui.add_enabled_ui(toggles.map_preview, |ui| {
-            let size = &mut toggles.map_preview_size;
-            let selected = PREVIEW_SIZES.iter().find(|(option, _)| option == size).map_or("", |(_, name)| *name);
-            combo(ui, tr("Resolution"), selected, |ui| {
-                for (option, name) in PREVIEW_SIZES {
-                    ui.selectable_value(size, option, name);
-                }
-            });
-        });
+    let open_before = *opens.map_preview;
+    let mut reset = false;
+    section(ui, tr("Map Preview"), opens.map_preview, Some(&mut reset), true, |ui, _| {
+        Checkbox::new(Bind::bound(&mut toggles.map_preview)).label(tr("Preview the Selected Map")).show(ui);
+        let entries: Vec<_> = PREVIEW_SIZES.iter().map(|(size, name)| Entry::new(*size, *name)).collect();
+        Select::new(tr("Resolution"), Bind::bound(&mut toggles.map_preview_size), &entries).enabled(toggles.map_preview).show(ui);
     });
-    let open_after = CollapsingState::load_with_default_open(ui.ctx(), section, false).is_open();
-    if open_after != open_before {
-        fold.toggled(open_after);
+    if *opens.map_preview != open_before {
+        opens.fold.toggled(*opens.map_preview);
     }
-    ui.ctx().data_mut(|data| data.insert_temp(fold_id, fold));
     if reset {
         toggles.reset_map_preview();
     }
 }
 
-/// The project mesh's neutral material (picked in the 3D view's view menu): its quality, roughness, metallic, occlusion strength and bent normal
-fn neutral_material(ui: &mut Ui, toggles: &mut BakeVisualizationToggles) {
-    ui.add_enabled_ui(toggles.neutral_shown, |ui| {
-        let neutral = &mut toggles.neutral;
-        let selected = QUALITIES.iter().find(|(samples, _)| *samples == neutral.samples_per_pixel).map_or("", |(_, name)| tr(name));
-        combo(ui, tr("Quality"), selected, |ui| {
-            for (samples, name) in QUALITIES {
-                ui.selectable_value(&mut neutral.samples_per_pixel, samples, tr(name));
-            }
-        });
-        slider(ui, tr("Roughness"), &mut neutral.roughness, 0.0..=1.0, 2);
-        slider(ui, tr("Metallic"), &mut neutral.metallic, 0.0..=1.0, 2);
-        slider(ui, tr("AO intensity"), &mut neutral.ao_intensity, 0.0..=1.0, 2);
-        ui.checkbox(&mut neutral.bent_normal, tr("Bent Normal"));
-        ui.add_enabled_ui(neutral.bent_normal, |ui| {
-            slider(ui, tr("Bent Normal Diffuse Amount"), &mut neutral.bent_normal_diffuse, 0.0..=1.0, 2);
-            slider(ui, tr("Bent Normal Specular Amount"), &mut neutral.bent_normal_specular, 0.0..=1.0, 2);
-        });
-    });
+/// The project mesh's neutral material (picked in the 3D view's view menu): its quality, roughness, metallic, occlusion strength and bent normal,
+/// greyed unless `editable`
+fn neutral_material(ui: &mut Ui, neutral: &mut texturecraft_render::NeutralMaterial, editable: bool) {
+    let entries: Vec<_> = QUALITIES.iter().map(|(samples, name)| Entry::new(*samples, tr(name))).collect();
+    Select::new(tr("Quality"), Bind::bound(&mut neutral.samples_per_pixel), &entries).enabled(editable).show(ui);
+    slider(ui, tr("Roughness"), &mut neutral.roughness, editable);
+    slider(ui, tr("Metallic"), &mut neutral.metallic, editable);
+    slider(ui, tr("AO intensity"), &mut neutral.ao_intensity, editable);
+    Checkbox::new(Bind::bound(&mut neutral.bent_normal)).label(tr("Bent Normal")).enabled(editable).show(ui);
+    let on = editable && neutral.bent_normal;
+    slider(ui, tr("Bent Normal Diffuse Amount"), &mut neutral.bent_normal_diffuse, on);
+    slider(ui, tr("Bent Normal Specular Amount"), &mut neutral.bent_normal_specular, on);
 }
 
-/// A section `title`, open or closed at first as `opening` says, with a reset button on its header when `resettable` and its contents greyed unless `editable`; returns whether the reset was clicked
-fn collapsible(ui: &mut Ui, id: &str, title: &str, opening: SectionOpening, resettable: bool, editable: bool, body: impl FnOnce(&mut Ui)) -> bool {
-    let tokens = Tokens::get(ui.ctx());
-    let mut collapsing_state = CollapsingState::load_with_default_open(ui.ctx(), section_id(ui, id), opening == SectionOpening::Open);
-    let (header, reset) = ui
-        .horizontal(|ui| {
-            ui.set_min_height(EYE_BUTTON_SIZE);
-            let text = egui::RichText::new(format!("{}  {title}", section_chevron(ui, collapsing_state.is_open()).text())).strong().color(tokens.text_strong);
-            let header = ui.add(egui::Label::new(text).selectable(false).sense(egui::Sense::click()));
-
-            // Dimmed while the section is closed, as the reference draws it
-            let reset = resettable.then(|| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_enabled_ui(collapsing_state.is_open() && editable, |ui| {
-                        icon_button(ui, icon::CLOCK_COUNTER_CLOCKWISE, &trf("Reset {section}", &[("section", &title)]), false, ROW_BUTTON_SIZE)
-                    })
-                    .inner
-                })
-                .inner
-            });
-            (header, reset)
-        })
-        .inner;
-    if header.clicked() {
-        collapsing_state.toggle(ui);
+/// A section `title` bound to `open`, with a reset button on its header when `reset` is given (set when it is clicked) and its contents greyed unless `editable`:
+/// `body` gets `editable` and greys its rows by it, while the header still opens and closes, as the reference's did
+fn section(ui: &mut Ui, title: &'static str, open: &mut bool, reset: Option<&mut bool>, editable: bool, mut body: impl FnMut(&mut Ui, bool)) {
+    // Dimmed while the section is closed, as the reference draws it
+    let was_open = *open;
+    let mut section = Section::new(title).open(Bind::bound(open));
+    if let Some(reset) = reset {
+        let name = trf("Reset {section}", &[("section", &title)]);
+        section = section.controls(move |ui, _| {
+            let button = IconButton::new(IconId::new("clock_counter_clockwise")).label(name.clone()).enabled(was_open && editable).show(ui);
+            if button.clicked() {
+                *reset = true;
+            }
+        });
     }
-
-    header.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
-    ui.ctx().accesskit_node_builder(header.id, |node| node.set_expanded(collapsing_state.is_open()));
-    crate::property_sheet::paint_keyboard_focus(ui, &header, &tokens);
-    collapsing_state.show_body_indented(&header, ui, |ui| {
-        ui.add_enabled_ui(editable, body);
-    });
-    reset.is_some_and(|reset| reset.clicked())
+    section.show(ui, |ui, _| body(ui, editable));
 }
 
-/// The id a section keeps its open state under
-fn section_id(ui: &Ui, id: &str) -> egui::Id {
-    ui.make_persistent_id(("baking_visualization_section", id))
+/// A slider over 0 to 1 with two decimals; `value` changes only when the slider moved it
+fn slider(ui: &mut Ui, label: &'static str, value: &mut f32, on: bool) {
+    let mut shown = f64::from(*value);
+    SliderField::new(label, Bind::bound(&mut shown), 0.0..=1.0).step(0.01).field_decimals(FieldDecimals::Fixed(2)).enabled(on).show(ui);
+    let moved = shown as f32;
+    if moved != *value {
+        *value = moved;
+    }
 }
 
-/// A checkbox for whether `overlay` shows, with its color swatch and an eyedropper for it on the right
-fn overlay_row(ui: &mut Ui, id: &str, label: &str, overlay: &mut BakeOverlay) {
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut overlay.shown, label);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_enabled_ui(overlay.shown, |ui| {
-                eyedropper(
-                    ui,
-                    ui.make_persistent_id(id),
-                    &mut overlay.color,
-                    &trf("Pick the {overlay} Color from the Screen", &[("overlay", &label)]),
-                    ROW_BUTTON_SIZE,
-                );
-                color_swatch(ui, id, &mut overlay.color, SWATCH_WIDTH);
-            });
-        });
-    });
-}
+/// A checkbox for whether `overlay` shows, with an eyedropper and the color swatch at the end of the row; `on` is whether the row is editable
+fn overlay_row(ui: &mut Ui, overlay: Overlay, toggles: &mut BakeVisualizationToggles, on: bool, inputs: Inputs, arm: &mut Option<Overlay>) {
+    let slot = overlay.slot(toggles);
+    let label = tr(overlay.label());
+    let shown = slot.shown;
+    let before = PickedColor::rgb(Srgba::from_linear_rgb(slot.color));
+    let mut picked = before;
+    let mut armed = false;
 
-/// The panel's title with a chevron showing whether the panel is `open`, and the eye that hides the baking meshes; returns the title's response
-fn header(ui: &mut Ui, toggles: &mut BakeVisualizationToggles, open: bool) -> egui::Response {
-    let tokens = Tokens::get(ui.ctx());
-    ui.horizontal(|ui| {
-        ui.set_min_height(EYE_BUTTON_SIZE);
-        let text = egui::RichText::new(format!("{}  {}", section_chevron(ui, open).text(), tr("Baking Visualization"))).color(tokens.text_strong);
-        let response = ui.add(egui::Label::new(text).selectable(false).sense(egui::Sense::click()));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if icon_button(ui, icon::EYE_SLASH, tr("Hide Baking Meshes"), toggles.hide_baking_meshes, EYE_BUTTON_SIZE).clicked() {
-                toggles.toggle_hiding();
+    Field::new(label)
+        .layout(FieldLayout::After)
+        .enabled(on)
+        .trailing(|ui, _| {
+            let pick_name = trf("Pick the {overlay} Color from the Screen", &[("overlay", &label)]);
+            if IconButton::new(IconId::new("eyedropper")).label(pick_name).enabled(shown).show(ui).clicked() {
+                armed = true;
             }
+            let swatch = trf("{overlay} Color", &[("overlay", &label)]);
+            let popover =
+                ColorPopover::new(swatch, Bind::bound(&mut picked)).kind(ColorPopoverKind::Hanging).picker(picker_setup(inputs.space, inputs.model)).show(ui);
+            if matches!(popover.screen_pick, Some(ScreenPickGesture::Clicked)) {
+                armed = true;
+            }
+        })
+        .show(ui, |ui, _| {
+            Checkbox::new(Bind::bound(&mut slot.shown)).show(ui);
         });
-        response
-    })
-    .inner
+
+    if picked.color != before.color {
+        slot.color = picked.color.to_linear_rgb();
+    }
+    if armed {
+        *arm = Some(overlay);
+    }
 }

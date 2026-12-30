@@ -53,19 +53,14 @@ impl Diagnostics {
         self.window.frames += 1;
         self.window.paint_frames += usize::from(painting);
         self.window.max_sync_cpu_ms = self.window.max_sync_cpu_ms.max(sync_cpu_ms);
-        for (count, requested) in self.window.wake.iter_mut().zip([
-            wake.composite_changed,
-            wake.display_pending,
-            wake.composite_pending,
-            wake.bake_busy,
-            wake.warmup_pending,
-            wake.camera_pending,
-        ]) {
+        for (count, requested) in
+            self.window.wake.iter_mut().zip([wake.composite_changed, wake.display_pending, wake.composite_pending, wake.warmup_pending, wake.camera_pending])
+        {
             *count += usize::from(requested);
         }
 
         const REPORT_INTERVAL_MS: f64 = 1000.0;
-        let pending = wake.composite_pending || wake.display_pending || wake.warmup_pending || wake.bake_busy;
+        let pending = wake.composite_pending || wake.display_pending || wake.warmup_pending;
         let settled = std::mem::replace(&mut self.was_pending, pending) && !pending;
         let elapsed_ms = self.last_report_ms.map_or(0.0, |previous| now - previous);
         if self.last_report_ms.is_some() && elapsed_ms < REPORT_INTERVAL_MS && !settled {
@@ -76,7 +71,7 @@ impl Diagnostics {
         let s = std::mem::take(&mut self.window);
         let [content, view, taa, unchanged, reused, unavailable] = s.draws;
         let [ineligible, cold, partial, covered, suffix] = s.layers;
-        let [changed, display, layer, bake, warm, camera] = s.wake;
+        let [changed, display, layer, warm, camera] = s.wake;
         let cache = warmup.diagnostics();
         Some(format!(
             concat!(
@@ -84,7 +79,7 @@ impl Diagnostics {
                 "sync_max_cpu_ms={:.1} apply_max_cpu_ms={:.1} render_max_cpu_ms={:.1} layer_max_queue_wall_ms={:.1} ",
                 "draw_content={} draw_view={} draw_taa={} draw_unchanged={} draw_reused={} draw_unavailable={} ",
                 "layer_ineligible={} layer_cold={} layer_partial={} layer_covered={} layer_suffix={} ",
-                "wake_layer_changed={} wake_cpu_display={} wake_layer_pending={} wake_bake={} wake_cache={} camera_wait={} ",
+                "wake_layer_changed={} wake_cpu_display={} wake_layer_pending={} wake_cache={} camera_wait={} ",
                 "cache_bytes={} {}"
             ),
             elapsed_ms,
@@ -109,7 +104,6 @@ impl Diagnostics {
             changed,
             display,
             layer,
-            bake,
             warm,
             camera,
             s.cache_bytes,

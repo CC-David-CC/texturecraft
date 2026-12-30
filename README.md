@@ -261,10 +261,12 @@ are built, signed and published. Every bundled asset is listed with its licence 
 
 ### macOS
 
+Choose `aarch64` for Apple silicon or `x86_64` for Intel wherever the filename uses `<arch>`. The `universal` download runs on either Mac.
+
 | Build | File | Notes |
 |---|---|---|
-| App, universal (Apple silicon + Intel) | `texturecraft-<ver>-macos-universal.dmg` | Signed and notarized |
-| Command-line tool, universal | `texturecraft-cli-<ver>-macos-universal.zip` | Signed and notarized; the app also carries it as `TextureCraft.app/Contents/MacOS/texturecraft-cli` |
+| App, Apple silicon or Intel | `texturecraft-<ver>-macos-<arch>.dmg` | Signed and notarized |
+| Command-line tool, Apple silicon or Intel | `texturecraft-cli-<ver>-macos-<arch>.zip` | Signed and notarized; the app also carries it as `TextureCraft.app/Contents/MacOS/texturecraft-cli` |
 
 ### Linux
 

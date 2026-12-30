@@ -61,27 +61,18 @@ fn state(harness: &Harness<'static, TextureCraftApp>, target: BakePaintTarget) -
 }
 
 #[test]
-fn each_cage_reset_item_resets_the_parameters_clears_the_strokes_or_both() {
-    let items = [("Reset Cage Parameters", (true, true)), ("Clear All Cage Paint Strokes", (false, false)), ("Reset and Clear All", (false, true))];
-    for (item, expected) in items {
-        let mut harness = harness(BakePaintTarget::Cage);
-        assert_eq!(state(&harness, BakePaintTarget::Cage), (true, false), "painted, parameters changed");
+fn each_reset_item_resets_the_parameters_clears_the_strokes_or_both() {
+    let cage = ("Cage", BakePaintTarget::Cage, ["Reset Cage Parameters", "Clear All Cage Paint Strokes"]);
+    let skew = ("Skew Correction", BakePaintTarget::Skew, ["Reset Skew Correction Parameters", "Clear All Skew Paint Strokes"]);
+    for (section, target, [reset, clear]) in [cage, skew] {
+        let items = [(reset, (true, true)), (clear, (false, false)), ("Reset and Clear All", (false, true))];
+        for (item, expected) in items {
+            let mut harness = harness(target);
+            assert_eq!(state(&harness, target), (true, false), "painted, parameters changed");
 
-        pick(&mut harness, "Cage", item);
+            pick(&mut harness, section, item);
 
-        assert_eq!(state(&harness, BakePaintTarget::Cage), expected, "{item}: (strokes kept, parameters reset)");
-    }
-}
-
-#[test]
-fn each_skew_reset_item_resets_the_parameters_clears_the_strokes_or_both() {
-    let items = [("Reset Skew Correction Parameters", (true, true)), ("Clear All Skew Paint Strokes", (false, false)), ("Reset and Clear All", (false, true))];
-    for (item, expected) in items {
-        let mut harness = harness(BakePaintTarget::Skew);
-        assert_eq!(state(&harness, BakePaintTarget::Skew), (true, false), "painted, parameters changed");
-
-        pick(&mut harness, "Skew Correction", item);
-
-        assert_eq!(state(&harness, BakePaintTarget::Skew), expected, "{item}: (strokes kept, parameters reset)");
+            assert_eq!(state(&harness, target), expected, "{section} {item}: (strokes kept, parameters reset)");
+        }
     }
 }

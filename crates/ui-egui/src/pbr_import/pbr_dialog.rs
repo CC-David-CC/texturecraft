@@ -1,7 +1,8 @@
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-/// The open import dialog.
+/// The import dialog's value: the scan and the choices made on it.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PbrDialog {
     /// `{path}` or `{files}`: where the maps come from.
     pub(super) source: Value,

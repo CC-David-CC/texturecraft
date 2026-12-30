@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use texturecraft_automation::agents;
 use texturecraft_automation::security::{client_token, server_token};
 use texturecraft_automation::{AuthorizedWorkspace, BridgeClient, DesktopPrefs, Filesystem, Headless, RenderOptions, TexturecraftMcp, rpc};
-use texturecraft_engine::formats::{MeshReport, import_mesh, import_mesh_bytes, mesh_report};
+use texturecraft_engine::formats::{self, ImportedMesh, MeshReport, import_mesh, import_mesh_bytes, mesh_report};
 
 use args::{
     BakeArgs, BatchArgs, Cli, Command, CommandsArgs, ExportArgs, InfoArgs, McpArgs, NewArgs, RenderArgs, RootArgs, RunArgs, ServeArgs, is_project, parse,
@@ -186,7 +186,7 @@ fn info(args: &InfoArgs, prefs: &DesktopPrefs, out: &mut dyn Write) -> Result<()
     let file = unicode(&args.input)?;
     if let Some(id) = file.strip_prefix("builtin:") {
         let mesh = texturecraft_engine::geom::primitives::builtin(id).ok_or_else(|| CliError::UnknownBuiltin(id.to_string()))?;
-        let report = mesh_report(&mesh);
+        let report = mesh_report(&mesh).map_err(|e| CliError::Read { path: args.input.clone(), message: e.to_string() })?;
         print(
             out,
             &json!({
@@ -209,19 +209,32 @@ fn info(args: &InfoArgs, prefs: &DesktopPrefs, out: &mut dyn Write) -> Result<()
         return Ok(());
     }
 
-    let headless = open(&args.input, None, prefs)?;
+    project_info(open(&args.input, None, prefs)?, file, out, import_mesh_bytes)
+}
+
+fn project_info(
+    mut headless: Headless,
+    file: &str,
+    out: &mut dyn Write,
+    import: impl FnOnce(&str, &[u8]) -> formats::Result<ImportedMesh>,
+) -> Result<(), CliError> {
     let mut inspection = headless.inspect();
     inspection["file"] = json!(file);
     inspection["kind"] = json!("project");
+    inspection["uv"] = Value::Null;
 
-    // The embedded mesh is re-imported for its UV report (built-in meshes have none)
-    inspection["uv"] = match &headless.session.mesh_source {
-        Some((ext, bytes)) => {
-            let mesh = import_mesh_bytes(&format!("mesh.{ext}"), bytes).map_err(|e| CliError::Read { path: args.input.clone(), message: e.to_string() })?;
-            report_json(&mesh.report)
+    // Release the working layout and secondary UV sets before reporting on the original asset
+    let source = headless.session.mesh_source.take();
+    drop(headless);
+    if let Some((ext, bytes)) = source {
+        match import(&format!("mesh.{ext}"), &bytes) {
+            Ok(mesh) => inspection["uv"] = report_json(&mesh.report),
+            Err(error) => {
+                print(out, &inspection);
+                return Err(CliError::Read { path: file.into(), message: error.to_string() });
+            }
         }
-        None => Value::Null,
-    };
+    }
     print(out, &inspection);
 
     Ok(())
@@ -376,11 +389,10 @@ fn workspace(roots: &RootArgs) -> Result<Filesystem, CliError> {
     Ok(Filesystem::Workspace(AuthorizedWorkspace::new(roots.read_root.as_deref(), roots.write_root.as_deref())?))
 }
 
-/// `mcp`: plain `mcp` where the open window can be reached ([`window_reachable`]) goes to the open
-/// window while agents may use it, otherwise headless (`texturecraft_automation::live`); elsewhere,
-/// and with `--headless`, headless in the roots; `--bridge` (deprecated) an app started with
-/// `texturecraft --control`.
+/// `mcp`: the open window when [`window_reachable`] and agents may use it, else headless in the roots (always with `--headless`); `--bridge` (deprecated) a `--control` app
 fn mcp(args: &McpArgs, prefs: &DesktopPrefs, window: bool, err: &mut dyn Write) -> Result<(), CliError> {
+    // Agent sessions write only inside their roots, so they keep no prepared high polys
+    texturecraft_engine::bake::set_prepared_cache(None);
     let server = match args.bridge {
         Some(port) => {
             outln!(
@@ -420,6 +432,8 @@ fn live_config(args: &McpArgs, prefs: &DesktopPrefs) -> Result<texturecraft_auto
 }
 
 fn serve(args: &ServeArgs, prefs: &DesktopPrefs, err: &mut dyn Write) -> Result<(), CliError> {
+    // Servers reach files only inside their roots, so they keep no prepared high polys either
+    texturecraft_engine::bake::set_prepared_cache(None);
     let h = Arc::new(Mutex::new(Headless::with_prefs(Headless::default_session()?, workspace(&args.roots)?, prefs)));
     match args.port {
         None => rpc::serve_lines(&h, std::io::stdin().lock(), std::io::stdout().lock()).map_err(CliError::Serve)?,
@@ -437,4 +451,48 @@ fn serve(args: &ServeArgs, prefs: &DesktopPrefs, err: &mut dyn Write) -> Result<
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project_with_saved_layout() -> Result<Headless, Box<dyn std::error::Error>> {
+        let original = b"v 0 0 0\nv 1 0 0\nv 1 1 0\nf 1 2 3\n".to_vec();
+        let mut mesh = import_mesh_bytes("mesh.obj", &original)?.mesh;
+
+        // Give the session a second layout while the original still needs unwrapping
+        mesh.extra_uvs.push(mesh.uvs.clone());
+        let session = texturecraft_engine::Session::new_project("test", mesh, "mesh.obj", Some(("obj".into(), original)), 128)?;
+        Ok(Headless::new(session, Filesystem::Denied))
+    }
+
+    #[test]
+    fn project_info_releases_saved_layouts_before_reporting_the_original() -> Result<(), Box<dyn std::error::Error>> {
+        let project = project_with_saved_layout()?;
+        let working = Arc::downgrade(&project.session.mesh);
+        let mut output = Vec::new();
+        project_info(project, "test.tcraft", &mut output, |name, bytes| {
+            assert!(working.upgrade().is_none());
+            import_mesh_bytes(name, bytes)
+        })?;
+
+        let info: Value = serde_json::from_slice(&output)?;
+        assert_eq!(info["mesh"]["uvSets"], 2);
+        assert_eq!(info["uv"]["uvsGenerated"], true);
+        Ok(())
+    }
+
+    #[test]
+    fn project_info_keeps_inspection_and_reports_a_failed_uv_import() -> Result<(), Box<dyn std::error::Error>> {
+        let project = project_with_saved_layout()?;
+        let mut output = Vec::new();
+        let result = project_info(project, "test.tcraft", &mut output, |_, _| Err(formats::FormatError::TooLarge("UV budget".into())));
+        assert!(matches!(result, Err(CliError::Read { message, .. }) if message.contains("UV budget")));
+
+        let info: Value = serde_json::from_slice(&output)?;
+        assert_eq!(info["mesh"]["uvSets"], 2);
+        assert_eq!(info.get("uv"), Some(&Value::Null));
+        Ok(())
+    }
 }

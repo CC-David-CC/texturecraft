@@ -2,7 +2,7 @@ use texturecraft_engine::formats::FileFormat;
 
 /// A file an output map writes for the current texture set, as `export.plan` lists it
 #[derive(Clone)]
-pub(super) struct PlannedOutput {
+pub(crate) struct PlannedOutput {
     pub(super) file: String,
     /// The picture shows the full atlas while export writes individual tiles
     pub(super) tiled: bool,

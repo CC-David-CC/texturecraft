@@ -5,7 +5,7 @@
 //! roughness, metallic, normal, emissive, opacity, clear coat and its roughness) are
 //! UsdUVTexture shaders. Meters, Y up.
 
-use craft_usd::scene::{SceneError, UsdAttr, UsdLayer, UsdPrim, UsdValue, write_usda, write_usdc};
+use craft::usd::scene::{SceneError, UsdAttr, UsdLayer, UsdPrim, UsdValue, write_usda, write_usdc};
 use texturecraft_core::{Channel, NormalFormat, TextureSet};
 use texturecraft_geom::Mesh;
 
@@ -320,7 +320,7 @@ pub(crate) fn material_maps(mesh: &Mesh, stem: &str, textures: &[Vec<ExportedFil
 
 /// A usdz package: the layer first, every entry stored uncompressed at a 64-byte aligned offset.
 pub(crate) fn usdz(layer_name: &str, layer: &[u8], files: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
-    let mut zip = craft_zip::Writer::new();
+    let mut zip = craft::zip::Writer::new();
     let err = |e| FormatError::Invalid(format!("usdz package: {e}"));
     for (name, bytes) in std::iter::once((layer_name, layer)).chain(files.iter().map(|(n, b)| (n.as_str(), b.as_slice()))) {
         zip.add_stored_aligned(name, bytes, 64).map_err(err)?;
@@ -669,7 +669,7 @@ mod texture_binding_tests {
             map("orm", FileFormat::Png, vec![(Dest::G, ch(Channel::Roughness, 0)), (Dest::B, ch(Channel::Metallic, 0))]),
         ]);
         let bindings = vec![bind(&set_with(&[Channel::Opacity]), &opts, NormalFormat::OpenGl), Vec::new()];
-        let mesh = texturecraft_geom::primitives::material_ball();
+        let mesh = texturecraft_geom::primitives::material_ball().unwrap();
         assert_eq!(mesh.materials.len(), 2);
 
         let text = write_usda(&textured_layer(&mesh, "ball", &bindings).unwrap());

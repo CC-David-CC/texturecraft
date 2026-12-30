@@ -1,13 +1,14 @@
 use std::ops::Range;
 
-use texturecraft_geom::{Mesh, glam::Vec2};
+use texturecraft_geom::{Mesh, glam::DVec2};
 
 use super::uv_texel_bounds;
 
 /// One material triangle and the texel rows and columns its UVs may cover.
 pub(super) struct FillTriangle {
     pub(super) index: u32,
-    pub(super) texel_uvs: [Vec2; 3],
+    /// The corners' UVs times the atlas size; texel (x, y) has its center at (x + 0.5, y + 0.5)
+    pub(super) texel_uvs: [DVec2; 3],
     pub(super) columns: Range<u32>,
     pub(super) rows: Range<u32>,
 }
@@ -25,7 +26,7 @@ impl FillTriangle {
             return None;
         }
 
-        let size = Vec2::new(width as f32, height as f32);
-        Some(Self { index, texel_uvs: uvs.map(|uv| uv * size), columns: left..right, rows: top..bottom })
+        let size = DVec2::new(f64::from(width), f64::from(height));
+        Some(Self { index, texel_uvs: uvs.map(|uv| uv.as_dvec2() * size), columns: left..right, rows: top..bottom })
     }
 }

@@ -78,7 +78,7 @@ impl StrokeReplays {
             return false;
         }
 
-        if previous == replacement {
+        if previous.same_paint_geometry(replacement) {
             if self.0.world_mesh.as_ref().is_some_and(|recorded| recorded.matches(previous)) {
                 // Equal geometry can still differ in the float bits used by the archive fingerprint
                 Arc::make_mut(&mut self.0).world_mesh = Some(RecordedMesh::new(replacement));

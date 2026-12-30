@@ -8,8 +8,7 @@ use texturecraft_engine::core::Channel;
 use texturecraft_engine::execute;
 use texturecraft_ui_egui::TextureCraftApp;
 
-use crate::filter_support::drag;
-use crate::{BAKE_RESOLUTION, FRAME_SECONDS, PROPERTIES_WINDOW, SETTLE_FRAMES, SLIDER_END_INSET, STARTUP_FRAMES, TEXTURE_RESOLUTION, click_at, click_widget};
+use crate::{BAKE_RESOLUTION, FRAME_SECONDS, PROPERTIES_WINDOW, SETTLE_FRAMES, STARTUP_FRAMES, TEXTURE_RESOLUTION, click_at, click_widget};
 
 /// A second at 60 frames: the Material tab's jump scrolls with egui's scroll animation
 const SCROLL_FRAMES: usize = 60;
@@ -34,10 +33,17 @@ fn tool_value(harness: &Harness<'_, TextureCraftApp>, channel: Channel) -> [f32;
     harness.state().session.tool.values.get(&channel).copied().unwrap_or(channel.default_value())
 }
 
-/// The top row of the card named `card` ("Metallic: Uniform"), if it shows
+/// The head row of the card named `card`: the row of its name text, if it shows
 fn card_row(harness: &Harness<'_, TextureCraftApp>, card: &str) -> Option<egui::Rect> {
-    let named = |node: &egui_kittest::Node<'_>| node.accesskit_node().value().is_some_and(|value| value.starts_with(&format!("{card}: ")));
-    harness.query_all_by_role(Role::Label).find(named).map(|node| node.rect())
+    let named = |node: &egui_kittest::Node<'_>| {
+        node.accesskit_node().value().is_some_and(|value| value == card) || node.accesskit_node().label().is_some_and(|label| label == card)
+    };
+    let name = harness.query_all_by_role(Role::Label).find(named)?.rect();
+    let reset = harness
+        .query_all_by_role_and_label(Role::Button, "Restore defaults")
+        .map(|node| node.rect())
+        .find(|rect| rect.center().y >= name.top() && rect.center().y <= name.bottom() + name.height())?;
+    Some(name.union(reset))
 }
 
 /// Clicks the widget with `role` and `label` on the top row of the card named `card`
@@ -50,7 +56,7 @@ fn click_in_card(harness: &mut Harness<'_, TextureCraftApp>, card: &str, role: R
 #[test]
 fn each_channel_that_is_on_gets_a_card_whose_reset_returns_the_channels_default() {
     let mut harness = material_section("paint");
-    assert!(harness.query_by_role_and_label(Role::Button, "Base color").is_some(), "Base color is a colour bar");
+    assert!(harness.query_by_role_and_label(Role::ColorWell, "Base color").is_some(), "Base color is a colour bar");
     for gray in ["Metallic", "Roughness", "Height"] {
         assert!(harness.query_by_role_and_label(Role::Slider, gray).is_some(), "{gray} is a gray ramp");
     }
@@ -63,38 +69,8 @@ fn each_channel_that_is_on_gets_a_card_whose_reset_returns_the_channels_default(
 
     assert_eq!(tool_value(&harness, Channel::Metallic), Channel::Metallic.default_value(), "⟲ goes back to the channel's default");
 
-    click_widget(&mut harness, Role::CheckBox, "Metal");
+    click_widget(&mut harness, Role::Button, "Metal");
 
     assert!(!harness.state().session.tool.enabled.contains(&Channel::Metallic), "off in the strip, the brush stops painting Metallic");
     assert!(card_row(&harness, "Metallic").is_none(), "a channel that is off has no card");
-}
-
-#[test]
-fn a_click_on_a_ramp_sets_the_value_the_brush_paints() {
-    let mut harness = material_section("paint");
-    let before = tool_value(&harness, Channel::Roughness);
-    harness.get_by_role_and_label(Role::Slider, "Roughness").scroll_to_me();
-    harness.run_steps(SCROLL_FRAMES);
-    let track = harness.get_by_role_and_label(Role::Slider, "Roughness").rect();
-
-    drag(&mut harness, track.center(), egui::pos2(track.right() - SLIDER_END_INSET, track.center().y));
-
-    assert!(tool_value(&harness, Channel::Roughness)[0] > before[0], "dragged toward the ramp's white end the brush paints rougher");
-}
-
-#[test]
-fn the_eraser_picks_its_channels_without_value_cards() {
-    let harness = material_section("eraser");
-    assert!(harness.query_by_role_and_label(Role::CheckBox, "Color").is_some(), "the channel strip");
-    assert!(harness.query_by_role_and_label(Role::Button, "Base color").is_none(), "the eraser paints no colour");
-    assert!(harness.query_by_role_and_label(Role::Slider, "Roughness").is_none());
-}
-
-#[test]
-fn a_channel_cards_name_is_not_read_as_unavailable() {
-    let harness = material_section("paint");
-    let named = |node: &egui_kittest::Node<'_>| node.accesskit_node().value().is_some_and(|value| value.starts_with("Metallic: "));
-    let card = harness.query_all_by_role(Role::Label).find(named).unwrap();
-
-    assert!(!card.accesskit_node().is_disabled(), "the card's reset and value row answer, so its name must not read as unavailable");
 }

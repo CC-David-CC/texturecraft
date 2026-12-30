@@ -2,7 +2,7 @@
 //! template, file type, size and padding of the global settings.
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use texturecraft_ui_egui::TextureCraftApp;
 use texturecraft_ui_egui::state::{ConsoleLine, FileType, SetExport};
 
@@ -20,20 +20,15 @@ fn harness_with_session(session: texturecraft_engine::Session) -> Harness<'stati
     h.run_steps(4);
     h.state_mut().ui.windows.export = true;
     h.run_steps(4);
+    // The window's set list row; its name cell carries the same name, and the dock's list comes first
     let name = h.state().session.doc.project.texture_sets[0].name.clone();
-    h.get_all_by_label(&name).last().unwrap().click();
+    h.get_all_by_role_and_label(egui::Role::ListItem, &name).last().unwrap().click();
     h.run_steps(4);
     h
 }
 
 fn click(h: &mut Harness<'_, TextureCraftApp>, label: &str) {
     h.get_all_by_label(label).last().unwrap_or_else(|| panic!("no {label}")).click();
-    h.run_steps(4);
-}
-
-/// Open the General Export Parameters menu
-fn page_menu(h: &mut Harness<'_, TextureCraftApp>) {
-    h.get_by_label("General Export Parameters menu").click();
     h.run_steps(4);
 }
 
@@ -70,7 +65,6 @@ fn a_texture_set_page_shows_what_it_inherits() {
     for text in ["Document channels + Normal + AO (No Alpha)", "Based on output template", &format!("{own}x{own} (Texture Set size)"), "Dilation infinite"] {
         assert!(h.query_by_label(text).is_some(), "{text}");
     }
-    assert!(h.query_by_label("*").is_none(), "no override yet");
 }
 
 #[test]
@@ -92,35 +86,74 @@ fn rectangular_export_sizes_follow_the_plan_in_settings_and_the_file_list() {
     assert!(h.query_all_by_label("128x64").next().is_some());
 }
 
+/// One step of the override table: what the user does on the page, then what the set's stored overrides say
+type OverrideStep = (&'static str, fn(&mut Harness<'static, TextureCraftApp>), fn(&Harness<'static, TextureCraftApp>, u32));
+
 #[test]
 fn an_override_turns_the_row_into_a_list_and_marks_the_set() {
     let mut h = harness();
     let own = h.state().session.doc.project.texture_sets[0].resolution;
-    toggle(&mut h, 2);
-    assert_eq!(overrides(&h).size, Some(own), "the override starts at the inherited size");
-    let star = h.get_by_label("*").rect().center();
-    h.hover_at(star);
-    h.run_steps(30);
-    assert!(h.query_by_label("Override(s) active").is_some());
+    let steps: [OverrideStep; 5] = [
+        (
+            "the Size pencil",
+            |h| toggle(h, 2),
+            |h, own| {
+                let o = overrides(h);
+                assert_eq!(o.size, Some(own), "the override starts at the inherited size");
+                assert!(o.preset.is_none() && o.file_type.is_none() && o.padding.is_none(), "{o:?}");
+            },
+        ),
+        (
+            "a size from the list",
+            |h| {
+                let own = h.state().session.doc.project.texture_sets[0].resolution;
+                let label = format!("{own}x{own} (Texture Set size)");
+                h.get_all_by_role(egui::Role::ComboBox).find(|c| c.value().as_deref() == Some(label.as_str())).expect("the size list shows the size").click();
+                h.run_steps(4);
+                click(h, "128x128");
+            },
+            |h, _| assert_eq!(overrides(h).size, Some(128)),
+        ),
+        (
+            "the Size pencil again",
+            |h| toggle(h, 2),
+            |h, _| assert!(!h.state().ui.export.sets.contains_key(&0), "switching the only override off leaves nothing to remember"),
+        ),
+        (
+            "Override every item",
+            |h| {
+                click(h, "General Export Parameters menu");
+                click(h, "Override every item");
+            },
+            |h, _| {
+                let o = overrides(h);
+                assert!(o.preset.is_some() && o.file_type.is_some() && o.size.is_some() && o.padding.is_some(), "{o:?}");
+                // The default template writes 8- and 16-bit files: the override keeps them until a type is picked
+                assert_eq!(o.file_type.map(|file_type| file_type.format), Some(String::new()));
+            },
+        ),
+        (
+            "Clear all overrides",
+            |h| {
+                click(h, "General Export Parameters menu");
+                click(h, "Clear all overrides");
+            },
+            |h, _| assert!(h.state().ui.export.sets.is_empty(), "{:?}", h.state().ui.export.sets),
+        ),
+    ];
 
-    let label = format!("{own}x{own} (Texture Set size)");
-    h.get_all_by_role(egui::Role::ComboBox).find(|c| c.value().as_deref() == Some(label.as_str())).unwrap().click();
-    h.run_steps(4);
-    for size in ["128x128", "8192x8192"] {
-        assert!(h.query_by_label(size).is_some(), "{size}");
+    for (action, act, check) in steps {
+        act(&mut h);
+        let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(&h, own)));
+        assert!(checked.is_ok(), "after {action}");
     }
-    click(&mut h, "128x128");
-    assert_eq!(overrides(&h).size, Some(128));
-
-    toggle(&mut h, 2);
-    assert!(!h.state().ui.export.sets.contains_key(&0), "switching the only override off clears the mark");
 }
 
 #[test]
 fn enabling_size_override_preserves_mixed_udim_tile_sizes() {
     use texturecraft_engine::{Session, execute, geom::primitives};
 
-    let mut session = Session::new_project("Export", primitives::udim_plane(), "builtin:udim_plane", None, 256).unwrap();
+    let mut session = Session::new_project("Export", primitives::udim_plane().unwrap(), "builtin:udim_plane", None, 256).unwrap();
     execute(&mut session, "textureSet.tile.resolution", &serde_json::json!({"tile": 1002, "resolution": 512})).unwrap();
     let mut h = harness_with_session(session);
     let expected = execute(&mut h.state_mut().session, "export.plan", &serde_json::json!({"ts": 0})).unwrap();
@@ -132,23 +165,6 @@ fn enabling_size_override_preserves_mixed_udim_tile_sizes() {
     assert_eq!(size, 512);
     assert_eq!(actual, expected);
     assert!(h.get_all_by_role(egui::Role::ComboBox).any(|node| node.value().as_deref() == Some("512x512 (Texture Set size)")));
-}
-
-#[test]
-fn the_header_menu_switches_every_override() {
-    let mut h = harness();
-
-    // The set list has the same menu button; the page header's is the second
-    page_menu(&mut h);
-    click(&mut h, "Override every item");
-    let o = overrides(&h);
-    assert!(o.preset.is_some() && o.file_type.is_some() && o.size.is_some() && o.padding.is_some(), "{o:?}");
-
-    // The default template writes 8- and 16-bit files: the override keeps them until a type is picked
-    assert_eq!(o.file_type.unwrap().format, "");
-    page_menu(&mut h);
-    click(&mut h, "Clear all overrides");
-    assert!(h.state().ui.export.sets.is_empty());
 }
 
 #[test]
@@ -312,29 +328,42 @@ fn ticks_saved_before_settings_named_their_project_are_kept() {
 #[test]
 fn an_empty_file_type_override_keeps_the_template_types_under_a_global_one() {
     let mut h = harness();
-    assert!(h.query_all_by_label("png   16 bits").next().is_some(), "the default template has a 16-bit map");
+    let preset = h.state().ui.export.preset.clone();
+    let plan = texturecraft_engine::execute(&mut h.state_mut().session, "export.plan", &serde_json::json!({"preset": preset, "ts": 0})).unwrap();
+    let deepest = plan.as_array().unwrap().iter().filter_map(|file| file["bitDepth"].as_u64()).max().unwrap();
+    assert!(deepest > 8, "the default template has a map deeper than 8 bits");
 
-    // The override kept the template's types (a mixed template); then a global type is chosen
+    // The override kept the template's types (a mixed template); then a global 8-bit png is chosen
     let keep = FileType { format: String::new(), bit_depth: 0, dithering: false };
     h.state_mut().ui.export.sets.insert(0, SetExport { file_type: Some(keep), ..SetExport::default() });
     let e = &mut h.state_mut().ui.export;
     (e.format, e.bit_depth) = ("png".into(), 8);
     h.run_steps(4);
-    assert!(h.query_all_by_label("png   16 bits").next().is_some(), "the set still writes the template's types");
-}
 
-#[test]
-fn keyboard_size_override_changes_only_the_size_row() {
-    let mut harness = harness();
-    let size = harness.state().session.doc.project.texture_sets[0].block_resolution();
-
-    harness.get_by_role_and_label(egui::Role::Button, "Enable override for Size").focus();
-    harness.run_steps(2);
-    harness.key_press(egui::Key::Space);
-    harness.run_steps(4);
-
-    let settings = overrides(&harness);
-
-    assert_eq!(settings.size, Some(size));
-    assert!(settings.preset.is_none() && settings.file_type.is_none() && settings.padding.is_none() && settings.maps.is_empty());
+    // On the deep map's own row the bits cell shows the template's depth: it differs from the row of an 8-bit map,
+    // which a global 8-bit png would have made equal
+    let files = plan.as_array().unwrap();
+    let map_of = |deep: bool| {
+        files
+            .iter()
+            .find(|file| (file["bitDepth"].as_u64().unwrap() == 8) != deep)
+            .map(|file| file["map"].as_u64().unwrap() as usize)
+            .expect("a map of that depth")
+    };
+    let bits_of = |h: &Harness<'_, TextureCraftApp>, map: usize| {
+        let prefix = format!("Enable override for map {} (", map + 1);
+        let line = h
+            .get_all_by_role(egui::Role::Button)
+            .find(|node| node.accesskit_node().label().is_some_and(|name| name.starts_with(&prefix)))
+            .expect("the map's pencil")
+            .rect()
+            .center()
+            .y;
+        h.query_all_by_label_contains("bit")
+            .filter(|node| (node.rect().center().y - line).abs() < 2.0)
+            .filter_map(|node| node.accesskit_node().label())
+            .next()
+            .expect("the row's bits cell")
+    };
+    assert_ne!(bits_of(&h, map_of(true)), bits_of(&h, map_of(false)), "the set still writes the template's depth on the deep map");
 }

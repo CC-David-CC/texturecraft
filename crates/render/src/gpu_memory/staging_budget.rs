@@ -50,20 +50,29 @@ impl StagingBudget {
     }
 
     /// The destination stays on the GPU while successive pieces reuse the staging heap
-    pub(crate) fn write_buffer(
+    pub(crate) fn write_buffer(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, buffer: &wgpu::Buffer, offset: u64, bytes: &[u8]) -> Result<(), String> {
+        self.write_buffer_with(device, queue, buffer, offset, bytes.len(), |start, mut view| {
+            view.copy_from_slice(&bytes[start..start + view.len()]);
+            Ok(())
+        })
+    }
+
+    /// Fill each transfer's staging view directly when the bytes are assembled on demand.
+    pub(crate) fn write_buffer_with(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         buffer: &wgpu::Buffer,
-        mut offset: u64,
-        bytes: &[u8],
+        offset: u64,
+        byte_count: usize,
+        mut fill: impl FnMut(usize, wgpu::WriteOnly<'_, [u8]>) -> Result<(), String>,
     ) -> Result<(), String> {
-        for piece in bytes.chunks(Self::BYTES) {
-            self.before(device, queue, piece.len())?;
-            let view = wgpu::BufferSize::new(piece.len() as u64).and_then(|size| queue.write_buffer_with(buffer, offset, size));
+        for start in (0..byte_count).step_by(Self::BYTES) {
+            let piece_bytes = (byte_count - start).min(Self::BYTES);
+            self.before(device, queue, piece_bytes)?;
+            let view = wgpu::BufferSize::new(piece_bytes as u64).and_then(|size| queue.write_buffer_with(buffer, offset + start as u64, size));
             let mut view = view.ok_or_else(|| "The GPU could not stage a mesh buffer upload.".to_owned())?;
-            view.copy_from_slice(piece);
-            offset += piece.len() as u64;
+            fill(start, view.slice(..))?;
         }
         Ok(())
     }

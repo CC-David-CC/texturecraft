@@ -42,6 +42,9 @@ mod mask_gray;
 mod micro_detail;
 pub mod mip_level;
 mod organic;
+pub mod orm_export;
+mod orm_export_device;
+mod orm_sources;
 mod padding_maps;
 pub mod pattern;
 mod pattern_context;
@@ -82,9 +85,9 @@ pub use below::{BelowCache, StackKey};
 pub use display::{DisplayKind, display_tile_bytes, kinds_for, tile_bytes};
 pub use effect_histogram::EffectHistogram;
 pub use eval::{
-    BLOCK, Composite, Inputs, MASK_CHANNEL, PaintTarget, Stencil, StrokePreview, all_tiles, compare_histograms, composite_tiles, composite_tiles_cached,
-    composite_tiles_with_projectors, covered_tiles, effect_histogram, flatten_folder, flatten_layer, layers_at, mask_at, mask_image, mask_image_sized,
-    mask_texels, mask_values, pad_tiles, stack_reads_neighbours,
+    BLOCK, Composite, Inputs, MASK_CHANNEL, PaintTarget, Stencil, StrokePreview, all_tiles, combined_levels_histogram, compare_histograms, composite_tiles,
+    composite_tiles_cached, composite_tiles_with_projectors, covered_tiles, effect_histogram, flatten_folder, flatten_layer, layers_at, mask_at, mask_image,
+    mask_image_sized, mask_texels, mask_values, pad_tiles, stack_reads_neighbours,
 };
 pub use flatten_folder_error::FlattenFolderError;
 pub use mask_gray::MaskGray;

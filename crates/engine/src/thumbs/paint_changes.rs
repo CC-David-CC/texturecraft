@@ -1,6 +1,6 @@
 use super::{BTreeSet, LayerId};
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub(super) struct PaintChanges {
     pub(super) content: BTreeSet<LayerId>,
     pub(super) masks: BTreeSet<LayerId>,

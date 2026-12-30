@@ -1,10 +1,30 @@
 //! A fill's Material section: the channel strip, the orb with the Material | Channels switch, then one slot card per channel that is on (Channels) or the fill's whole material (Material)
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use egui::{Color32, Painter, Rect};
-use egui_phosphor::regular as ic;
+use craft::behavior::{EditEvent, IconId, Mixed};
+// PLAN: `craft` (the facade) is not yet a dependency of texturecraft-ui-egui; chrome-w19 adds the colour crates (ct.A6) and owns Cargo.toml
+use craft::color_ui::ui::ColorPopoverKind;
+#[cfg(not(target_arch = "wasm32"))]
+use craft::ui::buttons::Button;
+use craft::ui::buttons::IconButton;
+use craft::ui::choice::{Segmented, Switch};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::ui::form::{FieldDecimals, SliderField};
+use craft::ui::layout_components::Row;
+use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::patterns::presets::PickerField;
+use craft::ui::pickers::Select;
+use craft::ui::primitives::FacePaint;
+use craft::ui::runtime::env::Label;
+use craft::ui::sections::{DropAction, JumpTabs, Section};
+use craft::ui::text::TextField;
+use craft::ui::value_drag::SliderFill;
+use egui::{Color32, Ui};
 use serde_json::{Value, json};
 use texturecraft_engine::Session;
 use texturecraft_engine::compose::ImageRes;
@@ -18,89 +38,128 @@ use texturecraft_engine::paint::alphas;
 use texturecraft_engine::texel::linear_to_srgb;
 
 use crate::TextureCraftApp;
-use crate::color_picker::{ColorPick, SwatchEdit};
+use crate::channel_pills::{channel_pills, pill_name};
+use crate::color_bar::{ColorEdit, color_bar};
 use crate::dock::{anchors_below, project_effect_anchors_below, with};
-use crate::fill_panel::{FillKey, fill_key};
-use crate::i18n::{n_, tr};
-use crate::material_orb::material_orb;
+use crate::edit_merge::merged;
+use crate::fill_panel::fill_key;
+use crate::filter_rows::slider_row;
+use crate::i18n::tr;
+use crate::material_orb::orb_picture;
 use crate::orb_material::OrbMaterial;
 use crate::pattern_panel::tile_generator_sections;
 use crate::pattern_target::PatternTarget;
 use crate::picker_group::PickerGroup;
 use crate::picker_tab::PickerTab;
-use crate::property_sheet::PropertySheet;
 use crate::resolution_band::{resolution_band, resolution_row};
+use crate::resource_panel::output_size_label;
 use crate::resource_picker;
 use crate::resource_picker_item::ResourcePickerItem;
-use crate::slot_thumbnail::{paint_thumbnail, thumbnail};
+use crate::seed_field::seed_field;
+use crate::shelf::{Asset, ShelfDrag};
+use crate::shelf_drop::{AssetZone, slot_takes};
 use crate::source_choice::SourceChoice;
 use crate::source_slot::SourceSlot;
-use crate::state::UiState;
-use crate::theme::Tokens;
+use crate::state::{FillMaterialMode, UiState};
+use crate::thumbs::AppThumbKey;
 use crate::tile_picture::TilePicture;
-use crate::widgets::press_edit;
-
-/// The switch's two sides: the fill's whole material, or one source per channel
-const MODES: [&str; 2] = [n_("Material"), n_("Channels")];
-
-/// The switch's side that shows the fill's whole material
-const MATERIAL_MODE: usize = 0;
-
-/// The switch's side that shows one source per channel
-const CHANNELS_MODE: usize = 1;
 
 /// Decimals a linked material's number input shows
 const FLOAT_DECIMALS: usize = 2;
 
+/// Decimals a pattern's number rows show
+const PATTERN_DECIMALS: usize = 2;
+
 /// Pattern scale a procedural's slider runs over (typed values stay inside it too)
-const PATTERN_SCALE: std::ops::RangeInclusive<f32> = 0.1..=32.0;
+const PATTERN_SCALE: RangeInclusive<f32> = 0.1..=32.0;
 
 /// Pattern contrast a procedural's slider runs over
-const PATTERN_CONTRAST: std::ops::RangeInclusive<f32> = 0.0..=2.0;
+const PATTERN_CONTRAST: RangeInclusive<f32> = 0.0..=2.0;
 
 /// Pattern balance a procedural's slider runs over: below the middle darker, above lighter
-const PATTERN_BALANCE: std::ops::RangeInclusive<f32> = -1.0..=1.0;
+const PATTERN_BALANCE: RangeInclusive<f32> = -1.0..=1.0;
 
 /// The size a pattern's Resolution reads the texture set at when none is open: a new project's default
 const FALLBACK_TEXTURE_SET_SIZE: u32 = 2048;
 
-/// The Material section of the fill at `base`; `on` holds the channels the fill writes
-pub(crate) fn material_section(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>, fill: &Fill, base: &Value, on: &[Channel], reader: LayerId) {
-    sheet.section(tr("Material"), false);
+/// The catalog icon of the source picker's Resources tab
+const RESOURCES_ICON: IconId = IconId::new("layout_grid");
+
+/// The catalog icon of an anchor point: its tab and its tiles
+const ANCHOR_ICON: IconId = IconId::new("anchor");
+
+/// The catalog icon of a material: the material picker's tab and a linked material's preset tiles
+const MATERIAL_ICON: IconId = IconId::new("sphere");
+
+/// The catalog icon of a uniform gray's Invert button
+const INVERT_ICON: IconId = IconId::new("contrast");
+
+/// The catalog icon of Open in MaterialCraft
+#[cfg(not(target_arch = "wasm32"))]
+const OPEN_ICON: IconId = IconId::new("open");
+
+/// One parameter edit of a pattern's rows: its command key, its value and whether it continues the gesture's undo step
+type Edit = (&'static str, Value, bool);
+
+/// The Material section of the fill at `base`; `on` holds the channels the fill writes; `jumped` is the section the strip's tab click asked for in this pass
+pub(crate) fn material_section(
+    app: &mut TextureCraftApp,
+    ui: &mut Ui,
+    fill: &Fill,
+    base: &Value,
+    on: &[Channel],
+    reader: LayerId,
+    jumped: Option<&'static str>,
+) {
+    // PLAN: assumed `JumpTabs::section(ui, key, jumped, estimate: Option<f32>, body)` (decision 14: `None` takes the section's last measured size)
+    let _ = JumpTabs::section(ui, &tr("Material"), jumped.as_ref(), None, |ui| {
+        let _ = Section::new(tr("Material")).show(ui, |ui, _| material_rows(app, ui, fill, base, on, reader));
+    });
+}
+
+/// The Material section's rows: the strip, the orb and its switch, then the side the switch shows
+fn material_rows(app: &mut TextureCraftApp, ui: &mut Ui, fill: &Fill, base: &Value, on: &[Channel], reader: LayerId) {
     let channels = app.session.doc.project.texture_set(app.session.ts()).map(|texture_set| texture_set.channel_list()).unwrap_or_default();
-    let names: Vec<&str> = channels.iter().map(|channel| tr(pill_name(*channel))).collect();
+    let names: Vec<Label> = channels.iter().map(|channel| Label::from(tr(pill_name(*channel)))).collect();
     let enabled: Vec<bool> = channels.iter().map(|channel| on.contains(channel)).collect();
-    if let Some((index, solo)) = sheet.channel_pills(&names, &enabled)
-        && let Some(channel) = channels.get(index)
+    if let Some(pick) = channel_pills(ui, tr("Channels"), &names, &enabled, None, None)
+        && let Some(channel) = channels.get(pick.index)
     {
-        let enable = solo || !enabled.get(index).copied().unwrap_or(false);
-        app.run("layer.fill.set", with(base, json!({"channel": channel.id(), "enabled": enable, "solo": solo})));
+        let enable = pick.solo || !enabled.get(pick.index).copied().unwrap_or(false);
+        app.run("layer.fill.set", with(base, json!({"channel": channel.id(), "enabled": enable, "solo": pick.solo})));
     }
 
-    let tokens = Tokens::get(sheet.ui.ctx());
     let salt = fill_key(base);
     let look = OrbMaterial::of_fill(fill, on, &app.session.images);
     let channel_look = channel_orb_look(&app.ui, fill, on, &app.session.images);
     let shown = channel_look.as_ref().unwrap_or(&look);
-    let orb = |painter: &Painter, rect: Rect| material_orb(painter, rect, shown, &tokens, ("orb", salt));
     let link = fill.link.as_deref().zip(base.get("layer").and_then(Value::as_u64)).map(|(link, layer)| (link, LayerId(layer)));
-    let mode_id = sheet.ui.make_persistent_id(("material_mode", salt));
 
     // A fill opens on the side that made it: a material (linked or built-in) on Material, separate sources on Channels
     let made_whole = link.is_some() || fill.material.is_some();
-    let mode = sheet.ui.data(|data| data.get_temp::<usize>(mode_id)).unwrap_or(if made_whole { MATERIAL_MODE } else { CHANNELS_MODE });
-    let modes = MODES.map(tr);
-    if let Some(picked) = sheet.orb_switch(&orb, &modes, mode) {
-        sheet.ui.data_mut(|data| data.insert_temp(mode_id, picked));
+    let mode =
+        app.ui.property_views.material_mode.get(&salt).copied().unwrap_or(if made_whole { FillMaterialMode::Material } else { FillMaterialMode::Channels });
+    let modes = [Entry::new(FillMaterialMode::Material, tr("Material")), Entry::new(FillMaterialMode::Channels, tr("Channels"))];
+    let thumbs = &app.thumbs;
+    let picked = Row::new()
+        .show(ui, |ui, _| {
+            let _ = orb_picture(tr("Material preview"), shown, (salt, "orb"), thumbs).show(ui);
+            Segmented::new(tr("Material mode"), Bind::given(mode), &modes).show(ui).events.committed().copied()
+        })
+        .inner
+        .flatten();
+    if let Some(picked) = picked {
+        app.ui.property_views.material_mode.insert(salt, picked);
     }
 
-    match link {
-        Some((link, layer)) if mode == MATERIAL_MODE => {
+    match (link, mode) {
+        (Some((link, layer)), FillMaterialMode::Material) => {
+            let shown_look = shown;
             let shown: Vec<Channel> = channels.into_iter().filter(|channel| on.contains(channel)).collect();
-            material_card(app, sheet, link, layer, &look, salt);
-            mapping_band(app, sheet, fill, &shown, layer);
+            material_card(app, ui, link, layer, shown_look, salt);
+            mapping_band(app, ui, fill, &shown, layer);
             let texture_set = texture_set_size(app, link.size);
-            let picked = resolution_band(sheet, link.resolution.unwrap_or(CookResolution::TEXTURE_SET), texture_set).filter(|_| LINK_EDITABLE);
+            let picked = resolution_band(ui, link.resolution.unwrap_or(CookResolution::TEXTURE_SET), texture_set).filter(|_| LINK_EDITABLE);
             if let Some(picked) = picked {
                 let size = resolution_json(picked);
                 if app.run("material.link.resolution", with(&json!({"layer": layer.0, "cook": false}), size)).is_some() {
@@ -108,14 +167,14 @@ pub(crate) fn material_section(app: &mut TextureCraftApp, sheet: &mut PropertySh
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
-            if sheet.button(ic::ARROW_SQUARE_OUT, tr("Open in MaterialCraft")).clicked() {
+            if Button::new(tr("Open in MaterialCraft")).icon(OPEN_ICON).show(ui).clicked() {
                 crate::dock::open_link_in_materialcraft(app, layer, link);
             }
         }
-        None if mode == MATERIAL_MODE => whole_material_card(app, sheet, fill, base, &look, salt),
+        (None, FillMaterialMode::Material) => whole_material_card(app, ui, fill, base),
         _ => {
             for channel in channels.into_iter().filter(|channel| on.contains(channel)) {
-                source_card(app, sheet, fill.source(channel), base, SourceSlot::Channel(channel), reader, false);
+                source_card(app, ui, &fill.source(channel), base, SourceSlot::Channel(channel), reader, false);
             }
         }
     }
@@ -142,19 +201,6 @@ pub(crate) fn texture_set_size(app: &TextureCraftApp, fallback: u32) -> u32 {
     app.session.doc.project.texture_set(app.session.ts()).map_or(fallback, |texture_set| texture_set.resolution)
 }
 
-/// A channel's name on its pill: the reference strip's short Title Case words, the full name where it has none
-pub(crate) fn pill_name(channel: Channel) -> &'static str {
-    match channel {
-        Channel::BaseColor => n_("Color"),
-        Channel::Metallic => n_("Metal"),
-        Channel::Roughness => n_("Rough"),
-        Channel::Normal => n_("Normal"),
-        Channel::Height => n_("Height"),
-        Channel::Opacity => n_("Opacity"),
-        other => other.label(),
-    }
-}
-
 /// A linear colour as the sRGB colour the screen shows
 pub(crate) fn shown_color(linear: [f32; 3]) -> Color32 {
     let [r, g, b] = linear.map(|channel_value| (linear_to_srgb(channel_value.clamp(0.0, 1.0)) * 255.0).round() as u8);
@@ -178,122 +224,148 @@ pub(crate) fn source_line(app: &TextureCraftApp, source: &Source) -> String {
     }
 }
 
-/// One source's card (a channel's, a mask fill's grayscale or a filter's image input): its slot (the row opens the source picker), then the source's own settings; `in_card`: only its slot row, inside the card open now
-pub(crate) fn source_card(
-    app: &mut TextureCraftApp,
-    sheet: &mut PropertySheet<'_>,
-    source: Source,
-    base: &Value,
-    slot_of: SourceSlot,
-    reader: LayerId,
-    in_card: bool,
-) {
+/// One source's card (a channel's, a mask fill's grayscale or a filter's image input): its slot (the card opens the source picker, takes a texture dropped from the shelf), then the source's own settings; `in_card`: only its slot and Scale and Contrast, inside the card open now
+pub(crate) fn source_card(app: &mut TextureCraftApp, ui: &mut Ui, source: &Source, base: &Value, slot_of: SourceSlot, reader: LayerId, in_card: bool) {
     let set = |extra: Value| with(base, with(&slot_of.fields(), extra));
-    let tokens = Tokens::get(sheet.ui.ctx());
-    let picture = thumbnail(app, &sheet.ui.ctx().clone(), &source);
-    let line = source_line(app, &source);
+    let line = source_line(app, source);
     let uniform = matches!(source, Source::Uniform(_));
-    let procedural = matches!(source, Source::Procedural { .. });
-    let thumb = |painter: &egui::Painter, rect: egui::Rect| paint_thumbnail(painter, rect, &picture, &tokens);
-    let slot = if in_card {
-        sheet.slot_in_card(&thumb, slot_of.name(), &line, !uniform)
-    } else {
-        sheet.slot(&thumb, slot_of.name(), &line, None, !uniform, procedural)
+    let reset = match source {
+        Source::Procedural { pattern, .. } => Some(differs_from_defaults(pattern)),
+        _ => None,
     };
-
-    if let SourceSlot::Channel(channel) = slot_of {
-        slot.pick.context_menu(|ui| {
-            ui.menu_button(tr("Copy settings to"), |ui| {
-                let channels = app.session.doc.project.texture_set(app.session.ts()).map(|set| set.channel_list()).unwrap_or_default();
-                for destination in channels.into_iter().filter(|destination| *destination != channel) {
-                    if ui.button(tr(destination.label())).clicked() {
-                        app.run("layer.fill.copyChannel", with(base, json!({"from": channel.id(), "to": destination.id()})));
-                        ui.close();
-                    }
-                }
-            });
-        });
-    }
-
-    let popup = sheet.ui.make_persistent_id(("source_picker", fill_key(base), slot_of.key()));
-    if slot.pick.clicked() {
-        resource_picker::toggle(sheet.ui.ctx(), popup);
-    }
-    let current = source_choice(&app.session, &source);
-
-    // From Uniform the picker opens at the top, not at its Uniform tile at the end
-    let reveal = current != SourceChoice::Uniform;
-    let uniform = match source {
-        Source::Uniform(value) => value,
+    let current = source_choice(&app.session, source);
+    let uniform_value = match source {
+        Source::Uniform(value) => *value,
         _ => slot_of.default_value(),
     };
 
     // Inherited mask fills can only read anchors below both the reader and the effect's owner
-    let effect = base.get("effect").and_then(Value::as_u64).map(LayerId);
-    let tabs = || {
-        let anchors = match effect {
-            Some(effect) => project_effect_anchors_below(&app.session.doc.project, reader, effect),
-            None => anchors_below(&app.session.doc.project, reader),
-        };
-        source_tabs(&app.session, &anchors, shown_color(uniform), true)
+    let anchors = match base.get("effect").and_then(Value::as_u64).map(LayerId) {
+        Some(effect) => project_effect_anchors_below(&app.session.doc.project, reader, effect),
+        None => anchors_below(&app.session.doc.project, reader),
     };
-    let picked = resource_picker::show(&slot.pick, popup, &mut app.thumbs, Some(&current), reveal, tabs);
-    if let Some(choice) = picked.filter(|choice| replaces_source(&source, &current, choice)) {
-        pick_source(app, sheet.ui.ctx(), slot_of, choice, &set);
-    }
-    if slot.clear {
-        app.run("layer.fill.set", set(json!({"value": slot_of.default_value()})));
-    }
-    if let Some(name) = crate::dock::image_drop(sheet.ui, &slot.pick) {
+    let tabs = source_tabs(&app.session, &anchors, shown_color(uniform_value), true);
+
+    // PLAN: `DropAction::new` needs an accept test that is `Send + Sync + 'static`; as.A14 gives `slot_takes` a plain `impl Fn(&ShelfDrag) -> bool`, so its return type takes those bounds
+    let thumbs = &app.thumbs;
+    let shown = DropAction::new(slot_takes(AssetZone::ImageSlot)).show(ui, |ui, _| {
+        resource_picker::show(ui, slot_of.name(), Bind::given(Some(current.clone())), &tabs, thumbs, |picker| {
+            let picker = picker.field(PickerField::Card).detail(line.clone()).reveal_current(current != SourceChoice::Uniform);
+            let picker = if uniform { picker } else { picker.clear_part(tr("Clear")) };
+            match reset {
+                Some(changed) => picker.reset_part(changed),
+                None => picker,
+            }
+        })
+    });
+    let dropped = shown.output.dropped.as_ref().and_then(|drag: &ShelfDrag| match &drag.asset {
+        Asset::Texture(name) => Some(name.clone()),
+        _ => None,
+    });
+    if let Some(name) = dropped {
         app.run("layer.fill.set", set(json!({"image": name})));
     }
+    let Some(picker) = shown.inner else { return };
 
-    // Embedded procedural slots share the surrounding mode card
+    if let SourceSlot::Channel(channel) = slot_of {
+        copy_settings_menu(app, ui, &picker.edit.response, base, channel);
+    }
+    if let Some(choice) = picker.picked.as_ref().filter(|choice| replaces_source(source, &current, choice)) {
+        pick_source(app, ui, slot_of, choice.clone(), &set);
+    }
+    if picker.cleared {
+        app.run("layer.fill.set", set(json!({"value": slot_of.default_value()})));
+    }
+    if picker.reset
+        && let Source::Procedural { pattern, low, high, .. } = source
+    {
+        app.run("layer.fill.set", set(restored_pattern(pattern, [*low, *high])));
+        return;
+    }
+
+    // Embedded procedural slots share the surrounding mode card: the slot's Scale and Contrast, nothing more
     if in_card {
-        if let Source::Uniform(value) = source {
-            uniform_rows(app, sheet, slot_of, value, &set);
-        } else if let Source::Procedural { pattern, .. } = source {
-            let mut edited = pattern.clone();
-            if let Some((key, value, merge)) = scale_and_contrast(sheet, &mut edited) {
-                let mut settings = json!({"procedural": pattern.kind.label(), "merge": merge});
-                settings[key] = value;
-                app.run("layer.fill.set", set(settings));
+        match source {
+            Source::Uniform(value) => uniform_rows(app, ui, slot_of, *value, &set),
+            Source::Procedural { pattern, .. } => {
+                let edits = scale_and_contrast(ui, pattern);
+                send_pattern_edits(app, &set, pattern.kind.label(), edits);
             }
+            _ => {}
         }
         return;
     }
 
     match source {
-        Source::Uniform(value) => uniform_rows(app, sheet, slot_of, value, &set),
-        Source::Procedural { pattern, low, high, .. } => procedural_rows(app, sheet, slot_of, &pattern, [low, high], slot.reset, &set),
+        Source::Uniform(value) => uniform_rows(app, ui, slot_of, *value, &set),
+        Source::Procedural { pattern, low, high, .. } => procedural_rows(app, ui, slot_of, pattern, [*low, *high], &set),
         Source::Image { normal_format, .. } | Source::ImageTiles { normal_format, .. } if slot_of.kind() == ChannelKind::NormalMap => {
-            if sheet.fold(tr("Attributes"), None, false) {
-                let formats = [tr("OpenGL"), tr("DirectX")];
-                let chosen = usize::from(normal_format == NormalFormat::DirectX);
-                if let Some(picked) = sheet.switch(tr("Normal format"), &formats, chosen) {
-                    app.run("layer.fill.set", set(json!({"normalFormat": if picked == 1 { "directX" } else { "openGl" }})));
-                }
+            let directx = *normal_format == NormalFormat::DirectX;
+            let formats = [Entry::new(false, tr("OpenGL")), Entry::new(true, tr("DirectX"))];
+            let picked = Section::new(tr("Attributes"))
+                .initially_open(false)
+                .show(ui, |ui, _| Segmented::new(tr("Normal format"), Bind::given(directx), &formats).show(ui).events.committed().copied())
+                .inner
+                .flatten();
+            if let Some(directx) = picked {
+                app.run("layer.fill.set", set(json!({"normalFormat": if directx { "directX" } else { "openGl" }})));
             }
         }
-        Source::Anchor { anchor, channel, .. } if slot_of == SourceSlot::Grayscale && !crate::dock::anchor_in_mask(app, anchor) => {
-            anchor_channel_row(app, sheet, base, reader, channel);
+        Source::Anchor { anchor, channel, .. } if slot_of == SourceSlot::Grayscale && !crate::dock::anchor_in_mask(app, *anchor) => {
+            anchor_channel_row(app, ui, base, reader, *channel);
         }
         Source::Image { .. } | Source::ImageTiles { .. } | Source::Anchor { .. } => {}
     }
-    sheet.close_card();
+}
+
+/// The channel card's menu: Copy settings to, listing the texture set's other channels
+fn copy_settings_menu(app: &mut TextureCraftApp, ui: &mut Ui, opener: &egui::Response, base: &Value, channel: Channel) {
+    let channels = app.session.doc.project.texture_set(app.session.ts()).map(|set| set.channel_list()).unwrap_or_default();
+    let destinations: Vec<Channel> = channels.into_iter().filter(|destination| *destination != channel).collect();
+    let copy_to = Cell::new(None);
+    let _ = Menu::context(tr("Channel menu"), opener).show(ui, |ui, _| {
+        let _ = Menu::submenu_row(ui, tr("Copy settings to"), |ui, _| {
+            for destination in &destinations {
+                if MenuItem::new(tr(destination.label())).show(ui).ran {
+                    copy_to.set(Some(*destination));
+                }
+            }
+        });
+    });
+    if let Some(destination) = copy_to.get() {
+        app.run("layer.fill.copyChannel", with(base, json!({"from": channel.id(), "to": destination.id()})));
+    }
+}
+
+/// Whether a pattern's settings differ from its kind's defaults, which enables its card's reset part
+fn differs_from_defaults(pattern: &Procedural) -> bool {
+    let fresh = Procedural::new(pattern.kind);
+    (pattern.scale, pattern.contrast, pattern.seed, pattern.balance, pattern.invert) != (fresh.scale, fresh.contrast, fresh.seed, fresh.balance, fresh.invert)
+        || !pattern.resolution.is_default()
+}
+
+/// The settings that return a pattern to its kind's defaults, keeping its kind and its two values
+fn restored_pattern(pattern: &Procedural, [low, high]: [[f32; 3]; 2]) -> Value {
+    let fresh = Procedural::new(pattern.kind);
+    json!({
+        "procedural": pattern.kind.label(), "scale": fresh.scale, "contrast": fresh.contrast, "seed": fresh.seed,
+        "balance": fresh.balance, "invert": fresh.invert, "low": low, "high": high, "merge": false,
+        "resolution": "auto", "customResolution": fresh.resolution.custom, "resolutionFactor": fresh.resolution.factor,
+    })
 }
 
 /// The channel a mask fill reads from a content anchor point as gray (a mask anchor point reads its mask's one gray)
-fn anchor_channel_row(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>, base: &Value, reader: LayerId, channel: Channel) {
+fn anchor_channel_row(app: &mut TextureCraftApp, ui: &mut Ui, base: &Value, reader: LayerId, channel: Channel) {
     let project = &app.session.doc.project;
     let channels = project.locate(reader).and_then(|(set, _, _)| project.texture_set(set).ok()).map(|set| set.channel_list()).unwrap_or_default();
-    if let (Some(picked), _) = sheet.dropdown(tr("Channel"), channel, &channels, |option| tr(option.label()).to_string(), None) {
+    let entries: Vec<Entry<Channel>> = channels.iter().map(|option| Entry::new(*option, tr(option.label()))).collect();
+    if let Some(picked) = Select::new(tr("Channel"), Bind::given(channel), &entries).show(ui).events.committed().copied() {
         app.run("effect.set", with(base, json!({"anchorChannel": picked.id()})));
     }
 }
 
 /// Runs the fill command `choice` asks for on the slot (Import opens the import dialog)
-fn pick_source(app: &mut TextureCraftApp, ctx: &egui::Context, slot_of: SourceSlot, choice: SourceChoice, set: &impl Fn(Value) -> Value) {
+fn pick_source(app: &mut TextureCraftApp, ui: &Ui, slot_of: SourceSlot, choice: SourceChoice, set: &impl Fn(Value) -> Value) {
     match choice {
         SourceChoice::Uniform => {
             app.run("layer.fill.set", set(json!({"value": slot_of.default_value()})));
@@ -308,7 +380,7 @@ fn pick_source(app: &mut TextureCraftApp, ctx: &egui::Context, slot_of: SourceSl
         SourceChoice::Alpha(id) => {
             app.run("layer.fill.set", set(json!({"alpha": id})));
         }
-        SourceChoice::Import => crate::menus::invoke(app, ctx, "resource.import"),
+        SourceChoice::Import => crate::menus::invoke(app, &ui.ctx().clone(), "resource.import"),
         SourceChoice::Anchor(anchor) => {
             app.run("layer.fill.set", set(json!({"anchor": anchor.0})));
         }
@@ -351,10 +423,10 @@ pub(crate) fn source_tabs(session: &Session, anchors: &[(LayerId, String)], unif
 
     let uniform = tile(SourceChoice::Uniform, tr("Uniform value"), None, TilePicture::Swatch(uniform));
     resources.push(PickerGroup { header: Some(tr("Uniform")), items: vec![uniform] });
-    let anchors = anchors.iter().map(|(anchor, label)| tile(SourceChoice::Anchor(*anchor), label, None, TilePicture::Glyph(ic::ANCHOR))).collect();
+    let anchors = anchors.iter().map(|(anchor, label)| tile(SourceChoice::Anchor(*anchor), label, None, TilePicture::Glyph(ANCHOR_ICON))).collect();
     vec![
-        PickerTab { icon: ic::SQUARES_FOUR, name: tr("Resources"), groups: resources },
-        PickerTab { icon: ic::ANCHOR, name: tr("Anchor points"), groups: vec![PickerGroup { header: None, items: anchors }] },
+        PickerTab { icon: RESOURCES_ICON, name: tr("Resources"), groups: resources },
+        PickerTab { icon: ANCHOR_ICON, name: tr("Anchor points"), groups: vec![PickerGroup { header: None, items: anchors }] },
     ]
 }
 
@@ -363,126 +435,111 @@ fn tile(id: SourceChoice, label: &str, caption: Option<&'static str>, picture: T
     ResourcePickerItem { id, label: label.to_owned(), caption, picture }
 }
 
-/// A uniform source: the colour bar (a click opens the picker) or the gray ramp with its invert glyph
-fn uniform_rows(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>, slot_of: SourceSlot, value: [f32; 3], set: &impl Fn(Value) -> Value) {
+/// A uniform source: the colour bar (a click opens the picker) or the gray slider with its Invert button
+fn uniform_rows(app: &mut TextureCraftApp, ui: &mut Ui, slot_of: SourceSlot, value: [f32; 3], set: &impl Fn(Value) -> Value) {
     let label = slot_of.name();
     if slot_of.kind() == ChannelKind::Color {
-        let pick = sheet.color_bar(label, value, app.picking_color, &app.session.doc.project.swatches);
-        if let Some(color) = take_color_pick(app, pick) {
-            app.run("layer.fill.set", set(json!({"color": color, "merge": pick.merge})));
+        if let Some(changed) = color_bar(app, ui, label, None, value, ColorPopoverKind::Window) {
+            app.run("layer.fill.set", set(json!({"color": changed.color, "merge": changed.merge})));
         }
         return;
     }
 
-    let mut gray = value[0];
-    let edit = sheet.ramp(label, &mut gray, slot_of.range());
-    if edit.invert {
+    let gray = value[0];
+    // PLAN: assumed pp.A12 `slider_row(ui, label, value, range, decimals, fill: SliderFill)` (decision 22)
+    if let Some((edited, merge)) = slider_row(ui, label, gray, slot_of.range(), PATTERN_DECIMALS, range_fill(&slot_of.range())) {
+        app.run("layer.fill.set", set(json!({"value": edited, "merge": merge})));
+    }
+    if IconButton::new(INVERT_ICON).label(tr("Invert")).show(ui).clicked() {
         let inverted = if slot_of.kind() == ChannelKind::Signed { -gray } else { 1.0 - gray };
         app.run("layer.fill.set", set(json!({"value": inverted})));
-    } else if let Some(merge) = edit.changed {
-        app.run("layer.fill.set", set(json!({"value": gray, "merge": merge})));
     }
 }
 
-/// The colour `pick` picked, after starting or ending an eyedropper pick its eyedropper asked for and making the change its Swatches row asked for
-pub(crate) fn take_color_pick(app: &mut TextureCraftApp, pick: ColorPick) -> Option<[f32; 3]> {
-    if pick.eyedropper {
-        app.picking_color = if app.picking_color == Some(pick.id) { None } else { Some(pick.id) };
-    }
-    match pick.swatch {
-        Some(SwatchEdit::Add(color)) => {
-            app.run("swatch.add", json!({"color": color}));
-        }
-        Some(SwatchEdit::Remove(index)) => {
-            app.run("swatch.remove", json!({"index": index}));
-        }
-        None => {}
-    }
-    pick.picked
+/// The fill of a slider over `range`: a track that crosses zero fills from its centre, the others from the start
+fn range_fill(range: &RangeInclusive<f32>) -> SliderFill {
+    if *range.start() < 0.0 { SliderFill::From(0.0) } else { SliderFill::Start }
 }
 
-/// A pattern's Scale and Contrast rows; returns the edit (key, value, whether it continues a drag)
-fn scale_and_contrast(sheet: &mut PropertySheet<'_>, edited: &mut Procedural) -> Option<(&'static str, Value, bool)> {
-    let mut edit = None;
-    if let Some(merge) = sheet.slider(tr("Scale"), &mut edited.scale, PATTERN_SCALE, 2) {
-        edit = Some(("scale", json!(edited.scale), merge));
+/// A pattern's Scale and Contrast rows; returns their edits
+fn scale_and_contrast(ui: &mut Ui, pattern: &Procedural) -> Vec<Edit> {
+    let mut edits = Vec::new();
+    if let Some((scale, merge)) = slider_row(ui, tr("Scale"), pattern.scale, PATTERN_SCALE, PATTERN_DECIMALS, SliderFill::Start) {
+        edits.push(("scale", json!(scale), merge));
     }
-    if let Some(merge) = sheet.slider(tr("Contrast"), &mut edited.contrast, PATTERN_CONTRAST, 2) {
-        edit = edit.or(Some(("contrast", json!(edited.contrast), merge)));
+    if let Some((contrast, merge)) = slider_row(ui, tr("Contrast"), pattern.contrast, PATTERN_CONTRAST, PATTERN_DECIMALS, SliderFill::Start) {
+        edits.push(("contrast", json!(contrast), merge));
     }
-    edit
+    edits
 }
 
-/// A pattern's Balance and Seed rows; returns the edit like [`scale_and_contrast`]
-fn balance_and_seed(sheet: &mut PropertySheet<'_>, edited: &mut Procedural) -> Option<(&'static str, Value, bool)> {
-    let mut edit = None;
-    if let Some(merge) = sheet.signed_slider(tr("Balance"), &mut edited.balance, PATTERN_BALANCE, 2) {
-        edit = Some(("balance", json!(edited.balance), merge));
+/// A pattern's Balance and Seed rows; returns their edits
+fn balance_and_seed(ui: &mut Ui, pattern: &Procedural) -> Vec<Edit> {
+    let mut edits = Vec::new();
+    if let Some((balance, merge)) = slider_row(ui, tr("Balance"), pattern.balance, PATTERN_BALANCE, PATTERN_DECIMALS, SliderFill::From(0.0)) {
+        edits.push(("balance", json!(balance), merge));
     }
-    if sheet.seed(tr("Seed"), &mut edited.seed) {
-        edit = edit.or(Some(("seed", json!(edited.seed), false)));
+    if let Some(seed) = seed_field(ui, tr("Seed"), pattern.seed) {
+        edits.push(("seed", json!(seed), false));
     }
-    edit
+    edits
+}
+
+/// Sends each of a pattern's edits as its own fill command, which carries only that parameter
+fn send_pattern_edits(app: &mut TextureCraftApp, set: &impl Fn(Value) -> Value, kind: &str, edits: Vec<Edit>) {
+    for (key, value, merge) in edits {
+        let mut settings = json!({"procedural": kind, "merge": merge});
+        settings[key] = value;
+        app.run("layer.fill.set", set(settings));
+    }
 }
 
 /// A procedural source: Scale and Contrast, then its Attributes (seed, balance, invert and its two values), each sending only its own parameter
 fn procedural_rows(
     app: &mut TextureCraftApp,
-    sheet: &mut PropertySheet<'_>,
+    ui: &mut Ui,
     slot_of: SourceSlot,
     pattern: &Procedural,
     [low, high]: [[f32; 3]; 2],
-    reset: bool,
     set: &impl Fn(Value) -> Value,
 ) {
     let kind = pattern.kind.label();
-    if reset {
-        let fresh = Procedural::new(pattern.kind);
-        let settings = json!({
-            "procedural": kind, "scale": fresh.scale, "contrast": fresh.contrast, "seed": fresh.seed,
-            "balance": fresh.balance, "invert": fresh.invert, "low": low, "high": high, "merge": false,
-            "resolution": "auto", "customResolution": fresh.resolution.custom, "resolutionFactor": fresh.resolution.factor,
-        });
-        app.run("layer.fill.set", set(settings));
-        return;
-    }
-
-    let mut edited = pattern.clone();
-    let mut edit = scale_and_contrast(sheet, &mut edited);
+    let mut edits = scale_and_contrast(ui, pattern);
 
     // Grayscale source cards show Balance and Seed alongside Scale and Contrast
     let gray = matches!(slot_of, SourceSlot::Grayscale | SourceSlot::Input(_));
     if gray {
-        edit = edit.or(balance_and_seed(sheet, &mut edited));
+        edits.extend(balance_and_seed(ui, pattern));
     }
-    if sheet.fold(tr("Attributes"), None, false) {
+    let attributes = Section::new(tr("Attributes")).initially_open(false).show(ui, |ui, _| {
+        let mut edits = Vec::new();
         if !gray {
-            edit = edit.or(balance_and_seed(sheet, &mut edited));
+            edits.extend(balance_and_seed(ui, pattern));
         }
-        if sheet.toggle(tr("Invert"), &mut edited.invert) {
-            edit = edit.or(Some(("invert", json!(edited.invert), false)));
+        if let Some(&invert) = Switch::new(Bind::given(pattern.invert)).label(tr("Invert")).show(ui).events.committed() {
+            edits.push(("invert", json!(invert), false));
         }
         let ends = [("low", tr("Low"), low), ("high", tr("High"), high)];
-        if slot_of.kind() == ChannelKind::Color {
-            for (key, label, value) in ends {
-                let pick = sheet.color_bar_led(label, value, app.picking_color, &app.session.doc.project.swatches);
-                if let Some(picked) = take_color_pick(app, pick) {
-                    edit = edit.or(Some((key, json!(picked), pick.merge)));
+        for (key, label, value) in ends {
+            if slot_of.kind() == ChannelKind::Color {
+                if let Some(changed) = color_bar(app, ui, label, None, value, ColorPopoverKind::Window) {
+                    edits.push((key, json!(changed.color), changed.merge));
                 }
-            }
-        } else {
-            for (key, label, value) in ends {
-                let mut gray = value[0];
-                if let Some(merge) = sheet.slider(label, &mut gray, slot_of.range(), 2) {
-                    edit = edit.or(Some((key, json!([gray, gray, gray]), merge)));
-                }
+            } else if let Some((gray, merge)) = slider_row(ui, label, value[0], slot_of.range(), PATTERN_DECIMALS, range_fill(&slot_of.range())) {
+                edits.push((key, json!([gray, gray, gray]), merge));
             }
         }
-    }
+        edits
+    });
+    edits.extend(attributes.inner.unwrap_or_default());
 
     // The size the pattern is made at, as a cooked texture would be (the texture set's own by default)
     let texture_set = texture_set_size(app, FALLBACK_TEXTURE_SET_SIZE);
-    if let Some(picked) = resolution_row(sheet, band_size(pattern.resolution, texture_set), texture_set) {
+    let picked = resolution_row(ui, band_size(pattern.resolution, texture_set), texture_set);
+    if let Ok(texture_set) = app.session.doc.project.texture_set(app.session.ts()) {
+        TextField::new(tr("Output size"), Bind::given(output_size_label(&pattern.resolution, texture_set))).read_only(true).show(ui);
+    }
+    if let Some(picked) = picked {
         let size = match picked {
             CookResolution::Relative(factor) => json!({"resolution": "auto", "resolutionFactor": factor}),
             CookResolution::Fixed(size) => json!({"resolution": "custom", "customResolution": size, "resolutionFactor": 0}),
@@ -490,18 +547,13 @@ fn procedural_rows(
         app.run("layer.fill.set", set(with(&json!({"procedural": kind}), size)));
         return;
     }
-
-    if let Some((key, value, merge)) = edit {
-        let mut settings = json!({"procedural": kind, "merge": merge});
-        settings[key] = value;
-        app.run("layer.fill.set", set(settings));
-    }
+    send_pattern_edits(app, set, kind, edits);
 
     // The Tile Generator's own parameters and image inputs follow the rows every pattern has
     if let Some(tile) = pattern.tile.as_deref() {
         let base = set(json!({"low": low, "high": high}));
         let target = PatternTarget { command: "layer.fill.set", salt: base.to_string(), base };
-        sheet.embed(|ui| tile_generator_sections(app, ui, &target, pattern, tile));
+        tile_generator_sections(app, ui, &target, pattern, tile);
     }
 }
 
@@ -513,58 +565,73 @@ pub(crate) fn band_size(resolution: OutputResolution, texture_set: u32) -> CookR
     }
 }
 
-/// The Material side: the fill's whole material in one card (the row lists its presets), its inputs, then opening it in MaterialCraft
-fn material_card(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>, link: &MaterialLink, layer: LayerId, look: &OrbMaterial, salt: FillKey) {
-    let tokens = Tokens::get(sheet.ui.ctx());
+/// The Material side of a linked material: its card (the picker lists the material's presets), then its inputs
+fn material_card(
+    app: &mut TextureCraftApp,
+    ui: &mut Ui,
+    link: &MaterialLink,
+    layer: LayerId,
+    look: &OrbMaterial,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+) {
     let base = json!({"layer": layer.0, "cook": false});
-    let slot = sheet.slot(&|painter, rect| material_orb(painter, rect, look, &tokens, ("card", salt)), &link.name, tr("Material"), None, false, false);
-    let presets: Vec<usize> = (0..link.presets.len()).collect();
-    let preset_name = |index: usize| link.presets.get(index).map(|preset| preset.name.clone()).unwrap_or_default();
-    let editable = LINK_EDITABLE;
-    if editable
-        && let (Some(index), _) = sheet.hanging_list(&slot.pick, usize::MAX, &presets, &preset_name, None)
-        && app.run("material.link.preset", with(&base, json!({"name": preset_name(index)}))).is_some()
+    let presets = link
+        .presets
+        .iter()
+        .map(|preset| ResourcePickerItem { id: preset.name.clone(), label: preset.name.clone(), caption: None, picture: TilePicture::Glyph(MATERIAL_ICON) })
+        .collect();
+    let tabs = [PickerTab { icon: MATERIAL_ICON, name: tr("Presets"), groups: vec![PickerGroup { header: None, items: presets }] }];
+
+    // The face shows the material's orb: the store handle is shared (decision 33), so the face painter owns it
+    let thumbs = app.thumbs.clone();
+    let key = AppThumbKey::orb(Arc::new(look.clone()), (salt, "card"));
+    let mut face_key = DefaultHasher::new();
+    key.hash(&mut face_key);
+    let face = FacePaint::new(face_key.finish(), move |cx, rect| {
+        thumbs.paint(cx, rect, &key);
+    });
+    let picked = resource_picker::show(ui, link.name.clone(), Bind::given(None), &tabs, &app.thumbs, |picker| {
+        picker.field(PickerField::Card).display_name(link.name.clone()).detail(tr("Material")).face_thumb(face)
+    })
+    .picked;
+    if let Some(name) = picked.filter(|_| LINK_EDITABLE)
+        && app.run("material.link.preset", with(&base, json!({"name": name}))).is_some()
     {
         app.cook_link(layer);
     }
 
-    let pending = sheet.ui.make_persistent_id(("material_cook_pending", layer.0));
+    // A drag stores every step; the maps cook once the gesture ends (an edit that applies in one step cooks at once)
+    let mut cook = false;
     for param in &link.params {
-        if let Some((value, merge)) = link_input(sheet, layer, param, editable)
-            && app.run("material.link.set", with(&base, json!({"id": param.id, "value": value, "merge": merge}))).is_some()
-        {
-            sheet.ui.data_mut(|data| data.insert_temp(pending, true));
+        let edit = link_input(app, ui, param);
+        if !LINK_EDITABLE {
+            continue;
         }
+        for (value, merge) in edit.values {
+            app.run("material.link.set", with(&base, json!({"id": param.id, "value": value, "merge": merge})));
+        }
+        cook |= edit.ended;
     }
-
-    // A drag stores every step; the maps re-cook once the pointer lets go
-    let waiting = sheet.ui.data(|data| data.get_temp::<bool>(pending)).unwrap_or(false);
-    if waiting && !sheet.ui.input(|input| input.pointer.any_down()) {
-        sheet.ui.data_mut(|data| data.remove::<bool>(pending));
+    if cook {
         app.cook_link(layer);
     }
-    sheet.close_card();
 }
 
-/// The Material side of a fill without a linked material: one card holding the built-in material its sources came from (the row lists every plain material, × returns the channels to their defaults)
-fn whole_material_card(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>, fill: &Fill, base: &Value, look: &OrbMaterial, salt: FillKey) {
-    let tokens = Tokens::get(sheet.ui.ctx());
+/// The Material side of a fill without a linked material: one card holding the built-in material its sources came from (the picker lists every plain material, the clear part returns the channels to their defaults)
+fn whole_material_card(app: &mut TextureCraftApp, ui: &mut Ui, fill: &Fill, base: &Value) {
     let held = fill.material.as_deref().and_then(find);
-    let name = held.map_or_else(|| tr("None"), |material| tr(material.label));
-    let slot = sheet.slot(&|painter, rect| material_orb(painter, rect, look, &tokens, ("card", salt)), name, tr("Material"), None, held.is_some(), false);
-    let popup = sheet.ui.make_persistent_id(("material_picker", salt));
-    if slot.pick.clicked() {
-        resource_picker::toggle(sheet.ui.ctx(), popup);
-    }
     let current = held.map(|material| material.id);
-    let picked = resource_picker::show(&slot.pick, popup, &mut app.thumbs, current.as_ref(), current.is_some(), material_tabs);
-    if let Some(id) = picked.filter(|id| Some(*id) != current) {
+    let tabs = material_tabs();
+    let picker = resource_picker::show(ui, tr("Material"), Bind::given(current), &tabs, &app.thumbs, |picker| {
+        let picker = picker.field(PickerField::Card).placeholder(tr("None")).detail(tr("Material"));
+        if held.is_some() { picker.clear_part(tr("Clear")) } else { picker }
+    });
+    if let Some(id) = picker.picked.filter(|id| Some(*id) != current) {
         app.run("layer.fill.material", with(base, json!({"material": id})));
     }
-    if slot.clear {
+    if picker.cleared {
         app.run("layer.fill.material", with(base, json!({"material": null})));
     }
-    sheet.close_card();
 }
 
 /// The material picker's one tab: every plain material's preview ball, grouped under its shelf category in library order
@@ -578,64 +645,118 @@ fn material_tabs() -> Vec<PickerTab<&'static str>> {
             None => groups.push(PickerGroup { header, items: vec![item] }),
         }
     }
-    vec![PickerTab { icon: ic::SPHERE, name: tr("Materials"), groups }]
+    vec![PickerTab { icon: MATERIAL_ICON, name: tr("Materials"), groups }]
 }
 
 /// Channels mapping: which of the material's outputs each channel that is on reads
-fn mapping_band(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>, fill: &Fill, shown: &[Channel], layer: LayerId) {
+fn mapping_band(app: &mut TextureCraftApp, ui: &mut Ui, fill: &Fill, shown: &[Channel], layer: LayerId) {
     let Some(link) = &fill.link else { return };
-    if !sheet.band(tr("Channels mapping"), true, None, None).open {
-        return;
-    }
-
-    let outputs: Vec<String> = fill.link_outputs().into_keys().collect();
-    let indices: Vec<usize> = (0..outputs.len()).collect();
-    for channel in shown {
-        let reads = link.output_of(*channel);
-        let current = outputs.iter().position(|output| output == reads).unwrap_or(usize::MAX);
-        let name = |index: usize| outputs.get(index).map_or(reads, String::as_str).to_owned();
-        if let (Some(index), _) = sheet.dropdown(tr(channel.label()), current, &indices, name, None)
-            && let Some(output) = outputs.get(index)
-        {
-            app.run("material.link.map", json!({"layer": layer.0, "channel": channel.id(), "output": output}));
+    let entries: Vec<Entry<String>> = fill.link_outputs().into_keys().map(|output| Entry::new(output.clone(), output)).collect();
+    let picks = Section::new(tr("Channels mapping")).show(ui, |ui, _| {
+        let mut picks = Vec::new();
+        for channel in shown {
+            let reads = link.output_of(*channel).to_owned();
+            if let Some(output) = Select::new(tr(channel.label()), Bind::given(reads), &entries).show(ui).events.committed() {
+                picks.push((*channel, output.clone()));
+            }
         }
+        picks
+    });
+    for (channel, output) in picks.inner.unwrap_or_default() {
+        app.run("material.link.map", json!({"layer": layer.0, "channel": channel.id(), "output": output}));
     }
 }
 
-/// One input of the material: a slider for numbers, a toggle, a dropdown for choices, an egui editor for colours and vectors; its new typed value when it changed and whether it continues a drag
-fn link_input(sheet: &mut PropertySheet<'_>, layer: LayerId, param: &LinkParam, editable: bool) -> Option<(Value, bool)> {
+/// What one input of a linked material did this pass: the typed values to store, each with its `merge` flag, and whether an edit ended, which cooks the maps
+#[derive(Default)]
+struct LinkEdit {
+    values: Vec<(Value, bool)>,
+    ended: bool,
+}
+
+/// One input of the material: a slider for numbers, a switch, a list for choices, the colour bar for colours and a slider per component for vectors
+fn link_input(app: &mut TextureCraftApp, ui: &mut Ui, param: &LinkParam) -> LinkEdit {
     let kind = param.default.get("t").and_then(Value::as_str).unwrap_or("");
     let value = param.value.get("v").unwrap_or(&Value::Null);
-    let number = value.as_f64().unwrap_or(0.0) as f32;
-    let (low, high) = if param.max > param.min { (param.min, param.max) } else { (0.0, 1.0) };
-    let changed = match kind {
+    let number = |item: &Value| item.as_f64().unwrap_or(0.0) as f32;
+    let current = number(value);
+    let range = if param.max > param.min { param.min..=param.max } else { 0.0..=1.0 };
+    let once = |value: Value| LinkEdit { values: vec![(value, false)], ended: true };
+    match kind {
         "bool" => {
-            let mut on = value.as_bool().unwrap_or(number != 0.0);
-            sheet.toggle(&param.label, &mut on).then(|| (json!(on), false))
+            let on = value.as_bool().unwrap_or(current != 0.0);
+            Switch::new(Bind::given(on)).label(param.label.clone()).show(ui).events.committed().map(|&on| once(json!(on))).unwrap_or_default()
         }
         "enum" if !param.options.is_empty() => {
-            let options: Vec<usize> = (0..param.options.len()).collect();
-            let name = |index: usize| param.options.get(index).cloned().unwrap_or_default();
-            sheet.dropdown(&param.label, number.max(0.0) as usize, &options, name, None).0.map(|index| (json!(index), false))
+            let entries: Vec<Entry<usize>> = param.options.iter().enumerate().map(|(index, option)| Entry::new(index, option.clone())).collect();
+            let picked = Select::new(param.label.clone(), Bind::given(current.max(0.0) as usize), &entries).show(ui).events.committed().copied();
+            picked.map(|index| once(json!(index))).unwrap_or_default()
         }
-        "float" => {
-            let mut edited = number;
-            sheet.slider(&param.label, &mut edited, low.min(number)..=high.max(number), FLOAT_DECIMALS).map(|merge| (json!(edited), merge))
-        }
-        "int" | "enum" => {
-            let mut edited = number;
-            let moved = sheet.slider(&param.label, &mut edited, low.min(number)..=high.max(number), 0).is_some();
+        "float" => link_slider(ui, param.label.clone(), current, range, false),
+        "int" | "enum" => link_slider(ui, param.label.clone(), current, range, true),
+        "color" => {
+            let components: Vec<f32> = value.as_array().map(|items| items.iter().map(number).collect()).unwrap_or_default();
+            let rgb = [0, 1, 2].map(|index| components.get(index).copied().unwrap_or(1.0));
+            let alpha = components.get(3).copied().unwrap_or(1.0);
 
-            // Only a new integer starts an edit or schedules another cook
-            let whole = edited.round();
-            let press = sheet.ui.make_persistent_id(("link_input_press", layer.0, &param.id));
-            press_edit(sheet.ui, press, moved && whole != number).map(|merge| (json!(whole), merge))
+            // The link's colour is linear, as the bar stores it; the maps cook when the gesture ends
+            match color_bar(app, ui, &param.label, None, rgb, ColorPopoverKind::Window) {
+                Some(ColorEdit { color: [r, g, b], merge, end }) => LinkEdit { values: vec![(json!([r, g, b, alpha]), merge)], ended: end },
+                None => LinkEdit::default(),
+            }
         }
+        _ => vector_input(ui, param, kind, range),
+    }
+}
 
-        // Colours and vectors keep their egui editors until the sheet draws them
-        _ => sheet.embed(|ui| crate::dock::link_param_editor(ui, layer, param)),
+/// A vector input: one slider per component, in stored order; an edit applies when a component's gesture ends or a value arrives in one step
+fn vector_input(ui: &mut Ui, param: &LinkParam, kind: &str, range: RangeInclusive<f32>) -> LinkEdit {
+    let components: Vec<f32> =
+        param.value.get("v").and_then(Value::as_array).map(|items| items.iter().map(|item| item.as_f64().unwrap_or(0.0) as f32).collect()).unwrap_or_default();
+    let whole = kind == "int2";
+    let mut edit = LinkEdit::default();
+    for (index, (component, axis)) in components.iter().zip(["x", "y", "z", "w"]).enumerate() {
+        let label = format!("{} {axis}", param.label);
+        let events = slider_events(ui, label, *component, range.clone(), whole);
+        let ended = events.iter().rev().find_map(|event| match event {
+            EditEvent::Commit { before, after, .. } | EditEvent::Set { before, after, .. } => {
+                (!matches!(before, Mixed::Same(held) if held == after)).then_some(*after)
+            }
+            _ => None,
+        });
+        if let Some(after) = ended {
+            let mut edited = components.clone();
+            if let Some(slot) = edited.get_mut(index) {
+                *slot = if whole { after.round() as f32 } else { after as f32 };
+            }
+            edit.values.push((json!(edited), false));
+            edit.ended = true;
+        }
+    }
+    edit
+}
+
+/// A linked number input's slider: its values merged into undo steps, and whether the gesture ended on a change in this pass (a `Commit`, or a `Set` that applies in one step)
+fn link_slider(ui: &mut Ui, label: String, value: f32, range: RangeInclusive<f32>, whole: bool) -> LinkEdit {
+    let events = slider_events(ui, label, value, range, whole);
+    let ended = events.iter().any(|event| match event {
+        EditEvent::Commit { before, after, .. } | EditEvent::Set { before, after, .. } => !matches!(before, Mixed::Same(held) if held == after),
+        _ => false,
+    });
+    let values = merged(ui.ctx(), &events).into_iter().map(|(value, merge)| (if whole { json!(value.round()) } else { json!(value) }, merge)).collect();
+    LinkEdit { values, ended }
+}
+
+/// A linked material's slider over `range` widened to hold `value`; a whole-number slider steps by one and proposes only whole numbers, so a press that stays on the held number is no edit
+fn slider_events(ui: &mut Ui, label: String, value: f32, range: RangeInclusive<f32>, whole: bool) -> Vec<EditEvent<f64>> {
+    let range = f64::from(range.start().min(value))..=f64::from(range.end().max(value));
+    let field = SliderField::new(label, Bind::given(f64::from(value)), range);
+    let field = if whole {
+        field.step(1.0).pointer_model_step(1.0).field_decimals(FieldDecimals::Fixed(0))
+    } else {
+        field.field_decimals(FieldDecimals::Fixed(FLOAT_DECIMALS))
     };
-    changed.filter(|_| editable)
+    field.show(ui).edit.events.iter().cloned().collect()
 }
 
 #[cfg(test)]

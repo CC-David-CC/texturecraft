@@ -73,6 +73,7 @@ pub fn displaced(mesh: &Mesh, sets: &[TraceSet]) -> Option<Mesh> {
         },
         indices,
         materials: mesh.materials.clone(),
+        extra_uvs: Vec::new(),
         diagonals: Vec::new(),
     })
 }

@@ -27,7 +27,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.flatten",
             "Flatten layer",
             ["Layers"],
-            Some("Ctrl+M"),
+            None,
             "{layer?} — a fill or masked paint layer becomes a plain paint layer; a folder becomes a new fill layer above it holding one image per channel (its mask baked into a painted mask) and is hidden",
             has_layer,
             flatten
@@ -45,7 +45,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.instantiateAll",
             "Instantiate across texture sets",
             ["Layers"],
-            Some("Ctrl+Shift+D"),
+            None,
             "{layer?, copy?: bool} — a linked instance of the layer on top of every other texture set (`copy`: independent copies)",
             has_layer,
             to_all_sets

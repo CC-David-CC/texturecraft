@@ -25,6 +25,8 @@ pub struct BakeVisualizationToggles {
     pub map_preview: bool,
     /// The size the map preview bakes at once a change settles
     pub map_preview_size: BakeResolution,
+    /// [`Self::selected_set_only`] from before cage or skew painting turned it on, saved so a quit mid-paint still restores it
+    selected_set_only_before_painting: Option<bool>,
 }
 
 impl Default for BakeVisualizationToggles {
@@ -45,6 +47,7 @@ impl Default for BakeVisualizationToggles {
             // Web builds bake on the UI thread, so the preview there is opt-in
             map_preview: !cfg!(target_arch = "wasm32"),
             map_preview_size: BakeResolution::R256,
+            selected_set_only_before_painting: None,
         }
     }
 }
@@ -74,6 +77,21 @@ impl BakeVisualizationToggles {
     pub fn toggle_hiding(&mut self) {
         self.hide_baking_meshes = !self.hide_baking_meshes;
         self.project_mesh.shown |= self.hide_baking_meshes;
+    }
+
+    /// Painting a set's cage or skew shows only that set's meshes, so the other sets' cages don't cover it; the switch goes back once painting stops
+    pub fn follow_bake_painting(&mut self, painting: bool) {
+        match (painting, self.selected_set_only_before_painting) {
+            (true, None) => {
+                self.selected_set_only_before_painting = Some(self.selected_set_only);
+                self.selected_set_only = true;
+            }
+            (false, Some(before)) => {
+                self.selected_set_only = before;
+                self.selected_set_only_before_painting = None;
+            }
+            _ => {}
+        }
     }
 
     /// Put the High Definition Mesh section back to its defaults
@@ -150,5 +168,17 @@ mod tests {
 
         toggles.toggle_hiding();
         assert!(toggles.visualization(0).high_poly.shown, "the eye switches back");
+    }
+
+    #[test]
+    fn a_quit_while_painting_still_restores_the_selected_set_only_switch() {
+        let mut toggles = BakeVisualizationToggles::default();
+        toggles.follow_bake_painting(true);
+
+        let saved = serde_json::to_string(&toggles).unwrap();
+        let mut restarted: BakeVisualizationToggles = serde_json::from_str(&saved).unwrap();
+        restarted.follow_bake_painting(false);
+
+        assert!(!restarted.selected_set_only);
     }
 }

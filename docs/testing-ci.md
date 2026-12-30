@@ -39,7 +39,7 @@ debug test profile and CI gates also remain unchanged.
 
 The opt-in route probe compares CPU and GPU paths in a release build across workload sizes and device states. The refactor reports document the measured crossovers for each adapter and CPU worker count. [Review the optimization refactor](optimization-refactor/README.md) · [Calibration method](optimization-refactor/performance-routing.md)
 
-The engine `session`, UI `ui_snapshots` and automation `perf` targets have
+The engine `session` and automation `perf` targets have
 documented commands. The UI autosave, resource-limit and persistence suites
 also need their own processes because they change global paths or limits.
 Tests in the shared executable can run concurrently across modules. Give each

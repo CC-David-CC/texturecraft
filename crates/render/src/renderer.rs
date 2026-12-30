@@ -24,11 +24,15 @@
 mod environment_filter;
 mod paint_retry;
 mod prepared_environment;
+mod uv_pipelines;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod viewport_composite_tests;
+mod viewport_height;
 pub use environment_filter::EnvironmentFilter;
 use paint_retry::PaintRetry;
 pub use prepared_environment::PreparedEnvironment;
+use uv_pipelines::UvPipelines;
+pub use viewport_height::ViewportHeight;
 
 use crate::cached_pipelines::CachedPipelines as _;
 use std::collections::{BTreeMap, HashMap};
@@ -81,10 +85,10 @@ pub(crate) fn camera_yaw(camera: &OrbitCamera) -> f32 {
 const SOLO_LIT_LAST_CHANNEL: u32 = 4;
 
 /// Bloom pyramid levels (1/2 .. 1/32 resolution).
-const BLOOM_LEVELS: u32 = 5;
+pub(crate) const BLOOM_LEVELS: usize = 5;
 /// Bright-pass threshold on the exposed scene value, and the glow gain at strength 1.
-const BLOOM_THRESHOLD: f32 = 1.0;
-const BLOOM_GAIN: f32 = 0.15;
+pub(crate) const BLOOM_THRESHOLD: f32 = 1.0;
+pub(crate) const BLOOM_GAIN: f32 = 0.15;
 /// Frames averaged by idle accumulation (temporal anti-aliasing).
 pub const TAA_SAMPLES: u32 = 16;
 /// Largest depth of field blur radius, as a fraction of the view height.
@@ -182,7 +186,7 @@ pub struct Shade {
     pub height_to_normal: texturecraft_core::HeightToNormalMethod,
     /// -1 for DirectX normal maps in the normal channel, 1 for OpenGL.
     pub normal_y: f32,
-    /// 0 material, 1 channel, 2 mesh map (aux texture), 3 UV checker.
+    /// 0 material, 1 channel, 2 mesh map (aux texture), 3 UV checker, 4 combined normal, 5 flat grey (2D view only)
     pub view_mode: u32,
     /// Channel index for view mode 1 (channel order, see the shader).
     pub channel: u32,
@@ -499,6 +503,8 @@ struct SetGpu {
     /// until its sets are painted.
     tex: Vec<Tex>,
     bind_group: wgpu::BindGroup,
+    height: ViewportHeight,
+    height_uniform: wgpu::Buffer,
     mips_dirty: Vec<MipsDirty>,
     /// Textures whose full-size allocation failed (out of GPU memory): they keep their
     /// placeholder until the set is re-created, instead of retrying on every tile.
@@ -582,7 +588,7 @@ fn install_display_seed(set: &mut SetGpu, textures: Vec<Tex>, device: &wgpu::Dev
         set.pending[i] = None;
         set.failed[i] = false;
     }
-    set.bind_group = set_bind_group(device, layout, sampler, &set.tex);
+    set.bind_group = set_bind_group(device, layout, sampler, &set.tex, &set.height_uniform);
 }
 
 /// Swap `tex` in for slot `slot` of `set` (bound at once; its mips are rebuilt).
@@ -590,7 +596,7 @@ fn install(set: &mut SetGpu, slot: usize, tex: Tex, device: &wgpu::Device, layou
     if let Some(s) = set.tex.get_mut(slot) {
         *s = tex;
     }
-    set.bind_group = set_bind_group(device, layout, sampler, &set.tex);
+    set.bind_group = set_bind_group(device, layout, sampler, &set.tex, &set.height_uniform);
     if let Some(d) = set.mips_dirty.get_mut(slot) {
         *d = MipsDirty::All;
     }
@@ -637,6 +643,7 @@ struct Geometry {
 struct MeshGpu {
     id: u64,
     geo: Geometry,
+    uv_vertices: Option<wgpu::Buffer>,
     /// The vertices and indices of a mesh coarse enough to subdivide for displacement, until
     /// its dense copy is built.
     coarse: Option<(Vec<Vertex>, Vec<u32>)>,
@@ -697,8 +704,10 @@ struct ViewTargets {
     accum: wgpu::TextureView,
     /// Reads `hdr` for the accumulation blend.
     accum_bg: wgpu::BindGroup,
-    /// What `accum` holds: the frame and content revision, and the sample count.
+    /// The accumulated frame and content revision.
     history: Option<(Frame, u64)>,
+    /// The per-set overrides used by the accumulated frame.
+    set_heights: Vec<ViewportHeight>,
     samples: u32,
     /// The display image (RGBA8, sRGB-encoded): post pass output, blit and read-back source.
     resolve: wgpu::Texture,
@@ -748,8 +757,7 @@ pub struct Renderer {
     mesh_pipeline: wgpu::RenderPipeline,
     /// The scene behind transmissive surfaces: `fs_mesh` without them.
     opaque_pipeline: wgpu::RenderPipeline,
-    uv_pipeline: wgpu::RenderPipeline,
-    wire_pipeline: wgpu::RenderPipeline,
+    uv_pipelines: [UvPipelines; 2],
     wire3d_pipeline: wgpu::RenderPipeline,
     overlay_pipeline: wgpu::RenderPipeline,
     /// The highlighted set's mesh edges, wider and in the highlight color
@@ -761,7 +769,6 @@ pub struct Renderer {
     missing_seam_pipeline: wgpu::RenderPipeline,
     /// The missing seams along the cage, and in the 2D view
     cage_missing_seam_pipeline: wgpu::RenderPipeline,
-    uv_missing_seam_pipeline: wgpu::RenderPipeline,
     bg_pipeline: wgpu::RenderPipeline,
     blit_pipeline: wgpu::RenderPipeline,
     post_pipeline: wgpu::RenderPipeline,
@@ -974,11 +981,12 @@ fn memory_failed(failures: &mut Vec<usize>, ts: usize, error: &str) {
 /// Host staging per large neutral fill, independent of the atlas height.
 const NEUTRAL_BAND_BYTES: u32 = 256 << 10;
 
-/// The bind group of a set's textures (`set_bgl`): textures, then the sampler.
-fn set_bind_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, tex: &[Tex]) -> wgpu::BindGroup {
+/// A set's textures, sampler and draw-local height settings.
+fn set_bind_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, tex: &[Tex], height: &wgpu::Buffer) -> wgpu::BindGroup {
     let mut entries: Vec<wgpu::BindGroupEntry> =
         tex.iter().enumerate().map(|(i, t)| wgpu::BindGroupEntry { binding: i as u32, resource: wgpu::BindingResource::TextureView(&t.view) }).collect();
     entries.push(wgpu::BindGroupEntry { binding: tex.len() as u32, resource: wgpu::BindingResource::Sampler(sampler) });
+    entries.push(wgpu::BindGroupEntry { binding: tex.len() as u32 + 1, resource: height.as_entire_binding() });
     device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("tc_set"), layout, entries: &entries })
 }
 
@@ -1213,11 +1221,22 @@ impl Renderer {
         let shader = |label: &str, source: &str| {
             device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.into()) })
         };
-        let module =
-            shader("tc_mesh", concat!(include_str!("shaders/displace.wgsl"), include_str!("shaders/mesh.wgsl"), "\n", include_str!("shaders/bake_view.wgsl")));
+        let module = shader(
+            "tc_mesh",
+            concat!(
+                include_str!("shaders/displace.wgsl"),
+                include_str!("shaders/viewport_height.wgsl"),
+                include_str!("shaders/mesh.wgsl"),
+                "\n",
+                include_str!("shaders/bake_view.wgsl")
+            ),
+        );
         let util_module = shader("tc_util", include_str!("shaders/util.wgsl"));
         let post_module = shader("tc_post", concat!(include_str!("shaders/util.wgsl"), include_str!("shaders/post.wgsl"), include_str!("shaders/fx.wgsl")));
-        let shadow_module = shader("tc_shadow", concat!(include_str!("shaders/displace.wgsl"), include_str!("shaders/shadow.wgsl")));
+        let shadow_module = shader(
+            "tc_shadow",
+            concat!(include_str!("shaders/displace.wgsl"), include_str!("shaders/viewport_height.wgsl"), include_str!("shaders/shadow.wgsl")),
+        );
 
         let bind_group_layout = |label: &str, entries: &[wgpu::BindGroupLayoutEntry]| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries })
@@ -1240,7 +1259,7 @@ impl Renderer {
             ],
         );
 
-        // The display textures, the aux texture, the sampler
+        // The display textures, aux texture, sampler and per-set height uniform
         let textures = DisplayKind::ALL.len() as u32 + 1;
 
         // Displacement reads the height (and the sampler) in the vertex shader
@@ -1254,6 +1273,7 @@ impl Renderer {
                 }
                 entry
             })
+            .chain(std::iter::once(uniform_entry(textures + 1)))
             .collect();
         let set_bind_group_layout = bind_group_layout("tc_set", &set_entries);
         let refraction_bind_group_layout = bind_group_layout("tc_refr", &[tex_entry(0)]);
@@ -1305,9 +1325,20 @@ impl Renderer {
             MSAA,
             Some(depth_state(true, wgpu::CompareFunction::Less)),
         );
-        let uv_pipeline = pipeline(device, "tc_uv", &layout, &module, "vs_uv", &vertex_layout, hdr_target("fs_uv", None), MSAA, always());
         let blend = Some(wgpu::BlendState::ALPHA_BLENDING);
-        let wire_pipeline = pipeline(device, "tc_wire", &layout, &module, "vs_uv", &vertex_layout, hdr_target("fs_wire", blend), MSAA, always());
+        let tiled_layout = [Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<[f32; 4]>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x4],
+        })];
+        let uv_pipelines = [("vs_uv", &vertex_layout), ("vs_uv_tiles", &tiled_layout)].map(|(vs, buffers)| {
+            let make = |label, fs, blend| pipeline(device, label, &layout, &module, vs, buffers, hdr_target(fs, blend), MSAA, always());
+            UvPipelines {
+                surface: make("tc_uv", "fs_uv", None),
+                wire: make("tc_wire", "fs_wire", blend),
+                missing_seam: make("tc_uv_missing_seam", "fs_wire_missing_seam", blend),
+            }
+        });
         let wire3d_depth = Some(depth_state(false, wgpu::CompareFunction::LessEqual));
         let wire3d_pipeline =
             pipeline(device, "tc_wire3d", &layout, &module, "vs_wire3d", &vertex_layout, hdr_target("fs_wire3d", blend), MSAA, wire3d_depth.clone());
@@ -1384,8 +1415,6 @@ impl Renderer {
             MSAA,
             wire3d_depth.clone(),
         );
-        let uv_missing_seam_pipeline =
-            pipeline(device, "tc_uv_missing_seam", &layout, &module, "vs_uv", &vertex_layout, hdr_target("fs_wire_missing_seam", blend), MSAA, always());
         let missing_seam_pipeline = pipeline(
             device,
             "tc_missing_seam",
@@ -1521,8 +1550,7 @@ impl Renderer {
             refr_black: refraction_black,
             mesh_pipeline,
             opaque_pipeline,
-            uv_pipeline,
-            wire_pipeline,
+            uv_pipelines,
             wire3d_pipeline,
             overlay_pipeline,
             highlight_pipeline,
@@ -1531,7 +1559,6 @@ impl Renderer {
             cage_wire_pipeline,
             missing_seam_pipeline,
             cage_missing_seam_pipeline,
-            uv_missing_seam_pipeline,
             bg_pipeline,
             blit_pipeline,
             post_pipeline,
@@ -1642,6 +1669,11 @@ impl Renderer {
 
     /// Upload the mesh when `id` changed.
     pub fn set_mesh(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, mesh: &Mesh, id: u64) {
+        self.set_mesh_with_uv_view(device, queue, mesh, id, None);
+    }
+
+    /// Like set_mesh, with optional (view u, view v, atlas u, atlas v) per vertex for mixed UV tile sizes.
+    pub fn set_mesh_with_uv_view(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, mesh: &Mesh, id: u64, uv: Option<&[[f32; 4]]>) {
         if self.mesh.as_ref().is_some_and(|m| m.id == id) {
             return;
         }
@@ -1688,7 +1720,8 @@ impl Renderer {
         let world_per_uv = subdivide::world_per_uv(&vertices, &mesh.indices).unwrap_or(radius);
         let coarse = (subdivide::level_for(triangles) > 0).then(|| (vertices, mesh.indices.clone()));
         let geo = Geometry { vb, ib, draws, triangles };
-        self.mesh = Some(MeshGpu { id, geo, coarse, dense: None, world_per_uv, lines, line_draws, center, radius });
+        let uv_vertices = uv.filter(|v| v.len() == mesh.positions.len()).map(|v| upload("tc_uv_vertices", bytemuck::cast_slice(v), wgpu::BufferUsages::VERTEX));
+        self.mesh = Some(MeshGpu { id, geo, uv_vertices, coarse, dense: None, world_per_uv, lines, line_draws, center, radius });
         self.content_rev += 1;
     }
 
@@ -1843,7 +1876,9 @@ impl Renderer {
                 tex[..DisplayKind::ALL.len()].clone_from_slice(&maps);
                 retained = true;
             }
-            let bind_group = set_bind_group(device, &self.set_bgl, &self.sampler, &tex);
+            let height = ViewportHeight::from_shade(&Shade::default());
+            let height_uniform = height.uniform(device);
+            let bind_group = set_bind_group(device, &self.set_bgl, &self.sampler, &tex, &height_uniform);
             let n = tex.len();
             let gpu = SetGpu {
                 size,
@@ -1851,6 +1886,8 @@ impl Renderer {
                 shift,
                 tex,
                 bind_group,
+                height,
+                height_uniform,
                 mips_dirty: if retained { vec![MipsDirty::Clean; n] } else { vec![MipsDirty::All; n] },
                 failed: vec![false; n],
                 pending: (0..n).map(|_| None).collect(),
@@ -2446,7 +2483,7 @@ impl Renderer {
                 set.failed[i] = false;
                 set.mips_dirty[i] = MipsDirty::Clean;
             }
-            set.bind_group = set_bind_group(device, &self.set_bgl, &self.sampler, &set.tex);
+            set.bind_group = set_bind_group(device, &self.set_bgl, &self.sampler, &set.tex, &set.height_uniform);
             self.content_rev += 1;
             return Ok(());
         }
@@ -2656,7 +2693,7 @@ impl Renderer {
             set.written = true;
             set.neutral_material = false;
             set.retained_overview = false;
-            set.bind_group = set_bind_group(device, &self.set_bgl, &self.sampler, &set.tex);
+            set.bind_group = set_bind_group(device, &self.set_bgl, &self.sampler, &set.tex, &set.height_uniform);
             self.content_rev += 1;
         }
         if unfinished {
@@ -3630,6 +3667,7 @@ impl Renderer {
             accum,
             accum_bg,
             history: None,
+            set_heights: Vec::new(),
             samples: 0,
             resolve,
             resolve_view,
@@ -3814,16 +3852,22 @@ impl Renderer {
 
     /// Record a viewport update. The caller must submit this encoder before reusing the view.
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, frame: &Frame) {
-        self.prepare_frame(device, queue, frame, || encoder);
+        self.prepare_frame(device, queue, frame, &[], || encoder);
     }
 
     /// Submit offscreen work independently of presentation. A failed swapchain acquisition can
     /// discard the UI encoder after prepare. The next frame can still reuse this view and its mips.
     /// The result classifies the view's work for performance diagnostics.
     pub fn submit_view(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame) -> ViewDraw {
+        self.submit_view_with_heights(device, queue, frame, &[])
+    }
+
+    /// Submit a view with height settings in texture-set order for 3D draws.
+    /// A set without an entry uses the frame's shade settings.
+    pub fn submit_view_with_heights(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, set_heights: &[ViewportHeight]) -> ViewDraw {
         let mut encoder = None;
         let slot = &mut encoder;
-        let draw = self.prepare_frame(device, queue, frame, move || {
+        let draw = self.prepare_frame(device, queue, frame, set_heights, move || {
             slot.insert(device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("tc_view") }))
         });
         if let Some(encoder) = encoder {
@@ -3832,24 +3876,48 @@ impl Renderer {
         draw
     }
 
+    fn bind_viewport_heights(&mut self, device: &wgpu::Device, set_heights: &[ViewportHeight], fallback: ViewportHeight) {
+        let cached_shadow_displaces = self.shadow.key.is_some_and(|(_, _, displacement, _)| f32::from_bits(displacement[0]) > 0.5);
+        for (index, set) in self.sets.iter_mut().enumerate() {
+            let height = set_heights.get(index).copied().unwrap_or(fallback);
+            if set.height == height {
+                continue;
+            }
+
+            if cached_shadow_displaces && set.height.strength != height.strength {
+                self.shadow.key = None;
+            }
+
+            // Recorded draws can still reference the old uniform
+            set.height = height;
+            set.height_uniform = height.uniform(device);
+            set.bind_group = set_bind_group(device, &self.set_bgl, &self.sampler, &set.tex, &set.height_uniform);
+        }
+    }
+
     fn prepare_frame<'a>(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         frame: &Frame,
+        set_heights: &[ViewportHeight],
         encoder: impl FnOnce() -> &'a mut wgpu::CommandEncoder,
     ) -> ViewDraw {
         self.resolve_pending(device, queue);
         let rev = self.content_rev;
-        let taa = frame.shade.taa && frame.kind == ViewKind::Scene;
-        let changed_view =
-            self.views.get(&frame.view_id).and_then(|view| view.history.as_ref()).is_some_and(|(previous, revision)| *revision == rev && previous != frame);
+        let scene = frame.kind == ViewKind::Scene;
+        let set_heights = if scene { set_heights } else { &[] };
+        let taa = frame.shade.taa && scene;
+
         let staged = self.staged_tile_revisions.as_ref().filter(|range| range.end == rev);
-        let history = self.views.get(&frame.view_id).and_then(|view| {
-            let (previous, revision) = view.history.as_ref()?;
+        let previous = self.views.get(&frame.view_id).and_then(|view| {
+            let (previous_frame, revision) = view.history.as_ref()?;
             let reusable = *revision == rev || staged.is_some_and(|range| range.contains(revision));
-            (reusable && previous == frame).then_some((*revision, view.samples))
+            let matches = reusable && previous_frame == frame && view.set_heights.as_slice() == set_heights;
+            Some((*revision, view.samples, matches))
         });
+        let changed_view = previous.is_some_and(|(revision, _, matches)| revision == rev && !matches);
+        let history = previous.and_then(|(revision, samples, matches)| matches.then_some((revision, samples)));
         let (sample, draw) = match history {
             Some((revision, _)) if revision != rev => return ViewDraw::Reused,
             Some((_, samples)) => {
@@ -3873,6 +3941,11 @@ impl Renderer {
         self.generate_mips(device, encoder);
         let Some(sample) = sample else { return draw };
 
+        let s = &frame.shade;
+        if scene {
+            self.bind_viewport_heights(device, set_heights, ViewportHeight::from_shade(s));
+        }
+
         let aspect = frame.size[0].max(1) as f32 / frame.size[1].max(1) as f32;
         let mut vp = frame.camera.view_proj(aspect);
         if sample > 0 {
@@ -3880,7 +3953,6 @@ impl Renderer {
             let (jx, jy) = (halton(sample, 2) - 0.5, halton(sample, 3) - 0.5);
             vp = Mat4::from_translation(Vec3::new(2.0 * jx / frame.size[0].max(1) as f32, 2.0 * jy / frame.size[1].max(1) as f32, 0.0)) * vp;
         }
-        let s = &frame.shade;
         let (uv_view, uv_xform, uv_rotation) = match frame.kind {
             ViewKind::Scene => (0.0, [1.0, 1.0, 0.0, 0.0], [1.0, 0.0, 1.0, 0.0]),
             ViewKind::Uv { ts, zoom, pan, rotation } => {
@@ -3890,7 +3962,7 @@ impl Renderer {
             }
         };
 
-        // A lit single-channel view is shaded like the material; the other data views bypass exposure, tone mapping, effects and shadows
+        // Only a lit channel uses material lighting and post effects in a data view
         let solo_lit = s.solo_lit && s.view_mode == 1 && s.channel <= SOLO_LIT_LAST_CHANNEL && uv_view < 0.5;
         let data = uv_view > 0.5 || (s.view_mode != 0 && !solo_lit);
         let fx = |v: f32| if s.post_effects && !data { v.clamp(0.0, 1.0) } else { 0.0 };
@@ -3910,9 +3982,8 @@ impl Renderer {
             Some(m) => [1.0, m.world_per_uv / 16.0, 1.0 / (m.dense.as_ref().unwrap_or(&m.geo).triangles.max(1) as f32 * 0.5).sqrt(), 0.0],
             None => [0.0; 4],
         };
-        let shadow_disp = [disp[0], disp[1] * s.height_strength, disp[2], 0.0];
         let shadow_vp =
-            if !data && s.shadows && lw > 0.0 { self.update_shadow(device, queue, encoder, light, shadow_disp, &frame.visible, s.shadow_size) } else { None };
+            if !data && s.shadows && lw > 0.0 { self.update_shadow(device, queue, encoder, light, disp, &frame.visible, s.shadow_size) } else { None };
         let radius = self.mesh.as_ref().map_or(1.0, |m| m.radius);
 
         // Perspective background rays prevent flat color in orthographic views
@@ -3926,17 +3997,24 @@ impl Renderer {
         let fx_on = dof.is_some() || sss.is_some();
         let refraction = s.refraction && !data && frame.kind == ViewKind::Scene && self.mesh.is_some();
         let cam = &frame.camera;
-        let half_h = (cam.fov.clamp(5.0, 150.0).to_radians() * 0.5).tan();
+
+        // Match the camera projection and keep the focal scale finite near the eye
+        const MIN_DEPTH: f32 = 1e-6;
+        const MIN_FOV_DEGREES: f32 = 5.0;
+        const MAX_FOV_DEGREES: f32 = 150.0;
+
+        let half_fov_tangent = (cam.fov.clamp(MIN_FOV_DEGREES, MAX_FOV_DEGREES).to_radians() * 0.5).tan();
         let height = frame.size[1].max(1) as f32;
 
         // Perspective pixels per world unit vary with depth
-        let k = if cam.ortho { height / (2.0 * cam.distance.max(1e-6) * half_h) } else { height / (2.0 * half_h) };
-        let ppw = |z: f32| if cam.ortho { k } else { k / z.max(1e-6) };
+        let projection_scale = if cam.ortho { height / (2.0 * cam.distance.max(MIN_DEPTH) * half_fov_tangent) } else { height / (2.0 * half_fov_tangent) };
+        let pixels_per_world_unit = |z: f32| if cam.ortho { projection_scale } else { projection_scale / z.max(MIN_DEPTH) };
         let dof_c = dof.map_or([0.0; 4], |[focus, aperture]| {
-            let f = if focus > 0.0 { focus } else { cam.distance };
-            [aperture.max(0.0) * radius * ppw(f), f, MAX_COC * height, sample as f32]
+            let focus_distance = if focus > 0.0 { focus } else { cam.distance };
+            [aperture.max(0.0) * radius * pixels_per_world_unit(focus_distance), focus_distance, MAX_COC * height, sample as f32]
         });
-        let sss_d = sss.map_or([0.0; 4], |m| [m[0] * radius, m[1] * radius, m[2] * radius, k]);
+        let sss_d = sss.map_or([0.0; 4], |m| [m[0] * radius, m[1] * radius, m[2] * radius, projection_scale]);
+
         let fwd = cam.forward();
         let raw = GlobalsRaw {
             view_proj: vp.to_cols_array_2d(),
@@ -3991,6 +4069,8 @@ impl Renderer {
         upload_overlay(device, queue, v, &frame.overlay, (!data).then_some(s.exposure_ev));
         v.ready = true;
         v.history = Some((frame.clone(), rev));
+        v.set_heights.clear();
+        v.set_heights.extend_from_slice(set_heights);
         v.samples = sample;
         let Some(v) = self.views.get(&frame.view_id) else { return ViewDraw::Unavailable };
         let Some(globals_bg) = v.globals_bg.as_ref() else { return ViewDraw::Unavailable };
@@ -4138,7 +4218,10 @@ impl Renderer {
         };
         let (pipe, wire) = match uv_ts {
             None => (&self.mesh_pipeline, frame.shade.wireframe_3d.then_some(&self.wire3d_pipeline)),
-            Some(_) => (&self.uv_pipeline, frame.shade.wireframe.then_some(&self.wire_pipeline)),
+            Some(_) => {
+                let pipelines = &self.uv_pipelines[usize::from(self.mesh.as_ref().is_some_and(|mesh| mesh.uv_vertices.is_some()))];
+                (&pipelines.surface, frame.shade.wireframe.then_some(&pipelines.wire))
+            }
         };
 
         // Transmissive surfaces refract the current behind pass
@@ -4195,9 +4278,10 @@ impl Renderer {
         let hover_set = frame.shade.set_hover.filter(|_| uv_set.is_none()).map(|hover| hover.set);
 
         // The wireframe and the highlight draw the mesh's own edges (displaced in the vertex shader too)
+        let uv_vertices = uv_set.and(mesh.uv_vertices.as_ref());
         let passes = [
-            (low_poly_shown.then_some(mesh_pipeline), &geometry.vb, &geometry.ib, &geometry.draws, uv_set, 1, hover_set),
-            (wire.filter(|_| low_poly_shown), &mesh.geo.vb, &mesh.lines, &mesh.line_draws, uv_set, 1, None),
+            (low_poly_shown.then_some(mesh_pipeline), uv_vertices.unwrap_or(&geometry.vb), &geometry.ib, &geometry.draws, uv_set, 1, hover_set),
+            (wire.filter(|_| low_poly_shown), uv_vertices.unwrap_or(&mesh.geo.vb), &mesh.lines, &mesh.line_draws, uv_set, 1, None),
             (highlight, &mesh.geo.vb, &mesh.lines, &mesh.line_draws, highlight_set, HIGHLIGHT_SHIFTS, None),
         ];
         for (pipeline, vertices, indices, ranges, only_set, instances, hover_set) in passes {
@@ -4221,8 +4305,8 @@ impl Renderer {
             && frame.shade.bake.is_some_and(|bake| bake.missing_seams.shown)
             && let Some(seams) = self.missing_seams.as_ref().filter(|seams| seams.mesh_id == mesh.id)
         {
-            pass.set_pipeline(&self.uv_missing_seam_pipeline);
-            pass.set_vertex_buffer(0, mesh.geo.vb.slice(..));
+            pass.set_pipeline(&self.uv_pipelines[usize::from(uv_vertices.is_some())].missing_seam);
+            pass.set_vertex_buffer(0, uv_vertices.unwrap_or(&mesh.geo.vb).slice(..));
             pass.set_index_buffer(seams.lines.slice(..), wgpu::IndexFormat::Uint32);
             for (range, _, set) in self.drawable(&seams.line_draws, &frame.visible, Some(texture_set)) {
                 pass.set_bind_group(1, &set.bind_group, &[]);
@@ -4528,7 +4612,7 @@ mod tests {
         let mut material = CompositeProgram::try_compile_region(&project, &Default::default(), 0, None).unwrap();
         let mut mask = CompositeProgram::try_compile_mask_preview(&project, &Default::default(), 0, id, None, None).unwrap();
         let mesh = texturecraft_geom::primitives::plane(2.0, 1);
-        let coverage = Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, 64, 64));
+        let coverage = Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, 64, 64).unwrap());
         material.set_coverage(coverage.clone(), 0);
         mask.set_coverage(coverage, 0);
         gpu.renderer.set_texture_sets(&gpu.device, &gpu.queue, &[((64, 64), 0), ((64, 64), 0)], 1);
@@ -4579,7 +4663,7 @@ mod tests {
         let mut pixels = texturecraft_compose::PixelStore::default();
         pixels.layer_mut(id, Channel::BaseColor, (size, size)).set(3, 4, &[40_000, 20_000, 10_000, 65_535]);
         let mesh = std::sync::Arc::new(texturecraft_geom::primitives::plane(1.0, 1));
-        let gbuf = std::sync::Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, size, size));
+        let gbuf = std::sync::Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, size, size).unwrap());
         let mut program = crate::gpu_composite::CompositeProgram::try_compile_region(&project, &pixels, 0, None).unwrap();
         program.set_surface_inputs(&mesh, &gbuf, None).unwrap();
 
@@ -4634,7 +4718,7 @@ mod tests {
             }
         }
         let mesh = std::sync::Arc::new(texturecraft_geom::primitives::plane(1.0, 1));
-        let gbuf = std::sync::Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, size, size));
+        let gbuf = std::sync::Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, size, size).unwrap());
         let mut program = crate::gpu_composite::CompositeProgram::try_compile_region(&project, &pixels, 0, None).unwrap();
         program.set_surface_inputs(&mesh, &gbuf, None).unwrap();
         h.renderer.set_texture_sets(&h.device, &h.queue, &[((size, size), 0)], 1);
@@ -5146,7 +5230,7 @@ mod tests {
         let id = project.alloc_id();
         project.insert_layer(0, Layer::new(id, "Paint", LayerKind::Paint, &[Channel::BaseColor]), None, false).unwrap();
         let mesh = Arc::new(texturecraft_geom::primitives::plane(1.0, 1));
-        let grid = Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, size, size));
+        let grid = Arc::new(texturecraft_geom::UvGBuffer::new(&mesh, 0, size, size).unwrap());
         let program = |texel: &[u16; 4]| {
             let mut pixels = texturecraft_compose::PixelStore::default();
             for y in 0..size {

@@ -3,8 +3,9 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
+use craft::ui::primitives::Revision;
 use texturecraft_engine::compose::ImageRes;
 use texturecraft_engine::compose::pattern::{Coords, image_samples, procedural};
 use texturecraft_engine::core::blend::lum;
@@ -17,6 +18,8 @@ mod orb_sample;
 
 use hash_writer::HashWriter;
 pub(crate) use orb_sample::OrbSample;
+
+use crate::source_choice::representative_tile;
 
 /// The channels the orb reads; the others do not change how it looks
 pub(crate) const ORB_CHANNELS: [Channel; 7] =
@@ -66,14 +69,12 @@ impl OrbMaterial {
         images: &std::collections::HashMap<String, Arc<ImageRes>>,
         alone: Option<Channel>,
     ) -> OrbMaterial {
-        // An orb has no UV tiles and displays the first loaded image in tile order
+        // An orb has no UV tiles and displays the tiled source's representative tile; one not loaded reads the channel's default
         let sources: BTreeMap<Channel, Source> = channels
             .into_iter()
             .map(|channel| {
                 let source = match fill.sources.get(&channel) {
-                    Some(Source::ImageTiles { tiles, normal_format }) => tiles
-                        .values()
-                        .find(|name| images.contains_key(*name))
+                    Some(Source::ImageTiles { tiles, normal_format }) => representative_tile(tiles, |name| images.contains_key(name))
                         .map_or_else(|| Source::uniform_of(channel), |name| Source::Image { name: name.clone(), normal_format: *normal_format }),
                     Some(source) => source.clone(),
                     None => Source::uniform_of(channel),
@@ -91,9 +92,15 @@ impl OrbMaterial {
         self.alone
     }
 
-    /// The images it reads, held weakly: while a cached picture holds them, a new image can't take a freed one's address, which [`OrbMaterial::key`] hashes
-    pub(crate) fn image_handles(&self) -> Vec<Weak<ImageRes>> {
-        self.images.values().map(Arc::downgrade).collect()
+    /// The images it reads: while a picture rendered from this look holds them, a new image can't take a freed one's address,
+    /// which [`OrbMaterial::key`] hashes
+    pub(crate) fn held_images(&self) -> Vec<Arc<ImageRes>> {
+        self.images.values().cloned().collect()
+    }
+
+    /// The thumbnail revision of this look: it changes whenever the orb would look different
+    pub(crate) fn revision(&self) -> Revision {
+        Revision::of(&self.key())
     }
 
     /// A key that changes whenever the orb would look different
@@ -220,5 +227,21 @@ mod tests {
         assert!(unused.upgrade().is_none(), "a queued preview should release tiles it cannot display");
         assert_eq!(first.key(), same.key());
         assert_ne!(first.key(), changed.key());
+    }
+
+    #[test]
+    fn a_new_image_under_a_cached_ones_name_and_size_gets_its_own_picture() {
+        let channel = Channel::BaseColor;
+        let fill =
+            Fill { sources: BTreeMap::from([(channel, Source::Image { name: "photo".into(), normal_format: NormalFormat::OpenGl })]), ..Fill::default() };
+        let image = || Arc::new(ImageRes::new(1, 1, vec![[0.5; 4]], false));
+        let (old, reimported) = (image(), image());
+        let look = |image: &Arc<ImageRes>| OrbMaterial::of_fill(&fill, &[channel], &std::collections::HashMap::from([("photo".to_owned(), image.clone())]));
+        let (before, after) = (look(&old), look(&reimported));
+
+        assert_ne!(before.revision(), after.revision(), "a re-imported image under the same name and size is a new revision");
+        let held = after.held_images();
+        assert!(held.iter().any(|image| Arc::ptr_eq(image, &reimported)), "the look holds the image whose address its revision hashes");
+        assert!(!held.iter().any(|image| Arc::ptr_eq(image, &old)), "it holds no other image");
     }
 }

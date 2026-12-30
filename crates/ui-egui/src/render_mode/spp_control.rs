@@ -53,8 +53,13 @@ impl Default for SppControl {
 }
 
 impl SppControl {
-    /// The samples per frame after a frame of `frame_seconds` seconds traced with `spp`.
+    /// The samples per frame after a pass `frame_seconds` seconds after the previous one traced with `spp`; `spp`
+    /// itself when no time passed (a frame's later pass).
     pub(super) fn next(&mut self, spp: u32, frame_seconds: f64) -> u32 {
+        if frame_seconds <= 0.0 {
+            return spp;
+        }
+
         let floor = self.floor.push(frame_seconds);
         let next = next_spp(spp, frame_seconds, floor, self.since_cut);
         self.since_cut = if next < spp { 0 } else { self.since_cut.saturating_add(1) };

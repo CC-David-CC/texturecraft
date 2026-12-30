@@ -10,16 +10,24 @@
 
 pub mod add_mask_cmds;
 mod anchored_micro_edit;
+pub mod autosave_cmds;
+#[cfg(not(target_arch = "wasm32"))]
+mod autosave_copy;
+#[cfg(not(target_arch = "wasm32"))]
+mod autosave_record;
 pub mod bake;
 pub mod bake_log_cmds;
 pub mod bake_preview;
 pub mod brush_device;
 pub mod brush_preset_cmds;
+pub mod brush_ranges;
 pub mod camera_cmds;
 pub mod color_selection_cmds;
 pub mod commands;
 pub mod composite_device;
 mod copied_mask;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod copy_claim;
 pub mod decal_cmds;
 pub mod depth_device;
 pub mod distance_params;
@@ -45,6 +53,7 @@ pub mod history_limit;
 pub mod id_mask_view;
 pub mod inspect;
 pub mod instance_cmds;
+mod lasso_fill_cmds;
 pub mod layer_cmds;
 pub mod layer_ops;
 mod layer_pick;
@@ -107,12 +116,15 @@ pub mod resource_status;
 pub mod resource_update_cmds;
 pub mod session;
 mod session_log;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod session_marker;
 pub mod set_cmds;
 pub mod shader_parameters;
 pub mod smart_masks;
 mod solo;
 mod stylized_lighting_params;
 pub mod swatch_cmds;
+mod symmetry_cut_lines;
 pub mod template_cmds;
 pub mod text_cmds;
 pub mod thumbs;
@@ -165,6 +177,9 @@ pub enum EngineError {
     BadParams { cmd: String, msg: String },
     #[error(transparent)]
     Core(#[from] texturecraft_core::CoreError),
+    /// A geometry operation failed.
+    #[error(transparent)]
+    Geom(#[from] texturecraft_geom::GeomError),
     #[error("bake failed: bake cancelled")]
     BakeCancelled,
     #[error("{0}")]

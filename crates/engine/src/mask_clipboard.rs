@@ -17,7 +17,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "mask.copy",
             "Copy mask",
             ["Layers", "Mask"],
-            Some("Ctrl+Alt+C"),
+            None,
             "{layer?} — the mask the layer draws with (an instance's source mask until it has its own), with its painted pixels",
             has_mask,
             copy
@@ -26,7 +26,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "mask.paste",
             "Paste mask",
             ["Layers", "Mask"],
-            Some("Ctrl+Alt+V"),
+            None,
             "{layer?} — the copied mask replaces the layer's own mask (an instance gets its own), painted pixels resampled to the layer's texture set; one undo step",
             can_paste,
             paste

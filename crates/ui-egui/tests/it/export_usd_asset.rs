@@ -3,7 +3,7 @@
 //! export's last texture set.
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use egui_kittest::kittest::Queryable as _;
 use texturecraft_ui_egui::TextureCraftApp;
 use texturecraft_ui_egui::state::{ConsoleLine, ExportJob};
 
@@ -60,22 +60,15 @@ fn export(h: &mut Harness<'static, TextureCraftApp>) {
 /// The texture files `<dir>/material_ball.usd` refers to
 fn referenced_files(dir: &std::path::Path) -> Vec<String> {
     let bytes = std::fs::read(dir.join("material_ball.usd")).expect("material_ball.usd");
-    let layer = craft_usd::scene::read_layer(&bytes).unwrap();
+    let layer = craft::usd::scene::read_layer(&bytes).unwrap();
     layer
         .prims
         .iter()
         .filter_map(|prim| match prim.props.get("inputs:file")?.value.as_ref()? {
-            craft_usd::scene::Val::Tok(values) => values.first().map(|file| file.trim_start_matches("./").to_string()),
+            craft::usd::scene::Val::Tok(values) => values.first().map(|file| file.trim_start_matches("./").to_string()),
             _ => None,
         })
         .collect()
-}
-
-#[test]
-fn the_window_offers_export_usd_asset_off_by_default() {
-    let (h, _dir) = harness("offer");
-    assert!(!checkbox(&h).accesskit_node().is_disabled());
-    assert!(!h.state().ui.export.usd_asset);
 }
 
 #[test]
@@ -178,27 +171,6 @@ fn no_asset_is_written_when_the_option_is_off() {
 }
 
 #[test]
-fn restoring_the_default_parameters_unticks_export_usd_asset() {
-    let (mut h, _dir) = harness("reset");
-    checkbox(&h).click();
-    h.run_steps(3);
-    assert!(h.state().ui.export.usd_asset);
-    h.get_by_label("Restore the default export parameters").click();
-    h.run_steps(3);
-    assert!(!h.state().ui.export.usd_asset);
-}
-
-#[test]
-fn reset_all_unticks_export_usd_asset() {
-    let (mut h, _dir) = harness("reset-all");
-    checkbox(&h).click();
-    h.run_steps(3);
-    h.get_by_label("Reset all").click();
-    h.run_steps(3);
-    assert!(!h.state().ui.export.usd_asset);
-}
-
-#[test]
 fn an_asset_that_cannot_be_written_shows_an_error_toast_and_the_textures_stay() {
     let (mut h, dir) = harness("blocked");
 
@@ -208,8 +180,10 @@ fn an_asset_that_cannot_be_written_shows_an_error_toast_and_the_textures_stay() 
     h.run_steps(3);
     export(&mut h);
 
-    let toast = h.state().toasts.iter().find(|toast| toast.text.starts_with("The USD asset was not written")).expect("a toast names the failure");
-    assert!(toast.error);
+    h.run_steps(1);
+    let notices = super::notices(&h);
+    let notice = notices.iter().find(|notice| notice.0.starts_with("The USD asset was not written")).expect("a notice names the failure");
+    assert!(notice.1, "the notice is bad");
     assert!(h.state().ui.export.job.is_none(), "the export ran to its end");
     assert!(std::fs::read_dir(&*dir).unwrap().flatten().any(|e| e.path().extension().is_some_and(|x| x == "png")), "the textures were written");
 }

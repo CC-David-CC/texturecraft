@@ -33,7 +33,7 @@ impl Scene {
 
     fn of(mesh: Mesh) -> Scene {
         let mesh = Arc::new(mesh);
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let tiles = (0..SIZE / TILE).flat_map(|ty| (0..SIZE / TILE).map(move |tx| (tx, ty))).collect();
         Scene { mesh, gbuf, baked: BakedMaps::default(), images: ImageStore::default(), tiles }
     }

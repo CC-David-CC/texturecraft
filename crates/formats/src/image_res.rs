@@ -1,6 +1,6 @@
 //! Decoding imported image resources (fills, alphas, stencils).
 
-use craft_image_codecs::{ChannelLayout, CodecError, DecodeOptions, EncodeOptions, Format, Image, Limits, PngCompression, PngDecodeRows, SampleType};
+use craft::image_codecs::{ChannelLayout, CodecError, DecodeOptions, EncodeOptions, Format, Image, Limits, PngCompression, PngDecodeRows, SampleType};
 
 use crate::{FormatError, MAX_IMAGE_SIZE, Result};
 
@@ -27,7 +27,7 @@ pub fn decode_image(bytes: &[u8]) -> Result<DecodedImage> {
 /// [`decode_image`] for an image of at most `max_texels` (width × height), checked from the
 /// header, before any pixel is decoded or allocated.
 pub fn decode_image_within(bytes: &[u8], max_texels: u64) -> Result<DecodedImage> {
-    if craft_image_codecs::detect(bytes) == Some(Format::Png) {
+    if craft::image_codecs::detect(bytes) == Some(Format::Png) {
         return decode_png(bytes, Limits::new(MAX_IMAGE_SIZE, MAX_IMAGE_SIZE, max_texels, u64::MAX));
     }
 
@@ -36,8 +36,8 @@ pub fn decode_image_within(bytes: &[u8], max_texels: u64) -> Result<DecodedImage
 
 /// The width and height an image file's header gives, read without decoding any pixel
 pub fn image_dimensions(bytes: &[u8]) -> Result<(u32, u32)> {
-    if craft_image_codecs::detect(bytes) == Some(Format::Png)
-        && let Ok((width, height, _)) = craft_image_codecs::png_probe::header(bytes)
+    if craft::image_codecs::detect(bytes) == Some(Format::Png)
+        && let Ok((width, height, _)) = craft::image_codecs::png_probe::header(bytes)
     {
         return Ok((width, height));
     }
@@ -57,8 +57,8 @@ pub fn image_dimensions(bytes: &[u8]) -> Result<(u32, u32)> {
 pub fn image_pixel_bytes(bytes: &[u8], following_bytes_per_texel: u64) -> Result<(u64, u64)> {
     use image::ImageDecoder as _;
 
-    let (width, height, native_bytes) = if craft_image_codecs::detect(bytes) == Some(Format::Png) {
-        let model = craft_image_codecs::png_probe::pixel_model(bytes).map_err(|error| crate::malformed("image", error))?;
+    let (width, height, native_bytes) = if craft::image_codecs::detect(bytes) == Some(Format::Png) {
+        let model = craft::image_codecs::png_probe::pixel_model(bytes).map_err(|error| crate::malformed("image", error))?;
         (model.width, model.height, u64::from(model.bytes_per_pixel()))
     } else {
         let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|error| crate::malformed("image", error))?;
@@ -90,7 +90,7 @@ fn check_addressable(width: u32, height: u32) -> Result<usize> {
 }
 
 fn decode_png(bytes: &[u8], limits: Limits) -> Result<DecodedImage> {
-    if let Ok((width, height, _)) = craft_image_codecs::png_probe::header(bytes) {
+    if let Ok((width, height, _)) = craft::image_codecs::png_probe::header(bytes) {
         if width == 0 || height == 0 || width > MAX_IMAGE_SIZE || height > MAX_IMAGE_SIZE {
             return Err(FormatError::TooLarge(format!("image is {width}x{height} (limit {MAX_IMAGE_SIZE})")));
         }
@@ -133,7 +133,7 @@ fn decode_png(bytes: &[u8], limits: Limits) -> Result<DecodedImage> {
             // Adam7, animation and orientation metadata can require the complete frame
             drop(decoder);
             let options = DecodeOptions { limits, keep_orientation: true };
-            let image = craft_image_codecs::decode_as_with(Format::Png, bytes, &options).map_err(png_error)?;
+            let image = craft::image_codecs::decode_as_with(Format::Png, bytes, &options).map_err(png_error)?;
             rgba.try_reserve_exact(texels).map_err(|error| FormatError::TooLarge(error.to_string()))?;
             append_png_pixels(&mut rgba, image.data(), image.layout(), image.sample_type()).map_err(png_error)?;
         }
@@ -187,7 +187,7 @@ fn append_png_samples<T: Copy>(
 pub fn decode_cooked_image(bytes: &[u8], size: [u32; 2], max_decoder_bytes: u64) -> Result<DecodedImage> {
     let [width, height] = size;
     let texels = u64::from(width) * u64::from(height);
-    if craft_image_codecs::detect(bytes) == Some(Format::Png) {
+    if craft::image_codecs::detect(bytes) == Some(Format::Png) {
         let limits = Limits::new(width.min(MAX_IMAGE_SIZE), height.min(MAX_IMAGE_SIZE), texels, max_decoder_bytes);
         return decode_png(bytes, limits);
     }
@@ -327,7 +327,7 @@ pub fn rgba16_resource(width: u32, height: u32, samples: &[u16]) -> Result<(Vec<
 
 fn encode_resource_png(image: &Image) -> Result<Vec<u8>> {
     let options = EncodeOptions { png_compression: PngCompression::Fast, ..EncodeOptions::default() };
-    craft_image_codecs::encode(image, Format::Png, &options).map_err(|error| FormatError::Invalid(error.to_string()))
+    craft::image_codecs::encode(image, Format::Png, &options).map_err(|error| FormatError::Invalid(error.to_string()))
 }
 
 fn gray16_image(width: u32, height: u32, values: impl Iterator<Item = f32>) -> Result<Image> {

@@ -91,6 +91,11 @@ fn effect_json(session: &Session, effect: &Effect, content: bool) -> Value {
             out["levels"] = json!([levels.in_low, levels.in_high, levels.gamma, levels.out_low, levels.out_high]);
             out["affects"] = levels.affects.map_or(json!("all"), |channel| json!(channel.id()));
             out["clamp"] = json!(levels.clamp);
+            if content {
+                out["rgb"] = Value::Object(
+                    texturecraft_core::Levels::RGB_COMPONENTS.into_iter().zip(levels.rgb).map(|(name, curve)| (name.to_owned(), json!(curve))).collect(),
+                );
+            }
         }
         EffectKind::ColorSelection(selection) => {
             out["colors"] = json!(selection.colors);
@@ -303,7 +308,12 @@ pub fn session(session: &Session) -> Value {
     json!({
         "projectOpen": session.project_open,
         "project": session.doc.project.name,
-        "mesh": { "source": session.doc.project.mesh, "triangles": session.mesh.triangle_count(), "vertices": session.mesh.vertex_count(), "materials": session.mesh.materials },
+        "mesh": {
+            "source": session.doc.project.mesh, "triangles": session.mesh.triangle_count(), "vertices": session.mesh.vertex_count(),
+            "materials": session.mesh.materials, "uvSets": session.source.uv_set_count(),
+            "uvSetLimitReached": session.uv_set_limit_warning().is_some(),
+            "omittedUvSets": session.omitted_uv_sets,
+        },
         "path": session.path,
         "modified": session.modified,
         "textureSets": texture_sets(session),

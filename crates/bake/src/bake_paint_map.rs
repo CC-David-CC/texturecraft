@@ -55,6 +55,19 @@ impl BakePaintMap {
     }
 
     pub fn paint(&mut self, points: &[Vec2], radius: f32, value: f32, hardness: f32, strength: f32) -> Result<(), BakeError> {
+        self.paint_tiles(points, radius, value, hardness, strength, &texturecraft_core::BlockScales::default())
+    }
+
+    /// Paint points in the full 2D grid, clipping each dab to the packed parts of the map.
+    pub fn paint_tiles(
+        &mut self,
+        points: &[Vec2],
+        radius: f32,
+        value: f32,
+        hardness: f32,
+        strength: f32,
+        layout: &texturecraft_core::BlockScales,
+    ) -> Result<(), BakeError> {
         let ok = radius.is_finite() && radius > 0.0 && value.is_finite() && hardness.is_finite() && strength.is_finite();
         if !ok || points.iter().any(|p| !p.is_finite()) {
             return Err(BakeError::Invalid("the bake brush needs finite numbers and a radius above 0".into()));
@@ -62,14 +75,29 @@ impl BakePaintMap {
 
         self.validate()?;
         let (value, hardness, strength) = (value.clamp(0.0, 1.0), hardness.clamp(0.0, MAX_HARDNESS), strength.clamp(0.0, 1.0));
-        let step = (radius * DAB_SPACING_PER_RADIUS).max(MIN_DAB_SPACING);
+        let (_, cols, scales) = layout.layout();
+        let aspect = if scales.is_empty() { 1.0 } else { cols as f32 / (scales.len() as u32 / cols) as f32 };
+        let mut dab = |point: Vec2| {
+            if scales.is_empty() {
+                self.dab(point, Vec2::splat(radius), [0.0, 0.0, 1.0, 1.0], value, hardness, strength);
+            } else {
+                for (center, scale, bounds) in layout.dab_parts(point.to_array(), radius) {
+                    self.dab(Vec2::from_array(center), Vec2::new(1.0, aspect) * (radius * scale), bounds, value, hardness, strength);
+                }
+            }
+        };
+        let step = f64::from((radius * DAB_SPACING_PER_RADIUS).max(MIN_DAB_SPACING));
+        let reach = f64::from(radius) * f64::from(aspect.max(1.0));
+        let view_distance = |delta: DVec2| DVec2::new(delta.x, delta.y / f64::from(aspect)).length();
+
         for (i, p) in points.iter().enumerate() {
             match i.checked_sub(1).and_then(|j| points.get(j)) {
                 Some(prev) => {
                     // Only dabs that can reach the map are visited, so a stroke far off it costs nothing
                     let (from, delta) = (prev.as_dvec2(), p.as_dvec2() - prev.as_dvec2());
-                    let dabs = (delta.length() / f64::from(step)).ceil().max(1.0);
-                    let Some((enter, leave)) = segment_within_reach(from, delta, f64::from(radius)) else { continue };
+                    let dabs = (view_distance(delta) / step).ceil().max(1.0);
+                    let Some((enter, leave)) = segment_within_reach(from, delta, reach) else { continue };
+
                     if dabs <= EXACT_DAB_INDEX {
                         let first = (enter * dabs).ceil().max(1.0) as u64;
                         let last = (leave * dabs).floor().min(dabs) as u64;
@@ -77,13 +105,13 @@ impl BakePaintMap {
                         let use_f32_centers = span.is_finite();
                         for k in first..=last {
                             let center = if use_f32_centers { *prev + span * (k as f32 / dabs as f32) } else { (from + delta * (k as f64 / dabs)).as_vec2() };
-                            self.dab(center, radius, value, hardness, strength);
+                            dab(center);
                         }
                         continue;
                     }
 
                     // Resample only the reachable segment when distant dab indices lose precision
-                    let (low, high) = (-f64::from(radius), 1.0 + f64::from(radius));
+                    let (low, high) = (-reach, 1.0 + reach);
                     let to = p.as_dvec2();
 
                     // The dominant axis keeps each centre on the reach square
@@ -113,44 +141,47 @@ impl BakePaintMap {
                         if along_x { DVec2::new(along, across) } else { DVec2::new(across, along) }
                     };
                     let (start, end) = (at(first), at(last));
-                    let count = ((end - start).length() / f64::from(step)).ceil().max(1.0) as u64;
+                    let count = (view_distance(end - start) / step).ceil().max(1.0) as u64;
                     for k in 0..=count {
-                        self.dab((start + (end - start) * (k as f64 / count as f64)).as_vec2(), radius, value, hardness, strength);
+                        dab((start + (end - start) * (k as f64 / count as f64)).as_vec2());
                     }
                 }
-                None => self.dab(*p, radius, value, hardness, strength),
+                None => dab(*p),
             }
         }
 
         Ok(())
     }
 
-    fn dab(&mut self, c: Vec2, radius: f32, value: f32, hardness: f32, strength: f32) {
+    fn dab(&mut self, center: Vec2, radii: Vec2, bounds: [f32; 4], value: f32, hardness: f32, strength: f32) {
         let (w, h) = (self.width as usize, self.height as usize);
-        let x0 = (((c.x - radius) * w as f32).floor().max(0.0)) as usize;
-        let x1 = (((c.x + radius) * w as f32).ceil().min(w as f32)).max(0.0) as usize;
-        let y0 = (((c.y - radius) * h as f32).floor().max(0.0)) as usize;
-        let y1 = (((c.y + radius) * h as f32).ceil().min(h as f32)).max(0.0) as usize;
+        let radius = radii.x;
+        let center_bound = |uv: f32, side: usize| (uv * side as f32 - 0.5).ceil() as usize;
+        let x0 = center_bound((center.x - radius).max(bounds[0]), w);
+        let x1 = center_bound((center.x + radius).min(bounds[2]), w);
+        let y0 = center_bound((center.y - radii.y).max(bounds[1]), h);
+        let y1 = center_bound((center.y + radii.y).min(bounds[3]), h);
+
         // At extreme radii a distance inside the brush can overflow when squared
         let use_hypot = radius > f32::MAX.sqrt();
         for y in y0..y1 {
-            let dv = (y as f32 + 0.5) / h as f32 - c.y;
+            let dv = ((y as f32 + 0.5) / h as f32 - center.y) * (radius / radii.y);
             for x in x0..x1 {
-                let du = (x as f32 + 0.5) / w as f32 - c.x;
+                let du = (x as f32 + 0.5) / w as f32 - center.x;
                 let distance = if use_hypot { du.hypot(dv) } else { (du * du + dv * dv).sqrt() };
-                let t = distance / radius;
-                if t >= 1.0 {
+                let distance_fraction = distance / radius;
+                if distance_fraction >= 1.0 {
                     continue;
                 }
 
-                let fall = if t <= hardness {
+                let falloff = if distance_fraction <= hardness {
                     1.0
                 } else {
-                    let k = (1.0 - t) / (1.0 - hardness);
-                    k * k * (3.0 - 2.0 * k)
+                    let edge = (1.0 - distance_fraction) / (1.0 - hardness);
+                    edge * edge * (3.0 - 2.0 * edge)
                 };
-                if let Some(v) = self.values.get_mut(y * w + x) {
-                    *v += (value - *v) * fall * strength;
+                if let Some(texel) = self.values.get_mut(y * w + x) {
+                    *texel += (value - *texel) * falloff * strength;
                 }
             }
         }

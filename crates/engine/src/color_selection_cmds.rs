@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 use texturecraft_core::{BakedMap, ColorSelection, EffectKind, LayerId, SelectionBackground};
-use texturecraft_geom::glam::Vec2;
+use texturecraft_geom::{glam::Vec2, texel_at};
 
 use crate::commands::{CommandSpec, bad, f32p, has_layer, strp};
 use crate::mask_cmds::effect_id;
@@ -143,12 +143,11 @@ fn id_color_at(session: &Session, params: &Value, owner: LayerId, id_map: Option
 
     // The same texel the mask evaluates, so a picked color always selects where it was picked
     let size = set.size();
-    let texel = [uv.x * size.0 as f32, uv.y * size.1 as f32];
-    if !texel.iter().zip([size.0, size.1]).all(|(position, extent)| (0.0..extent as f32).contains(position)) {
+    if !uv.to_array().iter().all(|position| (0.0..=1.0).contains(position)) {
         return Err(bad(CMD, "that point is outside the texture set's UV space"));
     }
 
-    let (x, y) = (texel[0] as u32, texel[1] as u32);
+    let (x, y) = texel_at(uv, size);
     let color = match (image, baked) {
         (Some(image), _) => {
             // The texel's centre, as the mask reads it

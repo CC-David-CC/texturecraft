@@ -16,9 +16,18 @@ const WAIT_STEP: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// Bake mode on the sample with Ambient Occlusion's settings in front
 fn harness() -> Harness<'static, TextureCraftApp> {
+    harness_with_preview(BakeResolution::R256, None)
+}
+
+/// Set the fixture cost before any preview worker can start
+fn harness_with_preview(size: BakeResolution, ao_rays: Option<u32>) -> Harness<'static, TextureCraftApp> {
     let mut session = texturecraft_engine::sample_session(256, 64).unwrap();
-    session.doc.project.texture_sets[0].bake = Default::default();
-    session.doc.project.texture_sets[0].bake.common.resolution = BakeResolution::R1024;
+    let bake = &mut session.doc.project.texture_sets[0].bake;
+    *bake = Default::default();
+    bake.common.resolution = BakeResolution::R1024;
+    if let Some(rays) = ao_rays {
+        bake.maps.ao.parameters.rays.rays = rays;
+    }
 
     // No earlier bake to start the preview from: its first picture is a preview bake at the chosen size
     session.doc.baked.clear();
@@ -27,9 +36,9 @@ fn harness() -> Harness<'static, TextureCraftApp> {
         .with_context_setup(texturecraft_ui_egui::framework::install_headless)
         .build_eframe(|context| TextureCraftApp::new(context, session));
     harness.state_mut().ui.mode = Mode::Baking;
-    harness.state_mut().ui.bake_visualization.map_preview_size = BakeResolution::R256;
+    harness.state_mut().ui.bake_visualization.map_preview_size = size;
     harness.run_steps(4);
-    harness.get(egui_kittest::kittest::by().role(Role::Button).label("Ambient Occlusion")).click();
+    harness.get(egui_kittest::kittest::by().role(Role::ListItem).label("Ambient Occlusion")).click();
     harness.state_mut().ui.dock.focus(Panel::MeshMapSettings);
     harness.run_steps(3);
     harness
@@ -132,46 +141,46 @@ fn disabling_live_preview_in_preferences_releases_the_picture_and_can_be_reenabl
 
 #[test]
 fn pictures_keep_coming_while_the_slider_is_still_moving() {
-    let mut harness = harness();
+    // Exercise real worker publication without a large bake occupying several frames
+    // The ray cap keeps the adaptive preview from raising the fixture's cost as it runs
+    let mut harness = harness_with_preview(BakeResolution::R64, Some(16));
+    assert_eq!(wait_for_preview(&mut harness, |size| size == 64), Some(64), "the initial AO preview arrives");
 
-    // Exercise the asynchronous coalescing behavior with a small real AO bake.
-    // Coverage instrumentation and simultaneous UI tests make large ray counts
-    // unsuitable for a bounded integration test.
-    harness.state_mut().ui.bake_visualization.map_preview_size = BakeResolution::R128;
-    harness.state_mut().session.doc.project.texture_sets[0].bake.maps.ao.parameters.rays.rays = 64;
-    assert!(wait_for_preview(&mut harness, |size| size == 128).is_some(), "initial preview arrives");
     let track = harness.get_by_role_and_label(Role::Slider, "Spread Angle").rect();
-    let from = track.left_center() + egui::vec2(track.width() * 0.05, 0.0);
+    let from = track.left_center() + egui::vec2(track.width() * 0.1, 0.0);
+    let to = track.left_center() + egui::vec2(track.width() * 0.4, 0.0);
     let picture = |harness: &Harness<'static, TextureCraftApp>| {
         harness.state().session.bake_preview_baked(0).and_then(|baked| baked.maps.get(&BakedMap::AmbientOcclusion).cloned())
     };
+    let spread =
+        |harness: &Harness<'static, TextureCraftApp>| harness.state().session.doc.project.texture_sets[0].bake.maps.ao.parameters.rays.spread.to_bits();
 
     harness.hover_at(from);
     harness.run_steps(1);
     harness.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
 
     // Holding the last picture keeps a new one from reusing its address
-    let mut last = picture(&harness);
+    let mut last = picture(&harness).expect("the initial AO picture");
     let mut pictures = 0;
+    let mut position = to;
     let started = std::time::Instant::now();
-    for step in 0.. {
-        if pictures > 2 || started.elapsed() > PREVIEW_LIMIT * 3 {
-            break;
-        }
-
-        // Every frame moves the slider, as a steady drag does
-        harness.hover_at(from + egui::vec2(track.width() * 0.002 * (step % 200) as f32, 0.0));
+    while pictures < 3 && started.elapsed() < PREVIEW_LIMIT * 3 {
+        let before = spread(&harness);
+        harness.hover_at(position);
         harness.run_steps(1);
-        let now = picture(&harness);
-        if now.as_ref().is_some_and(|now| last.as_ref().is_none_or(|last| !std::sync::Arc::ptr_eq(now, last))) {
+        assert_ne!(spread(&harness), before, "each held drag move changes Spread Angle");
+        position = if position == to { from } else { to };
+
+        if let Some(now) = picture(&harness).filter(|now| !std::sync::Arc::ptr_eq(now, &last)) {
             pictures += 1;
             last = now;
         }
-        // Pace the synthetic drag like real frames instead of starving the background baker.
+
+        // Give the worker time to run instead of spinning UI frames
         std::thread::sleep(WAIT_STEP);
     }
 
-    assert!(pictures > 2, "new pictures arrive while the slider never stops");
+    assert_eq!(pictures, 3, "three new pictures arrive while the slider keeps moving");
 }
 
 #[test]

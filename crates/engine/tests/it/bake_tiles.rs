@@ -8,7 +8,7 @@ use texturecraft_engine::geom::primitives;
 use texturecraft_engine::{Session, execute};
 
 fn session() -> Session {
-    let mut session = Session::new_project("Tile baking", primitives::udim_plane(), "builtin:udim_plane", None, 128).unwrap();
+    let mut session = Session::new_project("Tile baking", primitives::udim_plane().unwrap(), "builtin:udim_plane", None, 128).unwrap();
     execute(&mut session, "bake.settings", &json!({"resolution": 32, "maps": ["ambientOcclusion"], "rays": 2})).unwrap();
     session
 }
@@ -98,7 +98,7 @@ fn partial_bake_resizes_retained_tiles_and_unchecked_map_outputs() {
 
 #[test]
 fn tile_selection_preserves_the_correct_udim_row() {
-    let mut mesh = primitives::udim_plane();
+    let mut mesh = primitives::udim_plane().unwrap();
     let second_plane = mesh.uvs.len() / 2;
     for uv in mesh.uvs.iter_mut().skip(second_plane) {
         uv.x -= 1.0;

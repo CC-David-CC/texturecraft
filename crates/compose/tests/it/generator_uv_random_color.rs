@@ -8,7 +8,7 @@ use super::generator_fixture::GeneratorFixture;
 const RES: u32 = 128;
 
 fn fixture() -> GeneratorFixture {
-    let mesh = primitives::cube(1.0);
+    let mesh = primitives::cube(1.0).unwrap();
     GeneratorFixture::new(mesh, "builtin:cube", RES)
 }
 

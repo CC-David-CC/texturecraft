@@ -1,5 +1,5 @@
 use texturecraft_geom::glam::{Mat3, Vec2, Vec3};
-use texturecraft_geom::{Bvh, Mesh, NO_TRI, UvGBuffer, surface_at};
+use texturecraft_geom::{Bvh, Mesh, NO_TRI, UvGBuffer, surface_at, texel_at};
 use texturecraft_paint::{StampSource, Symmetry, UvStamp};
 
 use super::frame::Frame;
@@ -28,14 +28,14 @@ impl<'a> UvMirror<'a> {
         (!maps.is_empty()).then(|| UvMirror { mesh, bvh, gbuf, material, origin: symmetry.origin(center), maps })
     }
 
-    /// Add the copies of `stamp` to `out`
-    pub(crate) fn add_copies(&self, stamp: &UvStamp, out: &mut Vec<UvStamp>) {
+    /// Add copies using a packed center and search radius. Copies keep the stamp's view radius.
+    pub(crate) fn add_copies(&self, stamp: &UvStamp, atlas_search_radius: f32, out: &mut Vec<UvStamp>) {
         let Some(frame) = self.frame_at(stamp.center) else { return };
 
         // The stamp's x axis (turned by its angle, y up on screen) on the surface; v grows down, so an angle turns towards -V
         let (sin, cos) = stamp.angle.to_radians().sin_cos();
         let x_axis = frame.along_u * cos - frame.along_v * sin;
-        let reach = stamp.radius * frame.scale;
+        let reach = atlas_search_radius * frame.scale;
         for map in &self.maps {
             let target = self.origin + *map * (frame.pos - self.origin);
             let Some(hit) = self.bvh.nearest(target, reach, &|triangle| self.mesh.material_of(triangle as usize) == Some(self.material)) else { continue };
@@ -51,12 +51,12 @@ impl<'a> UvMirror<'a> {
 
     /// The surface under texture coordinate `uv`, `None` off the texture or where no triangle covers it
     fn frame_at(&self, uv: Vec2) -> Option<Frame> {
-        let (width, height) = (self.gbuf.width as f32, self.gbuf.height as f32);
-        if !(0.0..1.0).contains(&uv.x) || !(0.0..1.0).contains(&uv.y) {
+        if !(0.0..=1.0).contains(&uv.x) || !(0.0..=1.0).contains(&uv.y) {
             return None;
         }
 
-        let texel = (uv.y * height) as usize * self.gbuf.width as usize + (uv.x * width) as usize;
+        let (x, y) = texel_at(uv, (self.gbuf.width, self.gbuf.height));
+        let texel = y as usize * self.gbuf.width as usize + x as usize;
         let triangle = *self.gbuf.tri.get(texel).filter(|triangle| **triangle != NO_TRI)?;
         let [a, b, c] = self.mesh.tri(triangle as usize)?;
         let (ua, ub, uc) = (*self.mesh.uvs.get(a)?, *self.mesh.uvs.get(b)?, *self.mesh.uvs.get(c)?);
@@ -118,14 +118,14 @@ mod tests {
         let positions = vec![Vec3::new(-1.0, -1.0, 0.0), Vec3::new(1.0, -1.0, 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(-1.0, 1.0, 0.0)];
         let uvs = vec![Vec2::new(0.0, 1.0), Vec2::new(1.0, 1.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, 0.0)];
         let mesh = Mesh::from_parts(positions, None, uvs, vec![0, 1, 2, 0, 2, 3], "square").unwrap();
-        let (bvh, gbuf) = (Bvh::new(&mesh), UvGBuffer::new(&mesh, 0, 64, 64));
+        let (bvh, gbuf) = (Bvh::new(&mesh), UvGBuffer::new(&mesh, 0, 64, 64).unwrap());
         let symmetry = Symmetry { radial: 4, axis: 2, ..Symmetry::default() };
         let mirror = UvMirror::new(&symmetry, Vec3::ZERO, &mesh, &bvh, &gbuf, 0).unwrap();
 
         // The dab at world (0.5, 0) points 30 degrees up from +X
-        let stamp = UvStamp { center: Vec2::new(0.75, 0.5), radius: 0.05, angle: 30.0, flow: 1.0, hardness: 1.0, seed: 0, source: None };
+        let stamp = UvStamp { clip: None, center: Vec2::new(0.75, 0.5), radius: 0.05, angle: 30.0, flow: 1.0, hardness: 1.0, seed: 0, source: None };
         let mut copies = Vec::new();
-        mirror.add_copies(&stamp, &mut copies);
+        mirror.add_copies(&stamp, stamp.radius, &mut copies);
 
         assert_eq!(copies.len(), 3);
 

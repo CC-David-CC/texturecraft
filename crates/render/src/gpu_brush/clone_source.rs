@@ -135,7 +135,7 @@ mod tests {
     fn clone_values_read_back_at_the_offset_as_the_cpu_clones() {
         let Some(mut gpu) = Headless::for_required_tests() else { return };
         let mesh = Arc::new(primitives::plane(2.0, 4));
-        let uv = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let uv = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let mut source = Composite::with_size(&CHANNELS, SIZE, SIZE);
         for y in 0..SIZE {
             for x in 0..SIZE {
@@ -151,6 +151,7 @@ mod tests {
         let shape = Shape::new(settings.alpha, None, None, settings.alpha_params);
         let stamps: Vec<UvStamp> = (0..12)
             .map(|i| UvStamp {
+                clip: None,
                 center: Vec2::new(0.1 + i as f32 * 0.07, 0.3 + i as f32 * 0.04),
                 radius: 0.06,
                 angle: 0.0,

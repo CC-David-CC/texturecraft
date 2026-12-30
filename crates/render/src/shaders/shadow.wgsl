@@ -6,7 +6,8 @@ struct ShadowPass {
 };
 
 @group(0) @binding(0) var<uniform> sp: ShadowPass;
-// The set bind group of mesh.wgsl: only its height and sampler.
+
+// Use the same height map and sampler as the scene draw
 @group(1) @binding(3) var t_height: texture_2d<f32>;
 @group(1) @binding(9) var samp: sampler;
 
@@ -14,7 +15,7 @@ struct ShadowPass {
 fn vs_shadow(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(3) uv: vec2<f32>) -> @builtin(position) vec4<f32> {
     var p = pos;
     if (sp.disp.x > 0.5) {
-        p = displace_by_height(pos, nrm, uv, t_height, samp, sp.disp.y, sp.disp.z);
+        p = displace_by_height(pos, nrm, uv, t_height, samp, set_height.strength * sp.disp.y, sp.disp.z);
     }
     return sp.light_vp * vec4<f32>(p, 1.0);
 }

@@ -154,7 +154,7 @@ mod tests {
         let map_bytes = 2 * 16 * 16 * 4;
         let required_bytes = file_bytes + decoded_bytes + map_bytes;
         let params = json!({"files": paths.map(|path| json!({"path": path}))});
-        let mut session = Session::new_project("budget", texturecraft_geom::primitives::cube(2.0), "builtin:cube", None, 128).unwrap();
+        let mut session = Session::new_project("budget", texturecraft_geom::primitives::cube(2.0).unwrap(), "builtin:cube", None, 128).unwrap();
         session.doc.project.texture_sets[0].bake.common.resolution = BakeResolution::R16;
         let revision = session.revision;
 

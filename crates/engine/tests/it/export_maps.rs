@@ -51,7 +51,8 @@ fn a_map_index_outside_the_preset_is_refused() {
 #[test]
 fn planned_uv_tile_sizes_match_the_written_files() {
     let mut session =
-        texturecraft_engine::Session::new_project("Export", texturecraft_engine::geom::primitives::udim_plane(), "builtin:udim_plane", None, 256).unwrap();
+        texturecraft_engine::Session::new_project("Export", texturecraft_engine::geom::primitives::udim_plane().unwrap(), "builtin:udim_plane", None, 256)
+            .unwrap();
     execute(&mut session, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": 128})).unwrap();
     let directory = std::env::temp_dir().join(format!("tc-export-tile-sizes-{}", std::process::id()));
     let params = json!({"dir": directory, "format": "png", "size": 128, "ts": 0});

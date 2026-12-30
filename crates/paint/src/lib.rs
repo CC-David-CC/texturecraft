@@ -34,6 +34,7 @@ pub use path::{Lasso, spline, spline_segments, spline_segments_3d_stream, spline
 pub use pickup::{CloneSource, PICKUP_SOURCE_REFUSED, Pickup, PickupMode, SmudgeLane, SmudgeSource};
 pub use raster::{
     RasterCtx, StrokeCanvas, UvStamp, fill_coverage, fill_coverage_surfaces, fill_triangle_surfaces, fill_triangles, non_owner_covers, rasterize, rasterize_uv,
+    rasterize_uv_smudge,
 };
 pub use stamp_source::StampSource;
 pub use stroke::{PickCtx, Stamp, Stroke, SurfaceHit, nearest_surface_filtered, pick, pick_filtered};

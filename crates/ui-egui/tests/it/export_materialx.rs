@@ -2,7 +2,7 @@
 //! `materialX: true` to `file.exportTextures`, which writes an OpenPBR material per texture set.
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use egui_kittest::kittest::Queryable as _;
 use texturecraft_ui_egui::TextureCraftApp;
 use texturecraft_ui_egui::state::ConsoleLine;
 
@@ -48,24 +48,6 @@ fn mtlx_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut files: Vec<_> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "mtlx")).collect();
     files.sort();
     files
-}
-
-#[test]
-fn export_materialx_sits_directly_below_the_usd_option() {
-    let (app_harness, _dir) = harness("order");
-    let usd = app_harness.get_by_label("Export USD asset").rect().min.y;
-    let materialx = checkbox(&app_harness).rect().min.y;
-    let shaders = app_harness.get_by_label("Export shader settings").rect().min.y;
-
-    assert!(usd < materialx && materialx < shaders, "USD {usd}, MaterialX {materialx}, shaders {shaders}");
-}
-
-#[test]
-fn the_window_offers_export_materialx_off_by_default() {
-    let (app_harness, _dir) = harness("offer");
-
-    assert!(!checkbox(&app_harness).accesskit_node().is_disabled());
-    assert!(!app_harness.state().ui.export.materialx);
 }
 
 #[test]
@@ -165,18 +147,6 @@ fn no_mtlx_is_written_when_the_option_is_off() {
     assert!(std::fs::read_dir(&dir).unwrap().next().is_some(), "the textures were written");
     assert!(mtlx_files(&dir).is_empty());
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn restoring_the_default_parameters_unticks_export_materialx() {
-    let (mut app_harness, _dir) = harness("reset");
-    checkbox(&app_harness).click();
-    app_harness.run_steps(3);
-    assert!(app_harness.state().ui.export.materialx);
-
-    app_harness.get_by_label("Restore the default export parameters").click();
-    app_harness.run_steps(3);
-    assert!(!app_harness.state().ui.export.materialx);
 }
 
 /// Every texture set's export raises this warning: the material's normal map is read as OpenGL

@@ -228,7 +228,7 @@ mod tests {
         let Some(gpu) = crate::headless::Headless::for_required_tests() else { return };
         let project = super::super::tests::material(64);
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let grid = Arc::new(UvGBuffer::new(&mesh, 0, 64, 64));
+        let grid = Arc::new(UvGBuffer::new(&mesh, 0, 64, 64).unwrap());
         let inputs = PreviewInputs {
             project: &project,
             ts: 0,

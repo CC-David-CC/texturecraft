@@ -87,7 +87,7 @@ pub fn self_contained_mesh_bounded(name: &str, bytes: Vec<u8>, read: &mut dyn Fn
     };
 
     let (name, bytes) = match super::extension(name).as_str() {
-        "gltf" => (name.to_string(), inline_gltf_within(bytes, &mut found, inline_budget_bytes())?),
+        "gltf" => (name.to_string(), inline_gltf_within(bytes, &mut found, file_work_budget())?),
         "fbx" => {
             let mut failure = None;
             let (package, missing) = super::fbx::package(name, &bytes, &mut |asset| {
@@ -189,8 +189,8 @@ pub(crate) fn below(asset: &str) -> Option<String> {
 }
 
 /// The "Max RAM for file work" share of available memory; the browser has no memory reading, so
-/// only a failed allocation stops the inlining there
-fn inline_budget_bytes() -> u64 {
+/// rely on fallible reservations there
+pub(super) fn file_work_budget() -> u64 {
     #[cfg(not(target_arch = "wasm32"))]
     {
         crate::configured_ram_budget()

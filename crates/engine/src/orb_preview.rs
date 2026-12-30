@@ -311,7 +311,7 @@ mod tests {
 
     #[test]
     fn a_render_reading_an_image_twice_leaves_the_orbs_own_images() {
-        let session = Session::new_project("Orb preview", primitives::cube(2.0), "builtin:cube", None, 128).unwrap();
+        let session = Session::new_project("Orb preview", primitives::cube(2.0).unwrap(), "builtin:cube", None, 128).unwrap();
         let layer = session.doc.project.texture_set(SET).unwrap().stack[0];
         let bare = (session.doc.clone(), session.selected.clone());
         let mut preview = OrbPreview { session, layer, bare, cameras: Vec::new() };
@@ -329,7 +329,7 @@ mod tests {
 
     #[test]
     fn invalid_preview_sizes_are_rejected_before_changing_the_shape() {
-        let session = Session::new_project("Orb preview", primitives::cube(2.0), "builtin:cube", None, 128).unwrap();
+        let session = Session::new_project("Orb preview", primitives::cube(2.0).unwrap(), "builtin:cube", None, 128).unwrap();
         let layer = session.doc.project.texture_set(SET).unwrap().stack[0];
         let bare = (session.doc.clone(), session.selected.clone());
         let mut preview = OrbPreview { session, layer, bare, cameras: Vec::new() };

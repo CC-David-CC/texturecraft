@@ -1212,7 +1212,7 @@ mod tests {
                     .iter()
                     .map(|texel| {
                         let sample = f32::from_bits(texel[1]);
-                        (sample >= 0.0).then(|| if reach > 0.0 { sample * step / reach } else { 0.0 })
+                        (sample >= 0.0).then_some(if reach > 0.0 { sample * step / reach } else { 0.0 })
                     })
                     .collect();
                 let expected = distance_test_hooks::trail_distances(&inside, (width, height), filter.direction, reach);
@@ -1270,7 +1270,7 @@ mod tests {
         ];
         for side in [2048, 4096] {
             gpu.renderer.set_texture_sets(&gpu.device, &gpu.queue, &[((side, side), 0)], 1);
-            let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, side, side));
+            let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, side, side).unwrap());
             for (label, filter, map) in &filters {
                 let (mut project, pixels, owner) = painted_project(&[(filter.clone(), 1.0, BlendMode::Normal)], BlendMode::Normal, (false, side)).unwrap();
                 if let Some(map) = map {

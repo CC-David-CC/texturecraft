@@ -3,7 +3,7 @@
 //!
 //! Two ways in: `texturecraft --control <port>` takes the token in an `auth` request
 //! ([`BridgeClient::new`]); the server the app runs for agents (the ArtCraft Launcher's switch,
-//! `craft_automation::agents::AgentLink`) takes the challenge handshake ([`BridgeClient::signed_in`]):
+//! `craft::automation::agents::AgentLink`) takes the challenge handshake ([`BridgeClient::signed_in`]):
 //! the app first proves it holds the token, and the token itself never crosses the wire.
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -85,12 +85,12 @@ impl BridgeClient {
         }
     }
 
-    /// The challenge handshake (`craft_automation::security::ServerHandshake`): send a nonce, check
+    /// The challenge handshake (`craft::automation::security::ServerHandshake`): send a nonce, check
     /// the app's proof that it holds the token, then send this side's proof. Nothing derived from the
     /// token is sent before the app has proved itself, so a program that took the port of an app that
     /// quit learns nothing.
     async fn handshake(&self, conn: &mut Conn) -> Result<(), AutomationError> {
-        use craft_automation::security::{AUTH_METHOD, CHALLENGE_METHOD, ProofRole, generate_nonce, handshake_proof, proof_matches};
+        use craft::automation::security::{AUTH_METHOD, CHALLENGE_METHOD, ProofRole, generate_nonce, handshake_proof, proof_matches};
         let refused = |why: &str| AutomationError::Bridge(format!("TextureCraft on 127.0.0.1:{} refused the agent connection: {why}", self.port));
         let client_nonce = generate_nonce().map_err(|e| AutomationError::Bridge(e.to_string()))?;
         let challenge = self.auth_frame(conn, CHALLENGE_METHOD, json!({"clientNonce": client_nonce})).await?;
@@ -140,10 +140,10 @@ impl BridgeClient {
         // The agent server reads requests of at most 1 MiB; say so before sending a longer one.
         if let Auth::Handshake = self.auth {
             let len = serde_json::to_string(&params).map_or(0, |p| p.len());
-            if len > craft_automation::security::MAX_REQUEST_BYTES - 1024 {
+            if len > craft::automation::security::MAX_REQUEST_BYTES - 1024 {
                 return Err(AutomationError::BadRequest(format!(
                     "`{method}` is {len} bytes, over the {} bytes TextureCraft's window takes in one request; send less at once",
-                    craft_automation::security::MAX_REQUEST_BYTES
+                    craft::automation::security::MAX_REQUEST_BYTES
                 )));
             }
         }

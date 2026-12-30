@@ -1,10 +1,13 @@
 //! The dialog that picks texture sets: which ones share settings, or which ones a copy goes to
 
-use std::sync::Arc;
-use texturecraft_engine::Session;
-
-use egui::{Align2, CornerRadius, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use egui_phosphor::regular as icon;
+use craft::behavior::Mixed;
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, FieldLayout, Props as _, Show as _, ShowContainer as _};
+use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft::ui::display::{Shade, Text};
+use craft::ui::form::{Field, FieldGroup};
+use craft::ui::patterns::form_dialogs::FormDialog;
+use egui::Ui;
 use serde_json::{Value, json};
 use texturecraft_engine::bake::settings_patch;
 use texturecraft_engine::core::{BakeSettings, BakeSyncGroup, BakedMap, Project};
@@ -14,117 +17,54 @@ use super::set_picker_purpose::SetPickerPurpose;
 use super::set_picker_row::SetPickerRow;
 use crate::TextureCraftApp;
 use crate::i18n::{baked_map_label, tr, trf};
-use crate::property_sheet::PropertySheet;
-use crate::theme::{Tokens, semibold};
 
-/// Width of the dialog, in points
-const DIALOG_WIDTH: f32 = 420.0;
-
-/// The title bar: its height, the gear's and the title's left edges, and the glyph and title sizes
-const TITLE_BAR_HEIGHT: f32 = 30.0;
-const TITLE_GEAR_CENTER: f32 = 19.0;
-const TITLE_TEXT_LEFT: f32 = 34.0;
-const TITLE_GLYPH_SIZE: f32 = 14.0;
-const TITLE_TEXT_SIZE: f32 = 12.0;
-
-/// Air under the title bar and above the buttons, and around the dialog's edge
-const BODY_AIR: f32 = 12.0;
-const BUTTONS_AIR: f32 = 18.0;
-const EDGE_AIR: f32 = 12.0;
-
-/// OK and Cancel: their size, the air between them, their corners
-const BUTTON_SIZE: egui::Vec2 = vec2(88.0, 24.0);
-const BUTTON_GAP: f32 = 8.0;
-const DIALOG_RADIUS: u8 = 4;
-
-/// An open picker: what it is for, and per texture set whether it is ticked
-#[derive(Clone, Debug)]
-pub(super) struct SetPicker {
+/// An open picker: what it is for, and per texture set whether it is ticked.
+///
+/// It holds the project as it was when it opened: the note of an unticked set names what a sync would
+/// take from the set it joins, which depends on which sets are ticked, so the rows are worked out again each pass.
+pub(crate) struct SetPicker {
     purpose: SetPickerPurpose,
     chosen: Vec<bool>,
     mesh_id: u64,
     active: usize,
-    opener: egui::Id,
-    cached: Option<(u64, &'static str, Arc<[SetPickerRow]>)>,
+    project: Project,
+    /// Whether the dialog is open: bound to the form's open state, so the host's dialog closes with it
+    open: bool,
+}
+
+/// Opens the picker for `purpose`, unless one is open; a sync picker starts with the sets sharing the group ticked, a copy picker with none.
+pub(crate) fn open(app: &mut TextureCraftApp, ctx: &egui::Context, purpose: SetPickerPurpose) {
+    let project = app.session.doc.project.clone();
+    let chosen = project
+        .texture_sets
+        .iter()
+        .map(|set| match purpose {
+            SetPickerPurpose::Sync(group) => set.bake.sync.shares(group),
+            SetPickerPurpose::Copy { .. } => false,
+        })
+        .collect();
+    let picker = SetPicker { purpose, chosen, mesh_id: app.session.mesh_id, active: app.session.ts(), project, open: true };
+    // A second open while one is showing keeps the first
+    let _ = app.framework_dialogs.open_unless_open_in(ctx, picker);
+}
+
+/// Answers the picker closed in the last pass (OK runs its command) and closes an open picker whose
+/// mesh, active set or set count is no longer the one it was opened for.
+pub(crate) fn poll(app: &mut TextureCraftApp, ctx: &egui::Context) {
+    if let Some(DialogResult::Ok((purpose, active, ticked))) = app.framework_dialogs.take::<SetPicker>() {
+        apply(app, purpose, active, ticked);
+    }
+    let stale = app
+        .framework_dialogs
+        .get_mut::<SetPicker>()
+        .is_some_and(|picker| picker.mesh_id != app.session.mesh_id || picker.active != app.session.ts() || picker.chosen.len() != app.session.set_count());
+    if stale {
+        app.framework_dialogs.cancel::<SetPicker>(ctx);
+        let _ = app.framework_dialogs.take::<SetPicker>();
+    }
 }
 
 impl SetPicker {
-    fn id() -> egui::Id {
-        egui::Id::unique("bake_set_picker")
-    }
-
-    /// Open the picker for `purpose`; a sync picker starts with the sets sharing the group ticked, a copy picker with none
-    pub(super) fn open(app: &TextureCraftApp, opener: &egui::Response, purpose: SetPickerPurpose) {
-        let chosen = app
-            .session
-            .doc
-            .project
-            .texture_sets
-            .iter()
-            .map(|set| match purpose {
-                SetPickerPurpose::Sync(group) => set.bake.sync.shares(group),
-                SetPickerPurpose::Copy { .. } => false,
-            })
-            .collect();
-        opener.ctx.data_mut(|data| {
-            data.insert_temp(Self::id(), SetPicker { purpose, chosen, mesh_id: app.session.mesh_id, active: app.session.ts(), opener: opener.id, cached: None })
-        });
-    }
-
-    /// The open picker, if any; OK runs its command
-    pub(super) fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
-        let Some(mut picker) = ctx.data(|data| data.get_temp::<SetPicker>(Self::id())) else {
-            // The opener can receive focus again once the modal layer has left egui's focus order
-            if ctx.memory(|memory| memory.top_modal_layer().is_none())
-                && let Some(opener) = ctx.data_mut(|data| data.remove_temp::<Option<egui::Id>>(Self::id()).flatten())
-            {
-                ctx.memory_mut(|memory| memory.request_focus(opener));
-            }
-
-            return;
-        };
-
-        let active = app.session.ts();
-        if picker.mesh_id != app.session.mesh_id || picker.active != active || picker.chosen.len() != app.session.set_count() {
-            ctx.data_mut(|data| data.remove::<SetPicker>(Self::id()));
-            return;
-        }
-
-        let opening = picker.cached.is_none() && ctx.memory(|memory| memory.top_modal_layer().is_none());
-        let rows = picker.visible_rows(&app.session, active);
-        let tokens = Tokens::get(ctx);
-        let frame = egui::Frame::new()
-            .fill(tokens.panel)
-            .stroke(Stroke::new(1.0, tokens.button_border))
-            .corner_radius(CornerRadius::same(DIALOG_RADIUS))
-            .inner_margin(0);
-        let modal = egui::Modal::new(Self::id().with("modal")).frame(frame).show(ctx, |ui| {
-            ui.set_width(DIALOG_WIDTH);
-            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-            let closed = title_bar(ui, &tokens, &picker.title(), opening);
-            ui.add_space(BODY_AIR);
-            PropertySheet::show(ui, "bake_set_picker_sheet", |sheet| picker.list(sheet, &rows));
-            ui.add_space(BUTTONS_AIR);
-            let (ok, cancel) = buttons(ui, &tokens);
-            ui.add_space(EDGE_AIR);
-            (ok, cancel || closed)
-        });
-
-        let (ok, cancel) = modal.inner;
-        if ok {
-            picker.apply(app, active);
-        }
-        if ok || cancel || modal.should_close() {
-            ctx.data_mut(|data| {
-                data.remove::<SetPicker>(Self::id());
-                data.insert_temp(Self::id(), Some(picker.opener));
-            });
-            ctx.request_repaint();
-        } else {
-            ctx.data_mut(|data| data.insert_temp(Self::id(), picker));
-        }
-    }
-
     /// The listed sets
     fn rows(&self, project: &Project, active: usize) -> Vec<SetPickerRow> {
         let chosen: Vec<usize> = self.chosen.iter().enumerate().filter(|(_, chosen)| **chosen).map(|(index, _)| index).collect();
@@ -155,20 +95,6 @@ impl SetPicker {
             .collect()
     }
 
-    fn visible_rows(&mut self, session: &Session, active: usize) -> Arc<[SetPickerRow]> {
-        let language = crate::i18n::current().code;
-        if let Some((revision, cached_language, rows)) = &self.cached
-            && *revision == session.revision
-            && *cached_language == language
-        {
-            return rows.clone();
-        }
-
-        let rows: Arc<[SetPickerRow]> = self.rows(&session.doc.project, active).into();
-        self.cached = Some((session.revision, language, rows.clone()));
-        rows
-    }
-
     fn title(&self) -> String {
         match self.purpose {
             SetPickerPurpose::Sync(group) => trf("{settings} Sync", &[("settings", &group_label(group))]),
@@ -179,41 +105,91 @@ impl SetPicker {
         }
     }
 
-    /// The master check and one check per listed set, indented under it
-    fn list(&mut self, sheet: &mut PropertySheet<'_>, rows: &[SetPickerRow]) {
-        let ticked = rows.iter().filter(|row| self.chosen.get(row.index).copied().unwrap_or(false)).count();
+    /// The master check and one check per listed set
+    fn list(&mut self, ui: &mut Ui, ticks: &mut [bool]) {
+        // The notes follow the ticks of this pass
+        self.chosen.clear();
+        self.chosen.extend_from_slice(ticks);
+        let rows = self.rows(&self.project, self.active);
+        let ticked = rows.iter().filter(|row| ticks.get(row.index).copied().unwrap_or(false)).count();
         let all_ticked = ticked == rows.len();
         let label = if all_ticked { tr("Deselect All") } else { tr("Select All") };
-        let state = if ticked == 0 { Some(false) } else { all_ticked.then_some(true) };
-        if sheet.check_mixed(label, state).clicked() {
-            self.cached = None;
-            for row in rows {
-                if let Some(chosen) = self.chosen.get_mut(row.index) {
-                    *chosen = !all_ticked;
+        let before = if ticked == 0 {
+            Mixed::Same(false)
+        } else if all_ticked {
+            Mixed::Same(true)
+        } else {
+            Mixed::Mixed
+        };
+        let mut all = before;
+        Checkbox::new(Bind::bound_mixed(&mut all)).label(label.to_owned()).show(ui);
+        if all != before
+            && let Mixed::Same(on) = all
+        {
+            for row in &rows {
+                if let Some(tick) = ticks.get_mut(row.index) {
+                    *tick = on;
                 }
             }
         }
-        sheet.indented(|sheet| {
-            for row in rows {
-                let Some(chosen) = self.chosen.get_mut(row.index) else { continue };
-                if sheet.check_noted(&row.name, Some(*chosen), row.note.as_deref()).clicked() {
-                    self.cached = None;
-                    *chosen = !*chosen;
+        FieldGroup::new(tr("Texture Sets").to_owned()).show(ui, |ui, _| {
+            for row in &rows {
+                let Some(tick) = ticks.get_mut(row.index) else { continue };
+                // The check comes first, then the name, then the note dim at the line's end
+                // PLAN: the indent under Select All waits on the framework's Field child level (decision 20, controls-w1)
+                let mut field = Field::new(row.name.clone()).id_salt(row.index).layout(FieldLayout::After);
+                if let Some(note) = &row.note {
+                    let note = note.clone();
+                    field = field.trailing(move |ui, _| {
+                        Text::new(note.clone()).shade(Shade::Muted).show(ui);
+                    });
                 }
+                field.show(ui, |ui, _| {
+                    Checkbox::new(Bind::bound(&mut *tick)).show(ui);
+                });
             }
         });
     }
+}
 
-    fn apply(&self, app: &mut TextureCraftApp, active: usize) {
-        let ticked: Vec<usize> = self.chosen.iter().enumerate().filter(|(_, chosen)| **chosen).map(|(index, _)| index).collect();
-        match self.purpose {
-            SetPickerPurpose::Sync(group) => {
-                app.run("bake.sync", json!({ "group": group_id(group), "ts": ticked }));
+/// Runs the picker's command on the ticked sets: the sync takes exactly them, a copy goes from `active` to them
+fn apply(app: &mut TextureCraftApp, purpose: SetPickerPurpose, active: usize, ticked: Vec<usize>) {
+    match purpose {
+        SetPickerPurpose::Sync(group) => {
+            app.run("bake.sync", json!({ "group": group_id(group), "ts": ticked }));
+        }
+        SetPickerPurpose::Copy { what, map } if !ticked.is_empty() => {
+            app.run("bake.copy", json!({ "what": what, "map": map.map(BakedMap::id), "from": active, "ts": ticked }));
+        }
+        SetPickerPurpose::Copy { .. } => {}
+    }
+}
+
+impl StackDialog for SetPicker {
+    /// The purpose and the active set the picker opened for, with the ticked sets: the dialog is gone when `poll` takes its result
+    type Result = (SetPickerPurpose, usize, Vec<usize>);
+
+    fn id(&self) -> DialogId {
+        dialog_id("bake.setPicker")
+    }
+
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<Self::Result>> {
+        let mut ticks = self.chosen.clone();
+        let mut open = self.open;
+        let title = self.title();
+        let shown = FormDialog::new(title, Bind::bound(&mut ticks)).opened(Bind::bound(&mut open)).show(ui, |ui, _, value| {
+            self.list(ui, value);
+            true
+        });
+        self.chosen = ticks;
+        self.open = open;
+        match (shown.accepted, shown.closed) {
+            (Some(accepted), _) => {
+                let ticked = accepted.iter().enumerate().filter(|(_, on)| **on).map(|(index, _)| index).collect();
+                Some(DialogResult::Ok((self.purpose, self.active, ticked)))
             }
-            SetPickerPurpose::Copy { what, map } if !ticked.is_empty() => {
-                app.run("bake.copy", json!({ "what": what, "map": map.map(BakedMap::id), "from": active, "ts": ticked }));
-            }
-            SetPickerPurpose::Copy { .. } => {}
+            (None, Some(_)) => Some(DialogResult::Cancel),
+            (None, None) => None,
         }
     }
 }
@@ -231,48 +207,6 @@ fn group_label(group: BakeSyncGroup) -> String {
         BakeSyncGroup::Common => tr("Common Settings").to_owned(),
         BakeSyncGroup::Map(map) => trf("{map} Settings", &[("map", &tr(baked_map_label(map)))]),
     }
-}
-
-/// The title bar: gear, title, and × at the right; returns whether × was clicked
-fn title_bar(ui: &mut Ui, tokens: &Tokens, title: &str, opening: bool) -> bool {
-    let (bar, _) = ui.allocate_exact_size(vec2(DIALOG_WIDTH, TITLE_BAR_HEIGHT), Sense::hover());
-    let top = CornerRadius { nw: DIALOG_RADIUS, ne: DIALOG_RADIUS, sw: 0, se: 0 };
-    ui.painter().rect_filled(bar, top, tokens.chrome);
-    let center_y = bar.center().y;
-    ui.painter().text(pos2(bar.left() + TITLE_GEAR_CENTER, center_y), Align2::CENTER_CENTER, icon::GEAR, FontId::proportional(TITLE_GLYPH_SIZE), tokens.text);
-    let text = Rect::from_min_max(pos2(bar.left() + TITLE_TEXT_LEFT, bar.top()), pos2(bar.right() - TITLE_BAR_HEIGHT, bar.bottom()));
-    let label = egui::Label::new(RichText::new(title).font(semibold(TITLE_TEXT_SIZE)).color(tokens.text_strong)).truncate();
-    ui.scope_builder(egui::UiBuilder::new().max_rect(text).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| ui.add(label));
-
-    let close = Rect::from_center_size(pos2(bar.right() - TITLE_BAR_HEIGHT / 2.0, center_y), vec2(TITLE_BAR_HEIGHT, TITLE_BAR_HEIGHT));
-    let response = ui.interact(close, ui.scope_id().with("close"), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Close")));
-    if opening {
-        response.request_focus();
-    }
-
-    let color = if response.hovered() { tokens.text_strong } else { tokens.text_dim };
-    ui.painter().text(close.center(), Align2::CENTER_CENTER, icon::X, FontId::proportional(TITLE_TEXT_SIZE), color);
-    crate::property_sheet::paint_keyboard_focus(ui, &response, tokens);
-    response.clicked()
-}
-
-/// OK then Cancel at the right, both neutral; returns (OK, Cancel) clicked
-fn buttons(ui: &mut Ui, tokens: &Tokens) -> (bool, bool) {
-    let (row, _) = ui.allocate_exact_size(vec2(DIALOG_WIDTH, BUTTON_SIZE.y), Sense::hover());
-    let cancel = Rect::from_min_size(pos2(row.right() - EDGE_AIR - BUTTON_SIZE.x, row.top()), BUTTON_SIZE);
-    let ok = cancel.translate(vec2(-(BUTTON_SIZE.x + BUTTON_GAP), 0.0));
-    (dialog_button(ui, tokens, ok, tr("OK")), dialog_button(ui, tokens, cancel, tr("Cancel")))
-}
-
-fn dialog_button(ui: &mut Ui, tokens: &Tokens, rect: Rect, text: &str) -> bool {
-    let response = ui.interact(rect, ui.scope_id().with(text), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
-    let fill = if response.hovered() { tokens.row_hover } else { tokens.button };
-    ui.painter().rect(rect, CornerRadius::same(DIALOG_RADIUS), fill, Stroke::new(1.0, tokens.button_border), StrokeKind::Inside);
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(TITLE_TEXT_SIZE), tokens.text);
-    crate::property_sheet::paint_keyboard_focus(ui, &response, tokens);
-    response.clicked()
 }
 
 /// What `set` holds in `group` that differs from `source`, dim beside it: output size and antialiasing by value, the rest counted
@@ -357,7 +291,7 @@ mod tests {
 
         // Set 0 leaves the group and sets 1 and 2 join with set 1 active: set 2 takes set 1's values, not set 0's
         let picker =
-            SetPicker { purpose: SetPickerPurpose::Sync(ao), chosen: vec![false, true, true], mesh_id: 0, active: 1, opener: egui::Id::NULL, cached: None };
+            SetPicker { purpose: SetPickerPurpose::Sync(ao), chosen: vec![false, true, true], mesh_id: 0, active: 1, project: project.clone(), open: true };
         let rows = picker.rows(&project, 1);
         let note = |index: usize| rows.iter().find(|row| row.index == index).and_then(|row| row.note.clone());
 

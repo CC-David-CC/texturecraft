@@ -161,7 +161,7 @@ mod tests {
         project.insert_layer(0, layer, None, false).unwrap();
 
         let mesh = Arc::new(primitives::plane(2.0, 4));
-        let uv = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let uv = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let snapshot = |target| PickupSnapshot {
             project: project.clone(),
             ts: 0,
@@ -257,7 +257,7 @@ mod tests {
         let id = project.alloc_id();
         project.insert_layer(0, Layer::new(id, "clouds", LayerKind::Fill(fill), &[Channel::BaseColor]), None, false).unwrap();
         let mesh = Arc::new(primitives::plane(2.0, 4));
-        let uv = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE));
+        let uv = Arc::new(UvGBuffer::new(&mesh, 0, SIZE, SIZE).unwrap());
         let occlusion = Arc::new(vec![0.5; (SIZE * SIZE) as usize]);
         let document_baked = texturecraft_compose::BakedMaps {
             resolution: SIZE,

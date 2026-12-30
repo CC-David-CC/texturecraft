@@ -24,7 +24,7 @@ impl IdColorPick {
             None => app.session.view,
         };
 
-        app.properties_popup = None;
+        app.properties_popup.open = false;
         app.picking_id_color = Some(IdColorPick { effect, index, previous_view });
         app.run("viewport.view", json!({"mode": format!("map:{}", BakedMap::Id.id())}));
     }
@@ -50,11 +50,6 @@ impl IdColorPick {
 
         app.run("effect.colorSelection.pick", params);
         IdColorPick::end(app);
-    }
-
-    /// An eyedropper in place of the pointer while it is over `rect`, its tip on the hotspot
-    pub fn draw_cursor(ui: &egui::Ui, rect: egui::Rect) {
-        crate::screen_pick::paint_cursor(ui.ctx(), Some(rect), None);
     }
 
     /// Ends pick mode once its effect is no longer selected or painting mode is left

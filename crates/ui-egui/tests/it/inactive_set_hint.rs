@@ -6,14 +6,19 @@ use texturecraft_engine::Tool;
 use texturecraft_engine::geom::glam::Vec2;
 use texturecraft_ui_egui::TextureCraftApp;
 
+use super::notices;
+
 /// Distance between the view points searched for a set
 const SEARCH_STEP: f32 = 8.0;
 
-/// The sample project (the ball is set 0, the base set 1) with the Ball active and the paint tool, at 1600 x 960
+/// The sample project (the ball is set 0, the base set 1) with the Ball active and the paint tool, at 1600 x 960.
+/// Frames are a display's 1/60 s apart, so two drags take well under a notice's life, as a user's would; the
+/// harness's default quarter second per frame would let the first notice expire mid-drag.
 fn sample_app() -> Harness<'static, TextureCraftApp> {
     let session = texturecraft_engine::sample_session(256, 64).unwrap();
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1600.0, 960.0))
+        .with_step_dt(crate::FRAME_SECONDS)
         .with_context_setup(texturecraft_ui_egui::framework::install_headless)
         .build_eframe(|cc| TextureCraftApp::new(cc, session));
     harness.run_steps(4);
@@ -64,7 +69,7 @@ fn hint_text(harness: &Harness<'_, TextureCraftApp>) -> String {
 /// How many toasts say that the sample project's second set is not active
 fn hint_count(harness: &Harness<'_, TextureCraftApp>) -> usize {
     let hint = hint_text(harness);
-    harness.state().toasts.iter().filter(|toast| toast.text == hint).count()
+    notices(harness).iter().filter(|(text, _)| *text == hint).count()
 }
 
 #[test]
@@ -79,14 +84,9 @@ fn a_stroke_starting_on_another_set_shows_the_hint_once_and_paints_nothing() {
     assert_eq!(harness.state().session.history_labels().len(), history, "nothing was painted");
     assert_eq!(harness.state().session.ts(), 0, "the stroke does not switch the active set");
 
-    // A second stroke on that set says it again (the first toast may have expired by then)
-    let hint = hint_text(&harness);
-    let first_until = harness.state().toasts.iter().filter(|toast| toast.text == hint).map(|toast| toast.until).fold(f64::MIN, f64::max);
+    // A second stroke on that set says it again, even while the first notice is still up
     drag(&mut harness, base + vec2(0.0, 12.0), vec2(24.0, 0.0));
-    assert!(
-        harness.state().toasts.iter().any(|toast| toast.text == hint && toast.until > first_until),
-        "the second stroke shows a new inactive-set hint, not just any toast"
-    );
+    assert_eq!(hint_count(&harness), 2, "the second stroke shows a new inactive-set hint");
 }
 
 #[test]
@@ -97,7 +97,7 @@ fn a_stroke_on_the_active_set_shows_no_hint_and_paints() {
     let ball = point_over(&harness, 0);
     drag(&mut harness, ball, vec2(24.0, 0.0));
 
-    assert!(harness.state().toasts.iter().all(|toast| !toast.text.contains("is not active for painting")));
+    assert!(notices(&harness).iter().all(|(text, _)| !text.contains("is not active for painting")));
     assert_eq!(harness.state().session.history_labels().len(), history + 1, "the stroke painted");
 }
 

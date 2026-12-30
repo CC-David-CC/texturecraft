@@ -253,7 +253,7 @@ mod tests {
     use crate::headless::Filesystem;
 
     fn session() -> Mutex<Headless> {
-        let s = texturecraft_engine::Session::new_project("t", texturecraft_engine::geom::primitives::cube(2.0), "builtin:cube", None, 128).unwrap();
+        let s = texturecraft_engine::Session::new_project("t", texturecraft_engine::geom::primitives::cube(2.0).unwrap(), "builtin:cube", None, 128).unwrap();
         Mutex::new(Headless::new(s, Filesystem::Denied))
     }
 

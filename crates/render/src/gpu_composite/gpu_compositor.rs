@@ -3528,7 +3528,7 @@ mod tests {
     fn viewport_surface_yields_and_preserves_the_final_partial_band() {
         let Some(gpu) = Headless::for_required_tests() else { return };
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let grid = Arc::new(UvGBuffer::new(&mesh, 0, 1024, 1025));
+        let grid = Arc::new(UvGBuffer::new(&mesh, 0, 1024, 1025).unwrap());
         let mut compositor = GpuCompositor::new(&gpu.device);
         compositor.set_asynchronous_compile(true);
 
@@ -3576,7 +3576,7 @@ mod tests {
 
         let Some(gpu) = Headless::for_required_tests() else { return };
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let grid = Arc::new(UvGBuffer::new(&mesh, 0, 8192, 8192));
+        let grid = Arc::new(UvGBuffer::new(&mesh, 0, 8192, 8192).unwrap());
         for viewport in [false, true, true, false, false, true] {
             let mut compositor = GpuCompositor::new(&gpu.device);
             compositor.set_asynchronous_compile(viewport);
@@ -3610,7 +3610,7 @@ mod tests {
         let mut project = Project::new("Memory budget", "builtin:plane");
         project.texture_sets.push(TextureSet::new("Plane", 0, side));
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, side, side));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, side, side).unwrap());
         let mut program = CompositeProgram::try_compile_region(&project, &PixelStore::default(), 0, None).unwrap();
         program.set_surface_inputs(&mesh, &gbuf, Some(&baked)).unwrap();
         let mut compositor = GpuCompositor::new(&gpu.device);
@@ -3648,7 +3648,7 @@ mod tests {
         let mut project = Project::new("Nested cache budget", "builtin:plane");
         project.texture_sets.push(TextureSet::new("Plane", 0, 64));
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let grid = Arc::new(UvGBuffer::new(&mesh, 0, 64, 64));
+        let grid = Arc::new(UvGBuffer::new(&mesh, 0, 64, 64).unwrap());
         let baked = BakedMaps { resolution: 64, maps: BTreeMap::from([(BakedMap::Curvature, Arc::new(vec![0.5; 64 * 64]))]) };
         let mut program = CompositeProgram::try_compile_region(&project, &PixelStore::default(), 0, None).unwrap();
         program.needs_surface = true;
@@ -3688,7 +3688,7 @@ mod tests {
     fn a_chosen_budget_counts_and_evicts_uv_surfaces() {
         let Some(gpu) = Headless::for_required_tests() else { return };
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let grids = [0, 1].map(|_| Arc::new(UvGBuffer::new(&mesh, 0, 512, 512)));
+        let grids = [0, 1].map(|_| Arc::new(UvGBuffer::new(&mesh, 0, 512, 512).unwrap()));
         let mut compositor = GpuCompositor::new(&gpu.device);
         compositor.memory_budget = crate::gpu_memory::GpuMemoryBudget::from_megabytes(1).bytes();
         for (ts, grid) in grids.iter().enumerate() {
@@ -3707,7 +3707,7 @@ mod tests {
     fn a_shared_uv_grid_counts_once_against_a_chosen_budget() {
         let Some(gpu) = Headless::for_required_tests() else { return };
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let grid = Arc::new(UvGBuffer::new(&mesh, 0, 512, 512));
+        let grid = Arc::new(UvGBuffer::new(&mesh, 0, 512, 512).unwrap());
         let mut compositor = GpuCompositor::new(&gpu.device);
         compositor.uv_surface(&gpu.device, &gpu.queue, &mesh, &grid).unwrap();
         compositor.coverage_buffer(&gpu.device, Some(&grid)).unwrap();
@@ -3726,7 +3726,7 @@ mod tests {
     fn a_uv_grid_no_set_reads_any_more_stays_counted() {
         let Some(gpu) = Headless::for_required_tests() else { return };
         let mesh = Arc::new(primitives::plane(1.0, 1));
-        let grid = Arc::new(UvGBuffer::new(&mesh, 0, 256, 256));
+        let grid = Arc::new(UvGBuffer::new(&mesh, 0, 256, 256).unwrap());
         let mut compositor = GpuCompositor::new(&gpu.device);
         compositor.memory_budget = 1;
         compositor.uv_surface(&gpu.device, &gpu.queue, &mesh, &grid).unwrap();

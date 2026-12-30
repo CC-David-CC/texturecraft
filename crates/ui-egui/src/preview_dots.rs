@@ -1,8 +1,9 @@
 //! The preview square's two dots: a ring where the projection sits with Offset 0, a filled dot where its Offset puts it, a dotted line between
 
+use craft::ui::primitives::ContentPainterCx;
 use egui::{Painter, Pos2, Rect, Stroke, Vec2};
 
-use crate::theme::Tokens;
+use crate::projection_preview::PreviewColors;
 
 /// The ring's radius (points)
 const RING_RADIUS: f32 = 5.5;
@@ -31,8 +32,13 @@ const LINE_RIM: f32 = 0.6;
 /// Bound paint work even when the preview stretches across a very large clip rectangle.
 const MAX_LINE_DOTS: usize = 256;
 
-/// Paint the two markers and their dotted connector, retaining the spacing from the filled dot.
-pub(crate) fn preview_dots(painter: &Painter, center: Pos2, position: Pos2, tokens: &Tokens) {
+/// Paint the two markers and their dotted connector in the theme ink of `cx`, retaining the spacing from the filled dot.
+pub(crate) fn preview_dots(cx: &ContentPainterCx, center: Pos2, position: Pos2) {
+    paint_dots(&cx.painter, center, position, PreviewColors::of_cx(cx));
+}
+
+/// The dots of [`preview_dots`] in `colors`: the line under each mark in `field`, the mark in `text`
+fn paint_dots(painter: &Painter, center: Pos2, position: Pos2, colors: PreviewColors) {
     let span = center - position;
     let length = span.length();
     let start = DOT_RADIUS + LINE_SPACING;
@@ -47,16 +53,16 @@ pub(crate) fn preview_dots(painter: &Painter, center: Pos2, position: Pos2, toke
             let last = ((visible_end - start) / LINE_SPACING).floor() as usize;
             for step in first..=last.min(first.saturating_add(MAX_LINE_DOTS - 1)) {
                 let at = position + toward * (start + step as f32 * LINE_SPACING);
-                painter.circle_filled(at, radius, tokens.field);
-                painter.circle_filled(at, LINE_DOT, tokens.text);
+                painter.circle_filled(at, radius, colors.field);
+                painter.circle_filled(at, LINE_DOT, colors.text);
             }
         }
     }
 
-    painter.circle_stroke(center, RING_RADIUS, Stroke::new(RING_UNDER, tokens.field));
-    painter.circle_stroke(center, RING_RADIUS, Stroke::new(RING_LINE, tokens.text));
-    painter.circle_filled(position, DOT_RADIUS + DOT_RIM, tokens.field);
-    painter.circle_filled(position, DOT_RADIUS, tokens.text);
+    painter.circle_stroke(center, RING_RADIUS, Stroke::new(RING_UNDER, colors.field));
+    painter.circle_stroke(center, RING_RADIUS, Stroke::new(RING_LINE, colors.text));
+    painter.circle_filled(position, DOT_RADIUS + DOT_RIM, colors.field);
+    painter.circle_filled(position, DOT_RADIUS, colors.text);
 }
 
 /// Restrict the connector's distance interval to where it intersects the clip rectangle.
@@ -83,20 +89,20 @@ fn visible_distances(clip: Rect, origin: Pos2, direction: Vec2, mut start: f32, 
 
 #[cfg(test)]
 mod tests {
-    use egui::{Context, Id, LayerId, Order, Shape, pos2};
+    use egui::{Color32, Context, Id, LayerId, Order, Shape, pos2};
 
     use super::*;
 
     #[test]
     fn the_visible_connector_reaches_a_ring_when_the_offset_dot_is_far_outside() {
         let clip = Rect::from_min_max(Pos2::ZERO, pos2(100.0, 100.0));
-        let tokens = Tokens::for_brightness(crate::theme::Brightness::MediumDark);
+        let colors = PreviewColors { field: Color32::DARK_GRAY, text: Color32::WHITE, accent: Color32::LIGHT_BLUE };
         let ctx = Context::default();
         let painter_layer = LayerId::new(Order::Foreground, Id::unique("connector"));
 
         let connectors = [(clip.center(), pos2(4000.0, 50.0)), (clip.center(), pos2(80.0, 50.0)), (pos2(-4000.0, -20.0), pos2(4000.0, -20.0))];
         let results = connectors.map(|(ring, dot)| {
-            let mut output = ctx.run_ui(Default::default(), |ui| preview_dots(&ui.ctx().layer_painter(painter_layer).with_clip_rect(clip), ring, dot, &tokens));
+            let mut output = ctx.run_ui(Default::default(), |ui| paint_dots(&ui.ctx().layer_painter(painter_layer).with_clip_rect(clip), ring, dot, colors));
             output.textures_delta.clear();
             let dots = output.shapes.iter().filter_map(|shape| match &shape.shape {
                 Shape::Circle(circle) if circle.radius == LINE_DOT => Some(circle.center),

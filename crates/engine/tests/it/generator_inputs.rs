@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 use std::sync::Arc;
 use texturecraft_engine::core::{BakedMap, Channel, EffectKind, Source};
-use texturecraft_engine::geom::primitives;
+use texturecraft_engine::geom::{primitives, texel_at};
 use texturecraft_engine::{Session, execute};
 
 /// The texture set's texels per side.
@@ -22,8 +22,8 @@ fn session() -> Session {
 fn center(session: &mut Session, channel: Channel) -> [f32; 3] {
     session.update();
     let hit = session.pick(session.viewport * 0.5, session.viewport).unwrap();
-    let texels = RESOLUTION as f32;
-    session.caches[0].composite.value(channel, (hit.uv.x * texels) as u32, (hit.uv.y * texels) as u32)
+    let (x, y) = texel_at(hit.uv, session.caches[0].size);
+    session.caches[0].composite.value(channel, x, y)
 }
 
 fn id(value: Value, key: &str) -> u64 {

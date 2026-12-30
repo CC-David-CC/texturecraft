@@ -3,9 +3,9 @@
 //! While agents may use TextureCraft ([`allowed_now`]: with the suite's `AI-MCP` flag the
 //! launcher's *Settings › AI agents* switch names it, without the flag Edit › Settings › AI Agents ›
 //! *Let AI agents use this window* is on), the desktop app serves agents on loopback and publishes
-//! where in its settings folder (`craft_automation::agents::AgentLink`, in `texturecraft-ui-egui`). Plain
+//! where in its settings folder (`craft::automation::agents::AgentLink`, in `texturecraft-ui-egui`). Plain
 //! `texturecraft-cli mcp` reads that file before every tool call ([`crate::live`], over the shared
-//! `craft_control::agents::Live`), so an MCP client's configuration holds no port and no token, and
+//! `craft::control::agents::Live`), so an MCP client's configuration holds no port and no token, and
 //! the app may start, quit or move to another port while the client stays connected. Adding
 //! TextureCraft to MCP clients is the launcher's job (one entry for every Craft app); TextureCraft
 //! writes no client configuration.
@@ -18,8 +18,8 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use craft_control::agents::{self as shared, AgentFolders, AgentSettings};
-pub use craft_control::agents::{WhenAppClosed, mcp_flag};
+use craft::control::agents::{self as shared, AgentFolders, AgentSettings};
+pub use craft::control::agents::{WhenAppClosed, mcp_flag};
 use serde_json::{Value, json};
 
 use crate::{AuthorizedWorkspace, AutomationError};
@@ -31,7 +31,7 @@ pub const APP_NAME: &str = "TextureCraft";
 /// The desktop app's file name beside the CLI (without `.exe`).
 pub const APP_EXE: &str = "texturecraft";
 /// The agent settings in the settings folder: `{"controlPort", "readRoot", "writeRoot",
-/// "whenAppClosed", "allowAgentControl"}` (`craft_control::agents::AgentSettings`) and
+/// "whenAppClosed", "allowAgentControl"}` (`craft::control::agents::AgentSettings`) and
 /// `"connectAgents"` (TextureCraft's own consent, [`read_connect_agents`]). The app writes it
 /// when they change, so `texturecraft-cli mcp` reads the current choice before every tool call.
 pub const SETTINGS_FILE: &str = "agents.json";

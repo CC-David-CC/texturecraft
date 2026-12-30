@@ -3,8 +3,8 @@
 use serde_json::{Value, json};
 use texturecraft_core::{
     AxisBlend, BakedMap, BlendMode, Channel, ChannelKind, ColorSelection, CompareOp, CompareSource, CurvatureDetail, CurvatureMode, Effect, EffectKind, Filter,
-    Generator, GeneratorGrayscale, GeneratorKind, KindControls, LayerId, Levels, LightParameters, Mask, MaskBackground, Procedural, ProceduralKind, Project,
-    Sampling, SectionParameters, Source, TextureBlend, WearParameters,
+    Generator, GeneratorGrayscale, GeneratorKind, KindControls, LayerId, Levels, LevelsCurve, LightParameters, Mask, MaskBackground, Procedural,
+    ProceduralKind, Project, Sampling, SectionParameters, Source, TextureBlend, WearParameters,
 };
 
 use crate::anchored_micro_edit::AnchoredMicroEdit;
@@ -68,7 +68,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Add levels",
             ["Layers", "Effects"],
             None,
-            "{layer?, target?: mask|content, name?, inLow?, inHigh?, gamma?, outLow?, outHigh?, affects?: the one content channel it remaps (default baseColor; not normal maps, not on a mask), clamp?: values past the input handles stop at the output ends (default false)}",
+            "{layer?, target?: mask|content, name?, inLow?, inHigh?, gamma?, outLow?, outHigh?, affects?: the one content channel it remaps (default baseColor; not normal maps, not on a mask), clamp?: values past the input handles stop at the output ends (default false), rgb?: {red?, green?, blue?} component curves for color content only (each takes inLow?, inHigh?, gamma?, outLow?, outHigh? or null to reset)}",
             has_layer,
             add_levels
         ),
@@ -104,7 +104,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Edit effect",
             [],
             None,
-            "{effect, visible?, blend?, opacity?, channel?: the content channel blend and opacity set (default: every channel), name?, filter?: id from filter.list (a filter effect only: swaps its type, keeping position, blend and opacity; its current id edits it in place; \"none\" empties it), channels?: {channelId: bool} a content effect's channels on or off, divider?: 1|10|100|1000 (warp, slope blur: divides the intensity), generator?: kind (a generator effect only: swaps its kind in place, keeping the shared settings and the inputs it reads; its own controls start from that kind's defaults), wear, section and light controls (see effect.add.generator), level?, softness?, noise?, noiseScale?, offset?, invert?, blur?, balance?, contrast?, resolution?, customResolution?, resolutionFactor?, input?: mesh map id, texture, grunge, microHeight, microNormal or image + one of inputImage?, inputValue?, inputAnchor?, inputBaked?: true (a generator), mode?, sizes?, microAnchor?: id|null (the Micro Height reads that anchor point; null empties it), microAmount?, value?, uniform?: 0..1 (a mask fill reads that value, whatever its source), procedural?: kind (a mask fill) with scale?, seed?, contrast?, balance?, invert?, resolution?, tile?, tileDefaults? (alone, they edit its pattern), image?: resource name (a fill's source), projection?: uv|triplanar|planar|spherical|cylindrical, scale?, rotation?, offset?, axis?, sharpness? (a fill effect's projection; while it reads a pattern, scale is the pattern's), anchor?, anchorChannel?, inLow?, inHigh?, gamma?, outLow?, outHigh?, affects?, clamp? (levels), tolerance?, left?, op?, right?, compareChannel?, hardness? (compare; value is its constant), colors?: [[r,g,b] linear, ...] (a color selection's ID colors, may be empty), output?, background?: transparent | black | white | gray, idMap?: an image resource name read as the ID map, null for the texture set's ID mesh map (a color selection; tolerance and hardness too), filter parameters (see effect.add.filter)}",
+            "{effect, visible?, blend?, opacity?, channel?: the content channel blend and opacity set (default: every channel), name?, filter?: id from filter.list (a filter effect only: swaps its type, keeping position, blend and opacity; its current id edits it in place; \"none\" empties it), channels?: {channelId: bool} a content effect's channels on or off, divider?: 1|10|100|1000 (warp, slope blur: divides the intensity), generator?: kind (a generator effect only: swaps its kind in place, keeping the shared settings and the inputs it reads; its own controls start from that kind's defaults), wear, section and light controls (see effect.add.generator), level?, softness?, noise?, noiseScale?, offset?, invert?, blur?, balance?, contrast?, resolution?, customResolution?, resolutionFactor?, input?: mesh map id, texture, grunge, microHeight, microNormal or image + one of inputImage?, inputValue?, inputAnchor?, inputBaked?: true (a generator), mode?, sizes?, microAnchor?: id|null (the Micro Height reads that anchor point; null empties it), microAmount?, value?, uniform?: 0..1 (a mask fill reads that value, whatever its source), procedural?: kind (a mask fill) with scale?, seed?, contrast?, balance?, invert?, resolution?, tile?, tileDefaults? (alone, they edit its pattern), image?: resource name (a fill's source), projection?: uv|triplanar|planar|spherical|cylindrical, scale?, rotation?, offset?, axis?, sharpness? (a fill effect's projection; while it reads a pattern, scale is the pattern's), anchor?, anchorChannel?, inLow?, inHigh?, gamma?, outLow?, outHigh?, affects?, clamp?, rgb? (levels; see effect.add.levels), tolerance?, left?, op?, right?, compareChannel?, hardness? (compare; value is its constant), colors?: [[r,g,b] linear, ...] (a color selection's ID colors, may be empty), output?, background?: transparent | black | white | gray, idMap?: an image resource name read as the ID map, null for the texture set's ID mesh map (a color selection; tolerance and hardness too), filter parameters (see effect.add.filter)}",
             has_layer,
             set
         ),
@@ -123,7 +123,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "effect.moveUp",
             "Move effect up",
             ["Layers"],
-            Some("Alt+Up"),
+            None,
             "{effect?: the selected effect} — one place up its stack (applied later)",
             has_layer,
             |s, p| step_effect(s, p, EffectStep::Up)
@@ -132,7 +132,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "effect.moveDown",
             "Move effect down",
             ["Layers"],
-            Some("Alt+Down"),
+            None,
             "{effect?: the selected effect} — one place down its stack (applied earlier)",
             has_layer,
             |s, p| step_effect(s, p, EffectStep::Down)
@@ -303,7 +303,9 @@ fn push_effect_in(
 
     if let EffectKind::Levels(levels) = &mut kind {
         levels_target(levels, content)?;
+        validate_levels_rgb_target("effect.add", p, levels, content)?;
     }
+
     let new_effect = with_mask(s, p, "effect.add", label, |s, id| {
         first(s)?;
         let new_effect = s.doc.project.alloc_id();
@@ -883,20 +885,54 @@ fn add_generator(session: &mut Session, params: &Value) -> Result<Value> {
     push_effect(session, params, EffectKind::Generator(generator), blend)
 }
 
-pub(crate) fn levels_from(cmd: &str, p: &Value, levels: &mut Levels) -> Result<()> {
+fn levels_curve_from(cmd: &str, params: &Value, curve: &mut LevelsCurve, component: Option<&str>) -> Result<()> {
     let slots = [
-        ("inLow", &mut levels.in_low),
-        ("inHigh", &mut levels.in_high),
-        ("gamma", &mut levels.gamma),
-        ("outLow", &mut levels.out_low),
-        ("outHigh", &mut levels.out_high),
+        ("inLow", &mut curve.in_low),
+        ("inHigh", &mut curve.in_high),
+        ("gamma", &mut curve.gamma),
+        ("outLow", &mut curve.out_low),
+        ("outHigh", &mut curve.out_high),
     ];
+
+    if let Some(component) = component {
+        let edits = params.as_object().ok_or_else(|| bad(cmd, format!("`rgb.{component}` must be an object or null")))?;
+        for (key, value) in edits {
+            if !slots.iter().any(|(field, _)| *field == key.as_str()) || !value.as_f64().is_some_and(|value| (value as f32).is_finite()) {
+                return Err(bad(cmd, format!("invalid Levels value `rgb.{component}.{key}`")));
+            }
+        }
+    }
+
     for (key, slot) in slots {
-        if let Some(value) = f32p(p, key) {
-            let range = if key == "gamma" { Levels::GAMMA_RANGE } else { 0.0..=1.0 };
+        if let Some(value) = f32p(params, key) {
+            let range = if key == "gamma" { LevelsCurve::GAMMA_RANGE } else { 0.0..=1.0 };
             *slot = value.clamp(*range.start(), *range.end());
         }
     }
+
+    Ok(())
+}
+
+pub(crate) fn levels_from(cmd: &str, p: &Value, levels: &mut Levels) -> Result<()> {
+    let mut combined = levels.combined();
+    levels_curve_from(cmd, p, &mut combined, None)?;
+    levels.set_combined(combined);
+
+    if let Some(rgb) = p.get("rgb") {
+        let rgb = rgb.as_object().ok_or_else(|| bad(cmd, "`rgb` must be an object of red, green, and blue curves"))?;
+        for (name, edit) in rgb {
+            let index = Levels::RGB_COMPONENTS
+                .iter()
+                .position(|&component| component == name.as_str())
+                .ok_or_else(|| bad(cmd, format!("unknown Levels component `{name}`")))?;
+            if edit.is_null() {
+                levels.rgb[index] = LevelsCurve::default();
+            } else {
+                levels_curve_from(cmd, edit, &mut levels.rgb[index], Some(name))?;
+            }
+        }
+    }
+
     if let Some(clamp) = boolp(p, "clamp") {
         levels.clamp = clamp;
     }
@@ -909,6 +945,14 @@ pub(crate) fn levels_from(cmd: &str, p: &Value, levels: &mut Levels) -> Result<(
         }
         None => Ok(()),
     }
+}
+
+fn validate_levels_rgb_target(cmd: &str, params: &Value, levels: &Levels, content: bool) -> Result<()> {
+    if params.get("rgb").is_some() && (!content || levels.affects.is_some_and(|channel| channel.kind() != ChannelKind::Color)) {
+        return Err(bad(cmd, "`rgb` Levels curves require color content"));
+    }
+
+    Ok(())
 }
 
 /// A levels effect added to a mask remaps its one value; on the content it remaps Base color unless told otherwise
@@ -1072,8 +1116,10 @@ pub(crate) fn set(session: &mut Session, params: &Value) -> Result<Value> {
         return Err(bad(CMD, "a mask effect has one value: leave out `channels`"));
     }
 
+    let current_effect = session.doc.project.effect(effect);
+
     // `anchor` picks a fill's anchor point, `anchorChannel` alone re-targets the current one
-    let anchor = match session.doc.project.effect(effect) {
+    let anchor = match current_effect {
         Some((owner, Effect { kind: EffectKind::Fill { source, .. }, .. })) => {
             let (current, channel) = match source {
                 Source::Anchor { anchor, channel, .. } => (Some(*anchor), *channel),
@@ -1088,7 +1134,7 @@ pub(crate) fn set(session: &mut Session, params: &Value) -> Result<Value> {
         _ => None,
     };
 
-    let micro = match session.doc.project.effect(effect) {
+    let micro = match current_effect {
         Some((owner, Effect { kind: EffectKind::Generator(_), .. })) => AnchoredMicroEdit::parse(session, CMD, owner, params)?,
         _ if params.get("microAnchor").is_some() || params.get("microAmount").is_some() => {
             return Err(bad(CMD, "`microAnchor` and `microAmount` edit generator effects only"));
@@ -1098,13 +1144,13 @@ pub(crate) fn set(session: &mut Session, params: &Value) -> Result<Value> {
     };
 
     // The input key identifies the generator slot to replace or restore
-    let input = match session.doc.project.effect(effect) {
+    let input = match current_effect {
         Some((owner, Effect { kind: EffectKind::Generator(_), .. })) => generator_input_param(session, owner, params)?,
         _ => None,
     };
 
     // `image` points a fill at an imported image, checked before anything is edited
-    let image = match (strp(params, "image"), session.doc.project.effect(effect)) {
+    let image = match (strp(params, "image"), current_effect) {
         (Some(name), Some((_, Effect { kind: EffectKind::Fill { .. }, .. }))) => Some(image_source(session, CMD, name)?),
         _ => None,
     };
@@ -1157,6 +1203,10 @@ pub(crate) fn set(session: &mut Session, params: &Value) -> Result<Value> {
         crate::effect_blending_cmds::set_blending(edited, channel, blend, f32p(params, "opacity"));
         if let Some(name) = name_param(params) {
             edited.name = name.to_string();
+        }
+
+        if params.get("rgb").is_some() && !matches!(edited.kind, EffectKind::Levels(_)) {
+            return Err(bad(CMD, "`rgb` requires a Levels effect"));
         }
 
         match &mut edited.kind {
@@ -1212,7 +1262,10 @@ pub(crate) fn set(session: &mut Session, params: &Value) -> Result<Value> {
                 }
             }
             _ if generator_kind.is_some() => return Err(bad(CMD, "`generator` requires a generator effect")),
-            EffectKind::Levels(levels) => levels_from(CMD, params, levels)?,
+            EffectKind::Levels(levels) => {
+                levels_from(CMD, params, levels)?;
+                validate_levels_rgb_target(CMD, params, levels, !on_mask)?;
+            }
 
             // The swapped filter was built with the parameters already
             EffectKind::Filter(_) if swaps_filter => {}

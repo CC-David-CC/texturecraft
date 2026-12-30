@@ -113,7 +113,7 @@ mod tests {
         let size = 2048;
         let plane = primitives::plane(1.0, 1);
         let mut mesh = plane.clone();
-        mesh.append(&plane);
+        mesh.append(&plane).unwrap();
         let mesh = Arc::new(mesh);
         let mut project = Project::new("Previews", "");
         let colors = [[0.9, 0.1, 0.1], [0.1, 0.1, 0.9]];
@@ -133,7 +133,7 @@ mod tests {
             project.insert_layer(ts, layer, None, false).unwrap();
         }
 
-        let grids = [0, 1].map(|ts| Arc::new(UvGBuffer::new(&mesh, ts, size, size)));
+        let grids = [0, 1].map(|ts| Arc::new(UvGBuffer::new(&mesh, ts, size, size).unwrap()));
         let (pixels, baked, images) = (PixelStore::default(), BakedMaps::default(), ImageStore::default());
         let inputs = |ts: usize, shift| PreviewInputs {
             project: &project,
@@ -187,7 +187,7 @@ mod tests {
         let size = 2 * TILE;
         let project = material(size);
         let mesh = Arc::new(primitives::sphere(1.0, 32, 16));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, size, size));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, size, size).unwrap());
         let (pixels, baked, images) = (PixelStore::default(), BakedMaps::default(), ImageStore::default());
         let inputs =
             PreviewInputs { project: &project, ts: 0, pixels: &pixels, mesh: &mesh, gbuf: &gbuf, baked: &baked, images: &images, shift: 0, padding: None };
@@ -275,7 +275,7 @@ mod tests {
             }
         }
         let mesh = Arc::new(primitives::sphere(1.0, 32, 16));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, size, size));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, size, size).unwrap());
         let (baked, images) = (BakedMaps::default(), ImageStore::default());
         let cpu_inputs = Inputs {
             project: &project,
@@ -341,8 +341,8 @@ mod tests {
     fn a_padding_coverage_of_another_size_is_refused() {
         let project = material(2 * TILE);
         let mesh = Arc::new(primitives::sphere(1.0, 16, 8));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, 2 * TILE, 2 * TILE));
-        let short = Arc::new(UvGBuffer::new(&mesh, 0, 2 * TILE, TILE));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, 2 * TILE, 2 * TILE).unwrap());
+        let short = Arc::new(UvGBuffer::new(&mesh, 0, 2 * TILE, TILE).unwrap());
         let (pixels, baked, images) = (PixelStore::default(), BakedMaps::default(), ImageStore::default());
         let inputs =
             |padding| PreviewInputs { project: &project, ts: 0, pixels: &pixels, mesh: &mesh, gbuf: &gbuf, baked: &baked, images: &images, shift: 0, padding };
@@ -359,7 +359,7 @@ mod tests {
         let size = TILE;
         let project = material(size);
         let mesh = Arc::new(primitives::sphere(1.0, 16, 8));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, size, size));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, size, size).unwrap());
         let (pixels, baked, images) = (PixelStore::default(), BakedMaps::default(), ImageStore::default());
         let inputs =
             PreviewInputs { project: &project, ts: 0, pixels: &pixels, mesh: &mesh, gbuf: &gbuf, baked: &baked, images: &images, shift: 0, padding: None };
@@ -379,7 +379,7 @@ mod tests {
         let size = TILE;
         let project = material(size);
         let mesh = Arc::new(primitives::sphere(1.0, 16, 8));
-        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, size, size));
+        let gbuf = Arc::new(UvGBuffer::new(&mesh, 0, size, size).unwrap());
         let (pixels, baked, images) = (PixelStore::default(), BakedMaps::default(), ImageStore::default());
         let inputs =
             PreviewInputs { project: &project, ts: 0, pixels: &pixels, mesh: &mesh, gbuf: &gbuf, baked: &baked, images: &images, shift: 0, padding: None };

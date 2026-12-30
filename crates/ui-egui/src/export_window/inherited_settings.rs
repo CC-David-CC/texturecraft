@@ -3,7 +3,8 @@ use texturecraft_engine::formats::FileFormat;
 use crate::TextureCraftApp;
 use crate::state::{FileType, SIZE_OF_LARGEST_SET};
 
-use super::{file_type_name, largest_set};
+use super::choices::file_type_name;
+use super::largest_set;
 
 /// Starting values for a texture set override.
 pub(super) struct InheritedSettings {

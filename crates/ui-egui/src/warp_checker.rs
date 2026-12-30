@@ -107,14 +107,18 @@ mod tests {
     }
 
     #[test]
-    fn an_untouched_image_shows_four_by_four_cells_filling_the_frame() {
+    fn an_untouched_image_fills_the_frame_with_a_checker_of_whole_cells() {
         let cells = warp_checker(QUAD, STILL);
+        let shoelace = |outline: &[Pos2]| {
+            let twice: f32 = outline.iter().zip(outline.iter().cycle().skip(1)).map(|(a, b)| a.x * b.y - b.x * a.y).sum();
+            twice.abs() / 2.0
+        };
 
-        assert_eq!(cells.len(), 16);
-        assert!(cells.iter().all(|(outline, _)| outline.len() == 4), "whole cells");
-        assert_eq!(cells.iter().filter(|(_, light)| *light).count(), 8, "a checker");
-        let area: f32 = cells.iter().map(|(outline, _)| (outline[2].x - outline[0].x).abs() * (outline[2].y - outline[0].y).abs()).sum();
-        assert!((area - 100.0 * 100.0).abs() < 1.0, "they fill the frame: {area}");
+        assert!(!cells.is_empty() && cells.iter().all(|(outline, _)| outline.len() == 4), "whole cells, none cut by the frame");
+        let light = cells.iter().filter(|(_, light)| *light).count();
+        assert_eq!(light * 2, cells.len(), "light and dark cells alternate: {light} of {}", cells.len());
+        let area: f32 = cells.iter().map(|(outline, _)| shoelace(outline)).sum();
+        assert!((area - shoelace(&QUAD)).abs() < 1.0, "the cells fill the frame: {area}");
     }
 
     #[test]

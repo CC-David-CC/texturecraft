@@ -7,6 +7,9 @@ pub struct ExportJob {
     /// included), taken when Export was clicked: later edits of the settings do not reach them.
     pub pending: Vec<(usize, serde_json::Value)>,
     pub total: usize,
+    /// The frame that started the export or last wrote a set: a frame writes at most one, and the
+    /// frame Export was clicked in writes none.
+    pub frame: u64,
     /// The original selection and the file names shown while the job runs.
     pub preview: Vec<ExportSetPlan>,
     /// Destination shown by the preview and Open output directory.
@@ -15,8 +18,6 @@ pub struct ExportJob {
     pub written: Vec<String>,
     /// UDIM file patterns referenced by materials written earlier in this export.
     pub material_udim_patterns: Vec<String>,
-    /// The frame that wrote the last texture set (a frame's second pass writes none).
-    pub frame: u64,
     /// Also write the mesh and materials as a USD asset with the last texture set, as ticked when
     /// Export was clicked.
     pub usd_asset: bool,

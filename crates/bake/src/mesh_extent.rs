@@ -25,11 +25,21 @@ impl MeshExtent {
             return Err(BakeError::Invalid("mesh bounds are too large".into()));
         }
 
-        Ok(MeshExtent { bounds_min, diagonal, scale: (bounds_max - bounds_min).max_element().max(MIN_MESH_SIZE) })
+        Ok(MeshExtent { bounds_min, diagonal, scale: longest_side(bounds_min, bounds_max) })
     }
 
     /// How far a ray starts past the surface it leaves, in world units
     pub(crate) fn ray_epsilon(&self) -> f32 {
         RAY_EPSILON_PER_DIAGONAL * self.diagonal
     }
+}
+
+/// The mesh's longest bounding box side: the unit of the bake's distances relative to the bounding box
+pub fn mesh_scale(mesh: &Mesh) -> f32 {
+    let (bounds_min, bounds_max) = mesh.bounds();
+    longest_side(bounds_min, bounds_max)
+}
+
+fn longest_side(bounds_min: Vec3, bounds_max: Vec3) -> f32 {
+    (bounds_max - bounds_min).max_element().max(MIN_MESH_SIZE)
 }

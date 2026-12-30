@@ -1,5 +1,7 @@
+use serde::{Deserialize, Serialize};
+
 /// Which rows show their description line under the name (the list menu's choice)
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum DescriptionMode {
     #[default]
     HideEmpty,

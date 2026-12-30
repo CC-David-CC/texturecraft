@@ -41,6 +41,28 @@ impl Default for WarpToolbarSettings {
 }
 
 impl WarpToolbarSettings {
+    /// Runs a `ui.manipulator.*` shortcut on the settings, with the toolbar's modes and size range.
+    pub(crate) fn shortcut(&mut self, id: &str) {
+        match id {
+            "ui.manipulator.grow" | "ui.manipulator.shrink" => {
+                const STEP: f32 = 0.05;
+                let delta = if id == "ui.manipulator.grow" { STEP } else { -STEP };
+                self.manipulator_size = within(self.manipulator_size + delta, MANIPULATOR_SIZES, DEFAULT_MANIPULATOR_SIZE);
+            }
+            "ui.manipulator.space" => {
+                self.space = match self.space {
+                    GizmoSpace::Object => GizmoSpace::World,
+                    GizmoSpace::World => GizmoSpace::Object,
+                };
+            }
+            "ui.manipulator.translate" => self.mode = GizmoMode::Move,
+            "ui.manipulator.rotate" => self.mode = GizmoMode::Rotate,
+            "ui.manipulator.scale" => self.mode = GizmoMode::Scale,
+            "ui.manipulator.surface" => self.mode = GizmoMode::PlaceOnSurface,
+            _ => {}
+        }
+    }
+
     /// How many times its base size the gizmo's arrows and ring are drawn
     pub(crate) fn gizmo_scale(&self) -> f32 {
         within(self.manipulator_size, MANIPULATOR_SIZES, DEFAULT_MANIPULATOR_SIZE) / DEFAULT_MANIPULATOR_SIZE

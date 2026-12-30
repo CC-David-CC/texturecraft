@@ -278,7 +278,7 @@ mod tests {
         let Some(gpu) = Headless::for_required_tests() else { return };
         let eye_depth = GpuEyeDepth::new(&gpu.device).unwrap();
         let mut mesh = primitives::sphere(1.0, 48, 24);
-        mesh.append(&primitives::cube(0.6));
+        mesh.append(&primitives::cube(0.6).unwrap()).unwrap();
         for (ortho, size, record) in [(false, (5000, 40), true), (true, (96, 80), false)] {
             let mut camera = OrbitCamera { yaw: 0.6, pitch: 0.4, ortho, ..Default::default() };
             camera.frame(Vec3::splat(-1.0), Vec3::splat(1.0));

@@ -43,6 +43,8 @@ pub struct DesktopPrefs {
     /// Settings › Preview options › Local cache directory: an absolute folder holds the large
     /// temporary files in its `work` folder (else they stay in the system's temporary folder)
     pub local_cache_directory: String,
+    /// Settings › Baking options › Save preprocessed scene files: keep prepared high polys in the cache's `prepared` folder
+    pub save_preprocessed_scene_files: bool,
     /// Settings › Libraries: the locations added after the data folder's `library` folder
     pub libraries: Vec<LibraryLocation>,
 }
@@ -60,6 +62,7 @@ impl Default for DesktopPrefs {
             cache_budget_mib: None,
             background: texturecraft_render::DEFAULT_BACKGROUND,
             local_cache_directory: String::new(),
+            save_preprocessed_scene_files: true,
             libraries: Vec::new(),
         }
     }
@@ -133,6 +136,19 @@ impl DesktopPrefs {
         if cache.is_absolute() {
             texturecraft_engine::work_folder::set_work_folder(cache.join("work"));
         }
+
+        texturecraft_engine::bake::set_prepared_cache(self.prepared_cache_folder());
+    }
+
+    /// Where Save preprocessed scene files keeps prepared high polys (None when off): the local cache directory, else the user's own cache, never shared temp
+    pub fn prepared_cache_folder(&self) -> Option<PathBuf> {
+        if !self.save_preprocessed_scene_files {
+            return None;
+        }
+
+        let cache = Path::new(self.local_cache_directory.trim());
+        let cache_root = if cache.is_absolute() { Some(cache.to_path_buf()) } else { dirs::cache_dir().map(|folder| folder.join(APP_NAME.to_lowercase())) };
+        cache_root.map(|root| root.join("prepared"))
     }
 
     /// Size the shared worker pool to `work_threads` (0 keeps one thread per logical CPU). Only
@@ -264,6 +280,16 @@ mod tests {
             assert!(invalid.iter().any(|key| key == "project_open_limit_gib"));
             assert_eq!(prefs.undo_history_steps, 0);
         }
+    }
+
+    #[test]
+    fn the_default_prepared_cache_is_the_users_own_not_the_shared_temporary_folder() {
+        let prefs = DesktopPrefs { save_preprocessed_scene_files: true, ..DesktopPrefs::default() };
+        let folder = prefs.prepared_cache_folder().expect("on, with a per-user cache folder");
+
+        assert!(!folder.starts_with(std::env::temp_dir()), "{} is in the temporary folder other users can write", folder.display());
+        assert!(dirs::cache_dir().is_some_and(|own| folder.starts_with(own)), "{} is in the user's own cache folder", folder.display());
+        assert!(DesktopPrefs { save_preprocessed_scene_files: false, ..prefs }.prepared_cache_folder().is_none(), "off keeps none");
     }
 
     #[test]

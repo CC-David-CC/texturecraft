@@ -7,7 +7,7 @@ pub(super) struct DiagnosticSample {
     pub(super) max_apply_cpu_ms: f64,
     pub(super) max_render_cpu_ms: f64,
     pub(super) max_layer_queue_ms: f64,
-    pub(super) wake: [usize; 6],
+    pub(super) wake: [usize; 5],
     pub(super) draws: [usize; 6],
     pub(super) layers: [usize; 5],
     pub(super) cache_bytes: u64,

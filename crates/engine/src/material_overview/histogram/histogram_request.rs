@@ -7,13 +7,14 @@ use super::{
 /// Sampled properties previews. Explicit engine histogram commands retain their original semantics.
 pub enum HistogramRequest {
     Levels(LayerId, Channel),
+    CombinedLevels(LayerId, Channel),
     Compare(LayerId),
 }
 
 impl HistogramRequest {
     pub(super) fn effect(self) -> LayerId {
         match self {
-            Self::Levels(effect, _) | Self::Compare(effect) => effect,
+            Self::Levels(effect, _) | Self::CombinedLevels(effect, _) | Self::Compare(effect) => effect,
         }
     }
 
@@ -22,7 +23,7 @@ impl HistogramRequest {
         self.visible_owner(session.solo_view().as_ref().unwrap_or(&session.doc.project)).is_some()
     }
 
-    fn visible_owner(self, project: &Project) -> Option<(LayerId, usize, bool)> {
+    fn visible_owner(self, project: &Project) -> Option<(LayerId, usize, bool, &EffectKind)> {
         let (owner, effect) = project.effect(self.effect())?;
         let (ts, mut parent, _) = project.locate(owner)?;
         let layer = project.layers.get(&owner)?;
@@ -38,7 +39,8 @@ impl HistogramRequest {
 
             parent = project.locate(id)?.1;
         }
-        Some((owner, ts, mask.is_some()))
+
+        Some((owner, ts, mask.is_some(), &effect.kind))
     }
 
     /// A bounded overview and the identity of its inputs, only for a visible, enabled effect.
@@ -51,15 +53,17 @@ impl HistogramRequest {
     pub fn snapshot_if_changed(self, session: &Session, previous: Option<&HistogramInput>) -> Option<(HistogramInput, Option<OverviewSnapshot>)> {
         let solo = session.solo_view();
         let project = solo.as_ref().unwrap_or(&session.doc.project);
-        let (owner, ts, mask) = self.visible_owner(project)?;
+        let (owner, ts, mask, kind) = self.visible_owner(project)?;
         session.caches.get(ts)?;
 
-        let (_, effect) = project.effect(self.effect())?;
-        let compare = match effect.kind {
-            EffectKind::Compare { left, right, channel, value, .. } => {
-                Some((left, right, channel, if [left, right].contains(&CompareSource::Constant) { value.to_bits() } else { 0 }))
+        let (compare, levels_components) = match (self, kind) {
+            (Self::Compare(_), EffectKind::Compare { left, right, channel, value, .. }) => {
+                (Some((*left, *right, *channel, if [*left, *right].contains(&CompareSource::Constant) { value.to_bits() } else { 0 })), None)
             }
-            EffectKind::Levels(_) => None,
+            (Self::Levels(..), EffectKind::Levels(_)) => (None, None),
+            (Self::CombinedLevels(_, channel), EffectKind::Levels(levels)) if !mask && channel.kind() == ChannelKind::Color && levels.remaps(channel) => {
+                (None, Some((levels.rgb, levels.clamp)))
+            }
             _ => return None,
         };
 
@@ -96,7 +100,7 @@ impl HistogramRequest {
         let empty_bakes = Default::default();
         let baked = session.baked(ts).unwrap_or(&empty_bakes);
         let stack = StackKey::new(&cut, &session.doc.pixels, baked, &session.images, ts, roots)?;
-        let input = HistogramInput { stack, placement, compare };
+        let input = HistogramInput { stack, placement, compare, levels_components };
         drop(cut);
 
         if previous == Some(&input) {
@@ -173,6 +177,7 @@ impl HistogramRequest {
         }
         Ok(snap.with_reduced_inputs(|inputs, _| match self {
             Self::Levels(effect, channel) => texturecraft_compose::effect_histogram(inputs, effect, channel, 64).map(PanelHistogram::Levels),
+            Self::CombinedLevels(effect, channel) => texturecraft_compose::combined_levels_histogram(inputs, effect, channel, 64).map(PanelHistogram::Levels),
             Self::Compare(effect) => texturecraft_compose::compare_histograms(inputs, effect, 64).map(PanelHistogram::Compare),
         }))
     }

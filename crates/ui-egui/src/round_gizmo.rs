@@ -1,6 +1,11 @@
 //! The selected tri-planar, spherical or cylindrical fill shows its projector round the whole model: a dashed box, sphere or cylinder with the centre square, X/Y/Z arrows and turn rings, and size handles: a dot scales it evenly (or a cylinder across its axis), a double arrow stretches it along one direction. Only a press on one of those handles moves it: any other drag paints or turns the camera
 
-use egui::{Color32, Pos2, Rect, Stroke, Ui};
+use craft::behavior::{CursorIcon, HitPriority, HitShape};
+use craft::keymap::Mods;
+use craft::ui::canvas::CanvasSpace;
+use craft::ui::primitives::{DataWidth, Draw, PaintShape, StrokeWidth};
+use craft::ui::style::{StateSet, StyleCx};
+use egui::{Pos2, Rect};
 use serde_json::{Value, json};
 use texturecraft_engine::compose::pattern::{cylinder_axis_index, mesh_frame, nonzero_stretch, projector_stretch};
 use texturecraft_engine::core::Projection;
@@ -9,12 +14,12 @@ use texturecraft_engine::layer_cmds::signed_scale;
 
 use crate::TextureCraftApp;
 use crate::frame_gizmo::{
-    ARROW, EDGE_ON_FACING, HANDLE_EDGE, MIN_HANDLE_REACH, MIN_SCREEN_SPAN, TURN_RING, arrow_distance, center_distance, dashed_outline, distance_to_segment,
-    handle_dot, move_handles, nearest, ring_open,
+    ARROW, ARROW_RANK, DOT_RANK, EDGE_ON_FACING, GRAB, MIN_HANDLE_REACH, MIN_SCREEN_SPAN, RING_RANK, TURN_RING, arrow_shape, axis_colors, center_square,
+    dashed_outline, handle_dot, is_lit, move_handles, paint_ring, ring_open,
 };
 use crate::move_on_model::MoveOnModel;
-use crate::projection_gizmo::{Gizmo, dragging};
-use crate::theme::{AXIS_COLORS, SHAFT_HALO, SHAFT_HALO_EXTRA_WIDTH, SHAFT_WIDTH, Tokens};
+use crate::projection_gizmo::Gizmo;
+use crate::theme::{SHAFT_HALO_EXTRA_WIDTH, SHAFT_WIDTH};
 use crate::viewport::{project, view_ray};
 
 mod round_grab;
@@ -55,8 +60,6 @@ pub(crate) const BOX_REACH: f32 = 1.08;
 pub(crate) const SPHERE_REACH: f32 = 1.2;
 pub(crate) const CYLINDER_REACH: f32 = 1.1;
 pub(crate) const CYLINDER_HEIGHT: f32 = 1.15;
-/// The size dots' radius (points)
-const SIZE_DOT: f32 = 7.0;
 /// A size double arrow's half length, tip to middle, and its heads' length and half width (points)
 const SIZE_ARROW: f32 = 12.0;
 const SIZE_ARROW_HEAD: f32 = 7.0;
@@ -72,8 +75,8 @@ const BOX_AXIS_BITS: [usize; 3] = [1, 2, 4];
 const STEP_PROBE_RADII: f32 = 0.5;
 
 impl RoundGizmo {
-    /// The projector of the selected tri-planar, spherical or cylindrical fill
-    pub(crate) fn of(app: &TextureCraftApp, rect: Rect) -> Option<RoundGizmo> {
+    /// The projector of the selected tri-planar, spherical or cylindrical fill, on the canvas `rect`
+    fn shown(app: &TextureCraftApp, rect: Rect) -> Option<RoundGizmo> {
         if app.ui.mode != crate::state::Mode::Painting {
             return None;
         }
@@ -247,7 +250,7 @@ impl RoundGizmo {
 
     /// The command that slides the projector as its centre square does
     pub(crate) fn slid(&self, app: &TextureCraftApp, rect: Rect, from: Pos2, to: Pos2) -> Option<(&'static str, Value)> {
-        self.edit(app, rect, RoundGrab::Slide, from, to)
+        Some((self.command, self.params(app, rect, RoundGrab::Slide, from, to)?))
     }
 
     /// The `layer.fill.projection` params a drag of `grab` from `from` to `to` sets; only a size handle sets the scale, so a mirrored axis keeps its sign through a slide or turn
@@ -284,6 +287,12 @@ impl RoundGizmo {
 
         // The centre stays where it was put: the offset follows the turn and scale
         let local = turn.transpose() * ((center - self.mesh_center) / self.radius) / stretch;
+        self.projector_params(turn, stretch, local, matches!(grab, RoundGrab::Size(_)))
+    }
+
+    /// The `layer.fill.projection` params of a projector turned by `turn`, scaled by `stretch` and centred on `local`
+    /// (in its units); the scale only `with_scale`, so a mirrored axis keeps its sign through a slide or turn
+    fn projector_params(&self, turn: Mat3, stretch: Vec3, local: Vec3, with_scale: bool) -> Option<Value> {
         let offset = -local * self.offset_per_local;
         let (z, y, x) = Quat::from_mat3(&turn).to_euler(EulerRot::ZYX);
         let rotation = [x, y, z].map(f32::to_degrees);
@@ -295,7 +304,7 @@ impl RoundGizmo {
         let mut params = self.target.target();
         params["offset"] = json!(offset.to_array());
         params["projectorRotation"] = json!(rotation);
-        if matches!(grab, RoundGrab::Size(_)) {
+        if with_scale {
             params["projectorScale"] = json!(stretch.to_array());
         }
         Some(params)
@@ -305,48 +314,82 @@ impl RoundGizmo {
 impl Gizmo for RoundGizmo {
     type Grab = RoundGrab;
 
-    fn drag_id() -> egui::Id {
-        egui::Id::unique("tc_round_drag")
+    fn of(app: &TextureCraftApp, space: &CanvasSpace) -> Option<RoundGizmo> {
+        RoundGizmo::shown(app, space.view.rect)
     }
 
-    /// The handle under screen point `p`: the nearest one within reach (where rings cross, the nearest ring)
-    fn grab(&self, at: Pos2) -> Option<RoundGrab> {
-        let mut handles = vec![(RoundGrab::Slide, center_distance(self.center, at))];
-        handles.extend((0..3).filter_map(|axis| Some((RoundGrab::Axis(axis), arrow_distance(at, self.center, self.arrows[axis]?)))));
-        handles.extend(self.sizes.iter().map(|size| (RoundGrab::Size(size.axes), size.distance(at))));
-        let distance = |ring: &Vec<Pos2>| ring.windows(2).map(|pair| distance_to_segment(at, pair[0], pair[1])).fold(f32::INFINITY, f32::min);
-        handles.extend((0..3).map(|axis| (RoundGrab::Ring(axis), distance(&self.rings[axis]))));
-        nearest(handles)
+    /// The centre square, the arrows, the size handles and the rings that are not seen edge on; where rings cross, the one whose centre is nearer
+    fn handles(&self) -> Vec<(RoundGrab, HitShape, HitPriority)> {
+        let mut handles = vec![(RoundGrab::Slide, center_square(self.center), DOT_RANK)];
+        handles.extend((0..3).filter_map(|axis| Some((RoundGrab::Axis(axis), arrow_shape(self.center, self.arrows[axis]?), ARROW_RANK))));
+        handles.extend(self.sizes.iter().map(|size| (RoundGrab::Size(size.axes), size.hit_shape(), DOT_RANK)));
+        handles.extend(
+            self.rings
+                .iter()
+                .enumerate()
+                .filter(|(_, ring)| !ring.is_empty())
+                .map(|(axis, ring)| (RoundGrab::Ring(axis), HitShape::polyline_within(ring.clone(), false, GRAB), RING_RANK)),
+        );
+        handles
     }
 
     fn same_projection(&self, other: &RoundGizmo) -> bool {
         self.target == other.target && self.command == other.command && self.shape == other.shape
     }
 
-    fn edit(&self, app: &TextureCraftApp, rect: Rect, grab: RoundGrab, from: Pos2, to: Pos2) -> Option<(&'static str, Value)> {
-        Some((self.command, self.params(app, rect, grab, from, to)?))
+    /// The command and params a drag of `grab` from `from` to `to` runs; a projector has no snapping, so `mods` change nothing
+    fn edit(&self, app: &TextureCraftApp, space: &CanvasSpace, grab: RoundGrab, from: Pos2, to: Pos2, _mods: Mods) -> Option<(&'static str, Value)> {
+        Some((self.command, self.params(app, space.view.rect, grab, from, to)?))
+    }
+
+    /// The projector as the drag found it: its own centre, turn and scale
+    fn restore(&self, _app: &TextureCraftApp) -> Vec<(&'static str, Value)> {
+        self.projector_params(self.turn, self.stretch, self.local, true).map(|params| (self.command, params)).into_iter().collect()
     }
 
     /// A size handle's resize cursor runs along its arrow
-    fn cursor(&self, grab: RoundGrab, dragging: bool) -> egui::CursorIcon {
+    fn cursor(&self, grab: RoundGrab, dragging: bool) -> CursorIcon {
         match grab {
-            RoundGrab::Slide if dragging => egui::CursorIcon::Grabbing,
-            RoundGrab::Slide => egui::CursorIcon::Grab,
-            RoundGrab::Axis(_) | RoundGrab::Ring(_) => egui::CursorIcon::Move,
-            RoundGrab::Size(axes) => self.sizes.iter().find(|size| size.axes == axes).map_or(egui::CursorIcon::ResizeNeSw, SizeHandle::cursor),
+            RoundGrab::Slide if dragging => CursorIcon::Grabbing,
+            RoundGrab::Slide => CursorIcon::Grab,
+            RoundGrab::Axis(_) | RoundGrab::Ring(_) => CursorIcon::Move,
+            RoundGrab::Size(axes) => self.sizes.iter().find(|size| size.axes == axes).map_or(CursorIcon::ResizeNeSw, SizeHandle::cursor),
         }
+    }
+
+    /// The dashed shape, the rings, the size handles, then the centre square with its arrows; `state_of` is each handle's own state from the pointer over it or dragging it
+    fn paint(&self, draw: &Draw<'_>, style: &StyleCx<'_>, state_of: impl Fn(RoundGrab) -> StateSet) {
+        for line in &self.outline {
+            dashed_outline(draw, style, line);
+        }
+        let colors = axis_colors(style);
+        for (axis, ring) in self.rings.iter().enumerate().filter(|(_, ring)| !ring.is_empty()) {
+            paint_ring(draw, style, ring, colors[axis], &state_of(RoundGrab::Ring(axis)));
+        }
+        for size in &self.sizes {
+            let state = state_of(RoundGrab::Size(size.axes));
+            match size.along {
+                Some(along) => size_arrow(draw, style, size.at, along, &state),
+                None => handle_dot(draw, style, size.at, &state),
+            }
+        }
+        move_handles(draw, style, self.center, self.arrows, |axis| state_of(RoundGrab::Axis(axis)), &state_of(RoundGrab::Slide));
     }
 }
 
-/// A size handle that stretches one way: a double arrow through `at` along `along`, `fill` over a dark halo like the axis arrows
-fn size_arrow(painter: &egui::Painter, at: Pos2, along: egui::Vec2, fill: Color32) {
+/// A size handle that stretches one way: a double arrow through `at` along `along` in the handle fill (lit: the accent), over the overlay halo like the axis arrows
+fn size_arrow(draw: &Draw<'_>, style: &StyleCx<'_>, at: Pos2, along: egui::Vec2, state: &StateSet) {
+    let colors = &style.tokens.color;
+    let fill = style.color(if is_lit(state) { colors.accent.indicator_hover } else { colors.overlay.handle_fill });
     let side = along.rot90() * SIZE_ARROW_HEAD_HALF_WIDTH;
-    let shaft = [at - along * (SIZE_ARROW - SIZE_ARROW_HEAD), at + along * (SIZE_ARROW - SIZE_ARROW_HEAD)];
-    painter.line_segment(shaft, Stroke::new(SHAFT_WIDTH + SHAFT_HALO_EXTRA_WIDTH, SHAFT_HALO));
-    painter.line_segment(shaft, Stroke::new(SHAFT_WIDTH, fill));
+    let shaft = PaintShape::Path(vec![at - along * (SIZE_ARROW - SIZE_ARROW_HEAD), at + along * (SIZE_ARROW - SIZE_ARROW_HEAD)]);
+    draw.stroke(&shaft, DataWidth::points(SHAFT_WIDTH + SHAFT_HALO_EXTRA_WIDTH), style.color(colors.overlay.halo));
+    draw.stroke(&shaft, DataWidth::points(SHAFT_WIDTH), fill);
     for direction in [along, -along] {
         let base = at + direction * (SIZE_ARROW - SIZE_ARROW_HEAD);
-        painter.add(egui::Shape::convex_polygon(vec![at + direction * SIZE_ARROW, base + side, base - side], fill, HANDLE_EDGE));
+        let head = PaintShape::Polygon(vec![at + direction * SIZE_ARROW, base + side, base - side]);
+        draw.fill(&head, fill);
+        draw.stroke(&head, StrokeWidth::Thin, style.color(colors.overlay.handle_stroke));
     }
 }
 
@@ -396,34 +439,6 @@ fn on_view_plane(app: &TextureCraftApp, rect: Rect, origin: Vec3, forward: Vec3,
     hit.is_finite().then_some(hit)
 }
 
-/// The projector over the 3D view: dashed shape, rings, arrows, centre square and dots, the handle under the pointer lit
-pub(crate) fn overlay(app: &TextureCraftApp, ui: &Ui, rect: Rect, gizmo: &RoundGizmo) {
-    let tokens = Tokens::get(ui.ctx());
-    let painter = ui.painter_at(rect);
-    let active = dragging::<RoundGizmo>(ui.ctx()).map(|drag| drag.grab);
-
-    // A held Move on model button lights none
-    let hovered = ui.ctx().pointer_hover_pos().filter(|hover| rect.contains(*hover) && app.moving_on_model.is_none()).and_then(|hover| gizmo.grab(hover));
-    let lit = |grab: RoundGrab| active == Some(grab) || (active.is_none() && hovered == Some(grab));
-    let fill = |grab: RoundGrab| if lit(grab) { tokens.viewport_accent } else { Color32::WHITE };
-    let axis_color = |axis: usize, grab: RoundGrab| if lit(grab) { tokens.viewport_accent } else { AXIS_COLORS[axis] };
-    for line in &gizmo.outline {
-        dashed_outline(&painter, line);
-    }
-    for (axis, ring) in gizmo.rings.iter().enumerate() {
-        painter.add(egui::Shape::line(ring.clone(), Stroke::new(SHAFT_WIDTH + SHAFT_HALO_EXTRA_WIDTH, SHAFT_HALO)));
-        painter.add(egui::Shape::line(ring.clone(), Stroke::new(SHAFT_WIDTH, axis_color(axis, RoundGrab::Ring(axis)))));
-    }
-    for size in &gizmo.sizes {
-        let color = fill(RoundGrab::Size(size.axes));
-        match size.along {
-            Some(along) => size_arrow(&painter, size.at, along, color),
-            None => handle_dot(&painter, size.at, SIZE_DOT, color),
-        }
-    }
-    move_handles(&painter, gizmo.center, gizmo.arrows, |axis| axis_color(axis, RoundGrab::Axis(axis)), fill(RoundGrab::Slide));
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use egui::{Modifiers, PointerButton, vec2};
@@ -431,10 +446,10 @@ pub(crate) mod tests {
     use texturecraft_engine::core::{Fill, LayerId, LayerKind, Projection, Projector};
 
     use super::*;
-    use crate::frame_gizmo::tests::{ball_app, drag, drag_frames, fill_app, fill_app_with, panel_xyz, press_and_move, projection};
+    use crate::frame_gizmo::tests::{ball_app, drag, drag_frames, fill_app, fill_app_with, grab_at, panel_xyz, press_and_move, projection, scene_space};
 
     fn gizmo(harness: &egui_kittest::Harness<'_, TextureCraftApp>) -> RoundGizmo {
-        RoundGizmo::of(harness.state(), harness.state().viewport_rect).unwrap()
+        RoundGizmo::shown(harness.state(), harness.state().viewport_rect).unwrap()
     }
 
     fn projector_and_offset(projection: &Projection) -> (Projector, [f32; 3]) {
@@ -453,7 +468,7 @@ pub(crate) mod tests {
         let app = harness.state();
         let narrow_view = Rect::from_center_size(app.viewport_rect.center(), vec2(SIZE_ARROW, app.viewport_rect.height()));
 
-        let projector = RoundGizmo::of(app, narrow_view).expect("spherical projector in the narrow view");
+        let projector = RoundGizmo::shown(app, narrow_view).expect("spherical projector in the narrow view");
 
         assert!(projector.sizes.iter().any(|handle| narrow_view.contains(handle.at)));
     }
@@ -485,12 +500,12 @@ pub(crate) mod tests {
         let effect_id = effect["effect"].as_u64().unwrap();
         let view = app.viewport_rect;
 
-        assert!(RoundGizmo::of(app, view).is_some());
+        assert!(RoundGizmo::shown(app, view).is_some());
 
         let selection = texturecraft_engine::execute(&mut app.session, "layer.select", &json!({"layer": other_layer.0, "target": effect_id}));
 
         assert!(selection.is_err());
-        assert!(RoundGizmo::of(app, view).is_none());
+        assert!(RoundGizmo::shown(app, view).is_none());
     }
 
     #[test]
@@ -513,7 +528,7 @@ pub(crate) mod tests {
             assert_eq!(shown.sizes.len(), size_handles, "{kind}: size handles {:?}", shown.sizes);
         }
         let (harness, _) = fill_app("planar");
-        assert!(RoundGizmo::of(harness.state(), harness.state().viewport_rect).is_none(), "planar projections show their frame instead");
+        assert!(RoundGizmo::shown(harness.state(), harness.state().viewport_rect).is_none(), "planar projections show their frame instead");
     }
 
     #[test]
@@ -551,7 +566,7 @@ pub(crate) mod tests {
         let clear = |p: &&Pos2| moved.rings[..2].iter().flatten().map(|other| other.distance(**p)).fold(f32::INFINITY, f32::min);
         let on_ring = *moved.rings[2].iter().max_by(|a, b| clear(a).total_cmp(&clear(b))).unwrap();
 
-        assert_eq!(moved.grab(on_ring), Some(RoundGrab::Ring(2)));
+        assert_eq!(grab_at(&moved, on_ring), Some(RoundGrab::Ring(2)));
 
         drag(&mut harness, on_ring, moved.center + (on_ring - moved.center).rot90(), Modifiers::NONE);
         let (turned, _) = projector_and_offset(&projection(&harness, layer));
@@ -561,7 +576,7 @@ pub(crate) mod tests {
         let scaling = gizmo(&harness);
         let dot = scaling.sizes.iter().find(|size| size.axes == [true; 3]).expect("the even-scale dot").at;
         let center = scaling.center;
-        assert_eq!(gizmo(&harness).grab(dot), Some(RoundGrab::Size([true; 3])));
+        assert_eq!(grab_at(&gizmo(&harness), dot), Some(RoundGrab::Size([true; 3])));
 
         drag(&mut harness, dot, center + (dot - center) * 1.5, Modifiers::NONE);
         let (scaled, _) = projector_and_offset(&projection(&harness, layer));
@@ -582,7 +597,7 @@ pub(crate) mod tests {
 
         let along = along.expect("the height handle is a double arrow");
         assert!(along.y.abs() > 0.99, "drawn upright, along the upright axis: {along:?}");
-        assert_eq!(cylinder.cursor(RoundGrab::Size(axes), false), egui::CursorIcon::ResizeVertical);
+        assert_eq!(cylinder.cursor(RoundGrab::Size(axes), false), craft::behavior::CursorIcon::ResizeVertical);
 
         drag(&mut harness, top, cylinder.center + (top - cylinder.center) * 0.5, Modifiers::NONE);
         let (projector, _) = projector_and_offset(&projection(&harness, layer));
@@ -640,7 +655,7 @@ pub(crate) mod tests {
 
     /// Whether a projector drag is under way
     fn round_dragging(harness: &egui_kittest::Harness<'_, TextureCraftApp>) -> bool {
-        dragging::<RoundGizmo>(&harness.ctx).is_some()
+        crate::frame_gizmo::tests::frame_dragging(harness)
     }
 
     /// Losing the focus mid-drag (Alt+Tab) ends a projector drag as a release does: one undo step, and moves after it (egui still has the button down) leave the projector alone
@@ -681,12 +696,17 @@ pub(crate) mod tests {
         let slid = projection(&harness, layer);
         let camera = harness.state().session.camera;
 
-        harness.event_modifiers(egui::Event::PointerMoved(to + vec2(20.0, 0.0)), Modifiers::ALT);
-        harness.run_steps(1);
+        // Alt stays down: the camera takes the press over one pass after the gizmo lets it go
+        harness.event(egui::Event::ModifiersChanged(Modifiers::ALT));
+        for step in 1..=3 {
+            harness.event(egui::Event::PointerMoved(to + vec2(20.0, 0.0) * step as f32));
+            harness.run_steps(1);
+        }
 
         assert_ne!(harness.state().session.camera, camera, "Alt turns the camera");
         assert!(!round_dragging(&harness), "and ends the projector drag");
 
+        harness.event(egui::Event::ModifiersChanged(Modifiers::NONE));
         for step in 2..=4 {
             harness.event(egui::Event::PointerMoved(to + vec2(20.0, 5.0) * step as f32));
             harness.run_steps(1);
@@ -714,7 +734,7 @@ pub(crate) mod tests {
         assert!(front.rings[1..].iter().all(|ring| !ring.is_empty()), "the Y and Z rings show");
 
         let on_the_line = front.center + vec2(0.0, 40.0);
-        assert_ne!(front.grab(on_the_line), Some(RoundGrab::Ring(0)), "a press where its line would be does not grab it");
+        assert_ne!(grab_at(&front, on_the_line), Some(RoundGrab::Ring(0)), "a press where its line would be does not grab it");
 
         harness.state_mut().session.camera.yaw = 0.5;
         harness.run_steps(2);
@@ -746,11 +766,11 @@ pub(crate) mod tests {
     pub(crate) fn on_the_model_off_the_handles(harness: &egui_kittest::Harness<'_, TextureCraftApp>) -> Pos2 {
         let app = harness.state();
         let rect = app.viewport_rect;
-        let round = RoundGizmo::of(app, rect);
-        let frame = crate::frame_gizmo::FrameGizmo::of(app, rect);
+        let round = RoundGizmo::shown(app, rect);
+        let frame = crate::frame_gizmo::FrameGizmo::of(app, &scene_space(harness));
         let clear = |p: Pos2| {
-            round.as_ref().is_none_or(|gizmo| gizmo.grab(p).is_none())
-                && frame.as_ref().is_none_or(|gizmo| gizmo.grab(p).is_none())
+            round.as_ref().is_none_or(|gizmo| grab_at(gizmo, p).is_none())
+                && frame.as_ref().is_none_or(|gizmo| grab_at(gizmo, p).is_none())
                 && app.session.pick(texturecraft_engine::geom::glam::Vec2::new(p.x - rect.left(), p.y - rect.top()), app.session.viewport).is_some()
         };
         (1..12)
@@ -775,9 +795,9 @@ pub(crate) mod tests {
             assert_eq!(effect_projection(&harness, effect), before, "{kind}: a drag off the handles leaves the projection alone");
             assert_eq!(harness.state().session.history_labels().len(), steps, "{kind}: and adds no undo step");
 
-            let center = match RoundGizmo::of(harness.state(), rect) {
+            let center = match RoundGizmo::shown(harness.state(), rect) {
                 Some(round) => round.center,
-                None => crate::frame_gizmo::FrameGizmo::of(harness.state(), rect).unwrap_or_else(|| panic!("{kind}: a gizmo shows")).center,
+                None => crate::frame_gizmo::FrameGizmo::of(harness.state(), &scene_space(&harness)).unwrap_or_else(|| panic!("{kind}: a gizmo shows")).center,
             };
             drag(&mut harness, center, center + vec2(0.0, -30.0), Modifiers::NONE);
 
@@ -796,7 +816,7 @@ pub(crate) mod tests {
         assert_eq!(start.sizes.len(), 1, "one dot: {:?}", start.sizes);
 
         let dot = start.sizes[0].at;
-        assert_eq!(start.grab(dot), Some(RoundGrab::Size([true; 3])));
+        assert_eq!(grab_at(&start, dot), Some(RoundGrab::Size([true; 3])));
 
         drag(&mut harness, dot, start.center + (dot - start.center) * 1.4, Modifiers::NONE);
         let (scaled, _) = projector_and_offset(&projection(&harness, layer));
@@ -814,7 +834,7 @@ pub(crate) mod tests {
         let across = *box_gizmo.sizes.iter().find(|size| size.axes == [true, false, false]).expect("an X face arrow");
         assert!(across.along.is_some_and(|along| along.x.abs() > 0.95), "it points across: {across:?}");
         assert_eq!(
-            box_gizmo.grab(across.at + across.along.unwrap_or_default() * (SIZE_ARROW - 1.0)),
+            grab_at(&box_gizmo, across.at + across.along.unwrap_or_default() * (SIZE_ARROW - 1.0)),
             Some(RoundGrab::Size([true, false, false])),
             "grabbed from its tip"
         );
@@ -918,33 +938,6 @@ pub(crate) mod tests {
         harness.run_steps(2);
     }
 
-    /// A plain left press on the projector's handle while a colour picker is open only closes the picker: no stroke, no slide, and the press after it works again
-    #[test]
-    fn a_press_that_closes_the_colour_picker_neither_paints_nor_slides() {
-        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (mut harness, layer) = fill_app("triplanar");
-        let before = projection(&harness, layer);
-        let from = gizmo(&harness).center;
-        harness.get_by_role_and_label(egui::Role::Tab, "Material").click();
-        harness.run_steps(25);
-        harness.get_by_role_and_label(egui::Role::Button, "Base color").click();
-        harness.run_steps(2);
-
-        assert!(crate::color_picker::open_window(&harness.ctx).is_some(), "the picker is open");
-
-        let steps = harness.state().session.history_labels().len();
-
-        drag(&mut harness, from, from + vec2(40.0, 0.0), Modifiers::NONE);
-
-        assert!(crate::color_picker::open_window(&harness.ctx).is_none(), "the press closed the picker");
-        assert_eq!(projection(&harness, layer), before, "and slid nothing");
-        assert_eq!(harness.state().session.history_labels().len(), steps, "nor made an undo step");
-
-        drag(&mut harness, from, from + vec2(40.0, 0.0), Modifiers::NONE);
-
-        assert_ne!(projection(&harness, layer), before, "the next press slides again");
-    }
-
     /// A tri-planar fill selected while the quick mask is edited with the Paint tool: brushes act and the projector shows
     fn quick_mask_paint_app() -> (egui_kittest::Harness<'static, TextureCraftApp>, LayerId) {
         let (mut harness, layer) = fill_app("triplanar");
@@ -974,6 +967,92 @@ pub(crate) mod tests {
         assert_eq!(projection(&harness, layer), before, "and leaves the projection");
     }
 
+    /// Whether a colour bar's popover is open: its hex field shows
+    fn picker_open(harness: &egui_kittest::Harness<'_, TextureCraftApp>) -> bool {
+        harness.query_by_role_and_label(egui::accesskit::Role::TextInput, "Hex color").is_some()
+    }
+
+    /// Opens the Base color bar's popover from the Material section
+    fn open_base_color(harness: &mut egui_kittest::Harness<'_, TextureCraftApp>) {
+        harness.get_by_role_and_label(egui::accesskit::Role::ColorWell, "Base color").click();
+        harness.run_steps(2);
+        assert!(picker_open(harness), "the colour popover is open");
+    }
+
+    /// A plain press on the projector's handle or on the model while a colour popover is open only closes the popover:
+    /// no dab, no slide, no undo step. An Alt drag keeps it open and turns the camera, and with the popover closed the
+    /// handle slides again (L-149)
+    #[test]
+    fn a_press_that_closes_the_colour_picker_neither_paints_nor_slides() {
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut harness, layer) = quick_mask_paint_app();
+        let before = projection(&harness, layer);
+        let model = on_the_model_off_the_handles(&harness);
+        harness.get_by_role_and_label(egui::accesskit::Role::Tab, "Material").click();
+        harness.run_steps(25);
+        open_base_color(&mut harness);
+        let steps = harness.state().session.history_labels().len();
+        let painted = harness.state().session.quick_mask.revision;
+
+        // Alt on the model is the view's: the camera turns and the popover stays
+        let camera = harness.state().session.camera;
+        drag(&mut harness, model, model + vec2(40.0, 0.0), Modifiers::ALT);
+        harness.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+        harness.run_steps(2);
+        assert!(picker_open(&harness), "an Alt drag keeps the popover open");
+        assert_ne!(harness.state().session.camera, camera, "and turns the camera");
+        let model = on_the_model_off_the_handles(&harness);
+        let center = gizmo(&harness).center;
+
+        // A press on the handle only closes it
+        drag(&mut harness, center, center + vec2(40.0, 0.0), Modifiers::NONE);
+        assert!(!picker_open(&harness), "the press on the handle closed the popover");
+        assert_eq!(projection(&harness, layer), before, "and slid nothing");
+        assert_eq!(harness.state().session.quick_mask.revision, painted, "nor painted");
+        assert_eq!(harness.state().session.history_labels().len(), steps, "nor made an undo step");
+
+        // A press on the model only closes it
+        open_base_color(&mut harness);
+        drag(&mut harness, model, model + vec2(30.0, 0.0), Modifiers::NONE);
+        assert!(!picker_open(&harness), "the press on the model closed the popover");
+        assert_eq!(harness.state().session.quick_mask.revision, painted, "and painted no stroke");
+        assert_eq!(harness.state().session.history_labels().len(), steps, "nor made an undo step");
+
+        // With the popover closed the handle slides again
+        drag(&mut harness, center, center + vec2(40.0, 0.0), Modifiers::NONE);
+        assert_ne!(projection(&harness, layer), before, "the next press slides again");
+    }
+
+    /// While a dropped image's channel menu waits, the next press is the menu's: the handles stand aside, so the pointer
+    /// over one shows no handle cursor, and once the menu is gone they take it again (L-153)
+    #[test]
+    fn handles_stand_aside_while_a_dropped_images_menu_waits() {
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut harness, _) = fill_app("triplanar");
+        let center = gizmo(&harness).center;
+        let app = harness.state_mut();
+        let view = app.viewport_rect;
+        app.decal_drop = Some(crate::decal_drop::DecalDrop {
+            image: "decal.png".to_owned(),
+            texture_set: app.session.ts(),
+            view_position: vec2(20.0, 20.0),
+            view_size: view.size(),
+            camera: app.session.camera,
+            screen_position: view.left_top() + vec2(20.0, 20.0),
+        });
+        harness.hover_at(center);
+        harness.run_steps(2);
+
+        assert!(harness.state().decal_drop.is_some(), "the menu waits");
+        assert_ne!(harness.output().platform_output.cursor_icon, egui::CursorIcon::Grab, "the centre square does not offer its slide");
+
+        harness.state_mut().decal_drop = None;
+        harness.event(egui::Event::PointerMoved(center + vec2(1.0, 0.0)));
+        harness.run_steps(2);
+
+        assert_eq!(harness.output().platform_output.cursor_icon, egui::CursorIcon::Grab, "with the menu gone it does");
+    }
+
     /// A press on a handle's edge that drifts just off it before release (still a click) is the handle's: it paints no dab
     #[test]
     fn a_click_that_drifts_off_a_handle_paints_nothing() {
@@ -994,9 +1073,9 @@ pub(crate) mod tests {
         let (edge, off) = (0..16)
             .filter_map(|step| {
                 let toward = egui::Vec2::angled(step as f32 / 16.0 * std::f32::consts::TAU);
-                let edge = (0..200).map(|half| shown.center + toward * (half as f32 * 0.5)).take_while(|p| shown.grab(*p).is_some()).last()?;
+                let edge = (0..200).map(|half| shown.center + toward * (half as f32 * 0.5)).take_while(|p| grab_at(&shown, *p).is_some()).last()?;
                 let off = edge + toward * drift;
-                (shown.grab(off).is_none() && on_model(off)).then_some((edge, off))
+                (grab_at(&shown, off).is_none() && on_model(off)).then_some((edge, off))
             })
             .next()
             .expect("a handle edge on the model");
@@ -1035,7 +1114,7 @@ pub(crate) mod tests {
         let across = [true, true, false];
         let dot = end_on.sizes.iter().find(|size| size.axes == across).unwrap_or_else(|| panic!("the across dot: {:?}", end_on.sizes)).at;
 
-        assert_eq!(end_on.grab(dot), Some(RoundGrab::Size(across)));
+        assert_eq!(grab_at(&end_on, dot), Some(RoundGrab::Size(across)));
 
         drag(&mut harness, dot, end_on.center + (dot - end_on.center) * 1.5, Modifiers::NONE);
         let (projector, _) = projector_and_offset(&projection(&harness, layer));

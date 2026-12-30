@@ -3,6 +3,7 @@
 
 mod add_mask_items;
 mod auto_rebake;
+mod autosaves;
 mod bake;
 mod bake_checks;
 mod bake_log;
@@ -55,6 +56,7 @@ mod gradient_map;
 mod high_poly_missed;
 mod instances;
 mod ior_specular;
+mod lasso_fill;
 mod layer_multi_select;
 mod layer_pick;
 mod mask_clipboard;
@@ -74,6 +76,7 @@ mod perf;
 mod polygon_fill;
 mod project_recovery;
 mod rebuilt_uv_layout;
+mod red_paint;
 mod rename_project;
 mod resource_updater;
 mod resources_used;

@@ -10,7 +10,7 @@ const RES: u32 = 128;
 
 /// The UDIM plane (tile 1001 at x < 0, 1002 at x > 0) seen from above.
 fn session() -> Session {
-    let mut s = Session::new_project("t", primitives::udim_plane(), "builtin:udim_plane", None, RES).unwrap();
+    let mut s = Session::new_project("t", primitives::udim_plane().unwrap(), "builtin:udim_plane", None, RES).unwrap();
     s.viewport = Vec2::new(400.0, 400.0);
     s.camera.yaw = 0.0;
     s.camera.pitch = 1.3;

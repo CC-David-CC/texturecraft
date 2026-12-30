@@ -1,18 +1,19 @@
 //! One integration-test executable avoids linking the same dependencies for every feature.
-//! Keep feature tests in their own modules; the standalone ui_snapshots.rs target remains available.
+//! Keep feature tests in their own modules.
 
 mod agent_requests;
 mod alpha_parameters;
 mod alpha_slot;
 mod anchor_point;
+mod app_smoke;
 mod auto_rebake;
 mod bake_job_mesh;
 mod bake_live_preview;
-mod bake_map_rows;
 mod bake_mode;
 mod bake_presets;
 mod bake_preview;
 mod bake_reset_menus;
+mod bake_set_selection;
 mod bake_sync;
 mod baking_log;
 mod brush_cursor_2d;
@@ -21,10 +22,9 @@ mod brush_section_reset;
 mod camera_views;
 mod clone_source_view;
 mod close_unsaved;
-mod color_picker;
 mod color_selection_editor;
 mod compare_mask_rows;
-mod curvature_generator;
+mod control_states;
 mod display_environment;
 mod display_panel;
 mod display_post_effects;
@@ -37,7 +37,6 @@ mod export_map_overrides;
 mod export_materialx;
 mod export_overrides;
 mod export_progress;
-mod export_reference_texts;
 mod export_settings;
 mod export_shader_parameters;
 mod export_template_guards;
@@ -58,7 +57,6 @@ mod generator_picker;
 mod help_menu_664;
 mod high_poly_loading;
 mod history_panel;
-mod i18n_build;
 mod import_resources;
 mod inactive_set_hint;
 mod instance_properties;
@@ -69,41 +67,40 @@ mod layer_rename;
 mod layer_toolbar;
 mod layers_panel;
 mod levels_editor;
-mod library_theme;
 mod list_panels;
 mod log_panel_680;
 mod mask_export;
 mod mask_fill_rows;
 mod mask_paint_grayscale;
 mod mask_value_swap;
+mod menu_states;
+mod modal_dialogs;
 mod named_layouts;
 mod nav_buttons;
 mod new_project_baked_maps;
 mod new_project_window;
 mod output_templates;
-mod paint_hint_lines;
 mod paint_tool_tabs;
 mod panel_header;
 mod path_in_view;
-mod path_list;
+mod pbr_import;
 mod pen_pressure;
 mod polygon_fill;
 mod popup_press_close;
 mod project_config;
+mod project_loading;
+mod projection_gizmo_cancel;
 mod properties_lists;
-mod properties_min_width;
 mod properties_popup;
 mod properties_scroll;
 mod rail;
-mod reference_order;
 mod rename_anchor;
+mod render_placeholder;
 mod reset_ui;
 mod resources_updater;
 mod sample_project;
 mod settings_window;
 mod shader_panel;
-mod shelf_click;
-mod shelf_drag_ghost;
 mod shelf_drop;
 mod shelf_hover_preview;
 mod shelf_menu;
@@ -115,9 +112,7 @@ mod shift_lines_3d;
 mod shortcut_keys;
 mod shortcut_list;
 mod side_panels;
-mod size_pressure;
 mod skew_paint;
-mod smudge_channels;
 mod snapped_lines;
 mod source_picker;
 mod split_divider;
@@ -126,6 +121,7 @@ mod template_invert;
 mod templates_681;
 mod tool_availability;
 mod tool_material;
+mod tool_page_edits;
 mod tool_settings_saved;
 mod toolbar;
 mod user_smart_mask;
@@ -134,6 +130,7 @@ mod view2d_tiles;
 mod view_mode_picker;
 mod viewport_focus;
 mod window_menu_684;
+mod zoom_axis;
 
 mod filter_card;
 mod filter_colour;
@@ -154,9 +151,64 @@ mod tile_generator_panel;
 #[path = "../../src/ui_state_store/memory_storage.rs"]
 mod memory_storage;
 
+use craft::theme::variant::Tone;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use texturecraft_ui_egui::TextureCraftApp;
+
+/// The notices the window shows now, oldest first: each message and whether it reports a failure. Read after a step,
+/// so the pass that posted them has run.
+pub(crate) fn notices(h: &Harness<'_, TextureCraftApp>) -> Vec<(String, bool)> {
+    craft::ui::runtime::toast::snapshot(&h.ctx)
+        .into_iter()
+        .map(|(_, card)| {
+            // The notice center puts a posted notice's text in the title
+            let text = card.toast.title.as_ref().unwrap_or(&card.toast.message).as_str().to_owned();
+            (text, card.toast.tone == Tone::Bad)
+        })
+        .collect()
+}
+
+/// The 2D view as its pane draws it now: the saved view, whose zoom is in fit units of whatever pane shows it, placed
+/// in the 2D canvas's rect. Its zoom is screen points per texel.
+pub(crate) fn uv_view_on_screen(h: &Harness<'_, TextureCraftApp>) -> craft::behavior::CanvasView {
+    let rect = h.get_by_role_and_label(egui::accesskit::Role::Canvas, "2D view").rect();
+    let app = h.state();
+    let atlas = app.session.doc.project.texture_sets[app.session.ts()].size();
+    app.ui.uv_view.into_view(rect, atlas)
+}
+
+/// Whether a row's accessible name `label` is the row `name`: the name alone, or followed by the row's second line
+/// (a layer row's kind and effect count), which the list joins with ", "
+pub(crate) fn names_row(label: &str, name: &str) -> bool {
+    label.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with(", "))
+}
+
+/// The shown grid tile named `name`: the name alone, or followed by what its badges say (", Favorite"), which the
+/// grid joins with ", "
+pub(crate) fn query_shelf_tile<'h>(h: &'h Harness<'_, TextureCraftApp>, name: &'h str) -> Option<egui_kittest::Node<'h>> {
+    h.query_all(
+        egui_kittest::kittest::by()
+            .predicate(move |node| node.role() == egui::accesskit::Role::ListItem && node.label().is_some_and(|label| names_row(&label, name))),
+    )
+    .next()
+}
+
+/// [`query_shelf_tile`], which must be shown
+pub(crate) fn shelf_tile<'h>(h: &'h Harness<'_, TextureCraftApp>, name: &'h str) -> egui_kittest::Node<'h> {
+    query_shelf_tile(h, name).unwrap_or_else(|| panic!("no tile {name}"))
+}
+
+/// The Layers panel's row (a layer, a folder or an effect) named `name`: its tree item, not the label and eye cells
+/// that carry the same name
+pub(crate) fn layer_row<'h>(h: &'h Harness<'_, TextureCraftApp>, name: &'h str) -> egui_kittest::Node<'h> {
+    h.get_by(move |node| node.role() == egui::accesskit::Role::TreeItem && node.label().is_some_and(|label| names_row(&label, name)))
+}
+
+/// The Layers panel's row named `name`, `None` while no row shows it
+pub(crate) fn query_layer_row<'h>(h: &'h Harness<'_, TextureCraftApp>, name: &'h str) -> Option<egui_kittest::Node<'h>> {
+    h.query_by(move |node| node.role() == egui::accesskit::Role::TreeItem && node.label().is_some_and(|label| names_row(&label, name)))
+}
 
 /// Window of the Properties tests: tall enough that a whole sheet shows without scrolling
 const PROPERTIES_WINDOW: egui::Vec2 = egui::vec2(1600.0, 1400.0);
@@ -185,36 +237,6 @@ const REDRAW_FRAMES: usize = 4;
 
 /// One wheel notch over the view, in points
 const WHEEL_NOTCH: f32 = 60.0;
-
-/// How far left of a list's button a click lands, clear of the list and its popup
-const OUTSIDE_OFFSET: f32 = 400.0;
-
-/// A Properties list that `open` opens (returning its button's rect) leaves the view its wheel, and closes on Escape and on a click outside
-fn assert_list_leaves_the_wheel_and_closes(harness: &mut Harness<'_, TextureCraftApp>, open: impl Fn(&mut Harness<'_, TextureCraftApp>) -> egui::Rect) {
-    open(harness);
-    assert!(egui::Popup::is_any_open(&harness.ctx), "the list opens");
-    let distance = harness.state().session.camera.distance;
-    harness.hover_at(harness.state().viewport_rect.center());
-    harness.event(egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Point,
-        delta: egui::vec2(0.0, WHEEL_NOTCH),
-        phase: egui::TouchPhase::Move,
-        source: egui::MouseWheelSource::Wheel,
-        modifiers: egui::Modifiers::NONE,
-    });
-    harness.run_steps(REDRAW_FRAMES);
-    assert_ne!(harness.state().session.camera.distance, distance, "the wheel over the view zooms with the list open");
-
-    harness.key_press(egui::Key::Escape);
-    harness.run_steps(SETTLE_FRAMES);
-    assert!(!egui::Popup::is_any_open(&harness.ctx), "Escape closes the list");
-
-    let button = open(harness);
-    assert!(egui::Popup::is_any_open(&harness.ctx), "the list reopens before the outside click");
-
-    click_at(harness, egui::pos2(button.min.x - OUTSIDE_OFFSET, button.min.y));
-    assert!(!egui::Popup::is_any_open(&harness.ctx), "a click outside closes the list");
-}
 
 /// Maximum frames to wait for a test condition
 const STEP_UNTIL_FRAMES: usize = 4000;
@@ -245,19 +267,43 @@ fn click_at(harness: &mut Harness<'_, TextureCraftApp>, at: egui::Pos2) {
     harness.run_steps(SETTLE_FRAMES);
 }
 
+/// A double click at `at`: each click's press and release in one frame and the two clicks in consecutive frames, so
+/// they fall within the double-click time. `Harness::event` would run each queued event in a frame of its own, a whole
+/// step apart, which spreads two clicks past it.
+fn double_click_at(harness: &mut Harness<'_, TextureCraftApp>, at: egui::Pos2) {
+    harness.hover_at(at);
+    harness.run_steps(1);
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        harness.run_steps(1);
+    }
+    harness.run_steps(SETTLE_FRAMES);
+}
+
+/// Shows a panel of the dock's icon column (History, Log) in the column's flyout, as its Window ▸ Views item `view`
+/// does
+fn show_rail_panel(harness: &mut Harness<'_, TextureCraftApp>, view: &str, panel: texturecraft_ui_egui::docking::Panel) {
+    let ctx = harness.ctx.clone();
+    texturecraft_ui_egui::menus::invoke(harness.state_mut(), &ctx, view);
+    harness.run_steps(SETTLE_FRAMES);
+    assert_eq!(harness.state().ui.flyout, Some(panel), "{view} shows its panel in the flyout");
+}
+
+/// The Log's rows that show `line` ("[Source] message"): a row is named by its visible line, then the level the list adds
+fn log_rows<'h>(harness: &'h Harness<'_, TextureCraftApp>, line: &str) -> Vec<egui_kittest::Node<'h>> {
+    let named = format!("{line}, ");
+    harness.query_all(egui_kittest::kittest::by().predicate(move |node| node.label().is_some_and(|label| label.starts_with(&named)))).collect()
+}
+
 /// Clicks the middle of the widget with `role` and `label` through the pointer
 fn click_widget(harness: &mut Harness<'_, TextureCraftApp>, role: egui::Role, label: &str) {
     let at = harness.get_by_role_and_label(role, label).rect().center();
     click_at(harness, at);
-}
-
-/// The close button of a docked panel's tab `title`: in the tab's right half, on its row
-fn panel_close_button(harness: &Harness<'_, TextureCraftApp>, title: egui::Rect) -> egui::Rect {
-    harness
-        .get_all_by_role(egui::Role::Button)
-        .filter(|button| button.accesskit_node().label().is_some_and(|label| label.starts_with("Close ")))
-        .map(|button| button.rect())
-        .filter(|close| close.center().x > title.center().x && title.y_range().contains(close.center().y))
-        .min_by(|a, b| a.min.x.total_cmp(&b.min.x))
-        .expect("a close button right of the title")
 }

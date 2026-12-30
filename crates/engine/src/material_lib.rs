@@ -221,7 +221,8 @@ fn load(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         let set = s.ts();
         let resolution = s.doc.project.texture_set(set)?.resolution;
-        let (source, cooked) = crate::link_cmds::cook_link_file(source, resolution, s.baked(set).cloned(), s.link_memory_budget(), Arc::default())?;
+        let (source, cooked) =
+            crate::link_cmds::cook_link_file(source, resolution, s.baked(set).cloned(), s.link_memory_budget(), &std::sync::atomic::AtomicBool::new(false))?;
         s.add_cooked_material(&cooked, source.package, source.source_ext, place)?
     };
     Ok(json!({ "layer": id.0 }))

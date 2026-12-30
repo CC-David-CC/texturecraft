@@ -29,7 +29,7 @@ fn set_distinct(h: &mut Harness<'_, TextureCraftApp>, layer: LayerId) {
 
 fn menu_item(h: &mut Harness<'_, TextureCraftApp>, layer: LayerId, item: &str) {
     let name = h.state().session.doc.project.layers[&layer].name.clone();
-    h.get_by_label(&name).click_secondary();
+    super::layer_row(h, &name).click_secondary();
     h.run_steps(3);
     h.get_all_by_label("Blending options").last().unwrap().click();
     h.run_steps(3);
@@ -88,19 +88,6 @@ fn copy_from_one_layer_and_paste_into_another() {
 }
 
 #[test]
-fn paste_is_disabled_until_something_is_copied() {
-    let mut h = harness();
-    let layer = first_layer(&h);
-    let name = h.state().session.doc.project.layers[&layer].name.clone();
-    h.get_by_label(&name).click_secondary();
-    h.run_steps(3);
-    h.get_all_by_label("Blending options").last().unwrap().click();
-    h.run_steps(3);
-    assert!(h.get_all_by_label("Paste channel blending settings").last().unwrap().accesskit_node().is_disabled(), "nothing copied yet");
-    assert!(h.state().ui.blend_clipboard.is_none());
-}
-
-#[test]
 fn paste_keeps_a_disabled_channel_disabled() {
     let mut h = harness();
     let a = first_layer(&h);
@@ -112,4 +99,18 @@ fn paste_keeps_a_disabled_channel_disabled() {
     menu_item(&mut h, b, "Paste channel blending settings");
     assert!(!blending(&h, b).iter().any(|(c, _)| *c == Channel::Roughness));
     assert_eq!(blending(&h, b).iter().find(|(c, _)| *c == Channel::BaseColor).unwrap().1.mode, BlendMode::Multiply);
+}
+
+/// The layer menu's Paste channel blending settings is greyed while nothing has been copied
+#[test]
+fn paste_is_disabled_until_something_is_copied() {
+    let mut h = harness();
+    let layer = first_layer(&h);
+    let name = h.state().session.doc.project.layers[&layer].name.clone();
+    super::layer_row(&h, &name).click_secondary();
+    h.run_steps(3);
+    h.get_all_by_label("Blending options").last().unwrap().click();
+    h.run_steps(3);
+    assert!(h.get_all_by_label("Paste channel blending settings").last().unwrap().accesskit_node().is_disabled(), "nothing copied yet");
+    assert!(!h.get_all_by_label("Copy channel blending settings").last().unwrap().accesskit_node().is_disabled(), "copying is offered");
 }

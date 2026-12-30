@@ -10,12 +10,9 @@ pub struct ResourcesUpdater {
     pub status_filter: Option<ResourceStatus>,
     /// Shows only resources whose name contains this, ignoring case
     pub name_filter: String,
-    /// Top or Bottom asked the list to scroll to that end in the next frame
-    pub jump: Option<egui::Align>,
     /// The project that was open when this window opened
     pub project: u64,
-    /// When the rows were checked, in app seconds
-    pub(crate) checked_at: f64,
-    /// Whether a control of the window had the keyboard focus when it was last drawn (Escape then closes it)
-    pub(crate) had_keyboard: bool,
+    /// The pass clock of the last check; `None` right after a read, so the next pass stamps it
+    /// without reading the files again
+    pub(crate) checked_at: Option<f64>,
 }

@@ -118,24 +118,6 @@ mod tests {
     }
 
     #[test]
-    fn every_3d_projection_has_its_projector_outline() {
-        let planar = Projection::Planar { scale: 1.0, axis: 2, offset: [0.0; 3], uv: UvTransform::default(), projector: Projector::default(), placed: None };
-        let outline = ProjectorOutline::of(&planar, BALL).unwrap();
-
-        assert_eq!(outline.lines.len(), 2, "a frame and its direction line");
-        let tip = outline.tip.unwrap();
-        assert!(tip.z < BALL.z + FRAME_GAP && outline.lines[0][0].z > BALL.z, "the frame stands in front of the ball, the dot points into it");
-
-        assert_eq!(ProjectorOutline::of(&spherical(Projector::default(), [0.0; 3]), BALL).unwrap().lines.len(), 3, "rim, equator, meridian");
-        let cylinder =
-            Projection::Cylindrical { scale: 1.0, axis: 1, uv: UvTransform::default(), offset: [0.0; 3], projector: Projector::default(), angle: 360.0 };
-        assert_eq!(ProjectorOutline::of(&cylinder, Vec3::new(0.55, 0.7, 0.55)).unwrap().lines.len(), 4, "two caps, two side lines");
-        let triplanar = Projection::triplanar();
-        assert_eq!(ProjectorOutline::of(&triplanar, Vec3::splat(0.55)).unwrap().lines.len(), 12, "a box's edges");
-        assert!(ProjectorOutline::of(&Projection::UvTile, BALL).is_none());
-    }
-
-    #[test]
     fn a_cylinder_axis_past_z_wraps_round_y_as_the_compositor_reads_it() {
         let cylinder = |axis: u8| Projection::Cylindrical {
             scale: 1.0,

@@ -180,18 +180,18 @@ fn header(w: u32, h: u32, comps: usize, count: usize) -> Vec<u8> {
     b
 }
 
-fn codec_write_error(error: craft_tcraft::Error) -> std::io::Error {
+fn codec_write_error(error: craft::tcraft::Error) -> std::io::Error {
     match error {
-        craft_tcraft::Error::Io(error) => error,
+        craft::tcraft::Error::Io(error) => error,
         other => std::io::Error::other(other),
     }
 }
 
 fn write_tiles(w: &mut impl Write, img: &TileImage) -> std::io::Result<()> {
-    let layout = craft_tcraft::Layout { width: img.width(), height: img.height(), components: img.comps() };
+    let layout = craft::tcraft::Layout { width: img.width(), height: img.height(), components: img.comps() };
     let count = u32::try_from(img.allocated_count()).map_err(std::io::Error::other)?;
     let tiles = img.allocated().map(|(x, y)| (x, y, img.tile(x, y).unwrap_or_default()));
-    craft_tcraft::write_tiles(w, layout, count, tiles).map_err(codec_write_error)
+    craft::tcraft::write_tiles(w, layout, count, tiles).map_err(codec_write_error)
 }
 
 /// Keep `[a-z0-9]`, at most 8 characters (the mesh entry's extension).
@@ -220,8 +220,8 @@ fn unique_entry_name(dir: &str, name: &str, used: &mut HashSet<String>) -> Strin
 const BAKED_CHUNK: usize = 1 << 16;
 
 fn write_baked(w: &mut dyn Write, res: u32, h: u32, comps: usize, data: &[f32]) -> std::io::Result<()> {
-    let layout = craft_tcraft::Layout { width: res, height: h, components: comps };
-    craft_tcraft::write_baked(w, layout, data).map_err(codec_write_error)
+    let layout = craft::tcraft::Layout { width: res, height: h, components: comps };
+    craft::tcraft::write_baked(w, layout, data).map_err(codec_write_error)
 }
 
 /// The zip entries of a project file, in file order. Bodies run later, possibly on other threads.
@@ -397,7 +397,7 @@ pub fn load_smart_material_project(file: std::fs::File) -> Result<Option<Project
     let file = shared_file::SharedFile::new(file)?;
     crate::guard(KIND, || {
         let archive = open_archive(std::io::BufReader::new(file.clone()), MAX_ZIP_METADATA_BYTES)?;
-        if archive.index_for_name(craft_mcmat::MANIFEST_ENTRY).is_some()
+        if archive.index_for_name(craft::mcmat::MANIFEST_ENTRY).is_some()
             || archive.index_for_name("package.json").is_some()
             || archive.file_names().any(|name| name.is_ok_and(|name| crate::mcmat::is_root_sbs(&name)))
         {
@@ -443,21 +443,21 @@ fn read_all(reader: &mut impl Read, cap: u64, budget: &LoadBudget, entry_name: &
 }
 
 /// The bytes charged by the shared codec, for this project's one load budget.
-fn codec_result<T>(result: std::result::Result<T, craft_tcraft::Error>, shared: &craft_zip::Budget, budget: &LoadBudget, entry_name: &str) -> Charged<T> {
+fn codec_result<T>(result: std::result::Result<T, craft::tcraft::Error>, shared: &craft::zip::Budget, budget: &LoadBudget, entry_name: &str) -> Charged<T> {
     let result = result.map_err(|error| match error {
-        craft_tcraft::Error::Budget(_) => FormatError::TooLarge(budget.exceeded_message()),
-        craft_tcraft::Error::Limit(message) => FormatError::TooLarge(format!("{entry_name}: {message}")),
-        craft_tcraft::Error::NewerVersion(found) => FormatError::NewerVersion { found, supported: craft_tcraft::VERSION },
+        craft::tcraft::Error::Budget(_) => FormatError::TooLarge(budget.exceeded_message()),
+        craft::tcraft::Error::Limit(message) => FormatError::TooLarge(format!("{entry_name}: {message}")),
+        craft::tcraft::Error::NewerVersion(found) => FormatError::NewerVersion { found, supported: craft::tcraft::VERSION },
         other => malformed(KIND, format!("{entry_name}: {other}")),
     });
     (shared.used(), result)
 }
 
 fn read_tiles(reader: &mut impl Read, (width, height): (u32, u32), components: usize, budget: &LoadBudget, entry_name: &str) -> Charged<TileImage> {
-    let layout = craft_tcraft::Layout { width, height, components };
-    let mut shared = craft_zip::Budget::new("project", budget.remaining());
+    let layout = craft::tcraft::Layout { width, height, components };
+    let mut shared = craft::zip::Budget::new("project", budget.remaining());
     let mut image = None;
-    let result = craft_tcraft::read_tiles(reader, layout, u64::MAX, &mut shared, |x, y, values| {
+    let result = craft::tcraft::read_tiles(reader, layout, u64::MAX, &mut shared, |x, y, values| {
         image.get_or_insert_with(|| TileImage::new(width, height, components)).set_tile(x, y, Some(Arc::new(values)));
         Ok(())
     });
@@ -467,8 +467,8 @@ fn read_tiles(reader: &mut impl Read, (width, height): (u32, u32), components: u
 }
 
 fn read_baked(reader: &mut impl Read, declared_bytes: u64, components: usize, budget: &LoadBudget, entry_name: &str) -> Charged<(u32, u32, Vec<f32>)> {
-    let mut shared = craft_zip::Budget::new("project", budget.remaining());
-    let result = craft_tcraft::read_baked(reader, declared_bytes, components, u64::MAX, &mut shared);
+    let mut shared = craft::zip::Budget::new("project", budget.remaining());
+    let result = craft::tcraft::read_baked(reader, declared_bytes, components, u64::MAX, &mut shared);
     let (bytes, result) = codec_result(result, &shared, budget, entry_name);
 
     (bytes, result.map(|(layout, values)| (layout.width, layout.height, values)))
@@ -487,16 +487,16 @@ fn load<R: Read + Seek, O: Read + Seek>(reader: R, open: &load_threads::OpenWork
 
 fn check_archive<R: Read + Seek>(zip: &mut ZipArchive<R>, limit_bytes: u64) -> Result<()> {
     // Only the project open limit bounds what a project holds, not its entry count
-    craft_zip::inspect_seekable(zip, usize::MAX, limit_bytes).map_err(|error| match error {
-        craft_zip::InspectError::TooManyEntries { actual, .. } => FormatError::TooLarge(format!("project file has {actual} entries")),
-        craft_zip::InspectError::DeclaredBytesExceeded { .. } => FormatError::TooLarge(LoadBudget::new(limit_bytes).exceeded_message()),
-        craft_zip::InspectError::OverlappingEntries => malformed(KIND, "overlapping ZIP entries are not supported"),
-        craft_zip::InspectError::Zip(error) => zip_err(error),
+    craft::zip::inspect_seekable(zip, usize::MAX, limit_bytes).map_err(|error| match error {
+        craft::zip::InspectError::TooManyEntries { actual, .. } => FormatError::TooLarge(format!("project file has {actual} entries")),
+        craft::zip::InspectError::DeclaredBytesExceeded { .. } => FormatError::TooLarge(LoadBudget::new(limit_bytes).exceeded_message()),
+        craft::zip::InspectError::OverlappingEntries => malformed(KIND, "overlapping ZIP entries are not supported"),
+        craft::zip::InspectError::Zip(error) => zip_err(error),
     })
 }
 
-fn open_archive<R: Read + Seek>(reader: R, metadata_bytes: u64) -> Result<ZipArchive<craft_zip::MetadataReader<R>>> {
-    let (reader, indexing) = craft_zip::MetadataReader::new(reader, metadata_bytes)?;
+fn open_archive<R: Read + Seek>(reader: R, metadata_bytes: u64) -> Result<ZipArchive<craft::zip::MetadataReader<R>>> {
+    let (reader, indexing) = craft::zip::MetadataReader::new(reader, metadata_bytes)?;
     // Project archives start at byte zero; avoid scanning payloads to guess an embedded ZIP offset
     let config = zip::read::Config { archive_offset: zip::read::ArchiveOffset::Known(0) };
     let archive = ZipArchive::with_config(config, reader).map_err(zip_err)?;
@@ -525,7 +525,7 @@ fn load_archive_on<R: Read + Seek, O: Read + Seek>(
 
     let json = read_all(&mut zip.by_name("project.json").map_err(zip_err)?, u64::MAX, &budget, "project.json");
     let json = charge(&mut budget, json)?;
-    let version = craft_tcraft::project_version(&json).map_err(|e| malformed(KIND, format!("project.json: {e}")))?;
+    let version = craft::tcraft::project_version(&json).map_err(|e| malformed(KIND, format!("project.json: {e}")))?;
     if version > FORMAT_VERSION {
         return Err(FormatError::NewerVersion { found: version, supported: FORMAT_VERSION });
     }

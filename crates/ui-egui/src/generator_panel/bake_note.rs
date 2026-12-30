@@ -1,27 +1,20 @@
-//! One quiet line under a generator's kind when a mesh map it reads is not baked or out of date, with a Bake button
+//! A notice under a generator's kind for each mesh map it reads that is not baked or out of date, with a Bake action
 
-use egui::{Align, Layout, RichText, Stroke, Ui, UiBuilder, vec2};
-use egui_phosphor::regular as ic;
+use craft::behavior::IconId;
+use craft::theme::variant::Tone;
+use craft::ui::contract::{Props as _, Show as _};
+use craft::ui::notices::{Notice, NoticeAction, NoticeIcon};
+use craft::ui::primitives::IconSpec;
+use egui::Ui;
 use serde_json::json;
 use texturecraft_engine::bake::settings_patch;
 use texturecraft_engine::core::{BakeChange, BakedMap, Generator};
 
 use crate::TextureCraftApp;
 use crate::i18n::{bake_change_reason, baked_map_label, tr, trf};
-use crate::property_sheet::{PropertySheet, SIDE_PADDING_POINTS};
-use crate::theme::{Tokens, semibold};
 
-/// Height of the note's line, in points (the mock's 28 px row)
-const NOTE_HEIGHT: f32 = 28.0;
-
-/// Height of the Bake button, in points (the panels' 24 px controls)
-const BUTTON_HEIGHT: f32 = 24.0;
-
-/// Size of the tooltip's title and reasons, in points
-const TOOLTIP_TEXT_SIZE: f32 = 12.0;
-
-/// The note for each mesh map `generator` reads from the active texture set that is not baked or out of date
-pub(super) fn bake_notes(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>, generator: &Generator) {
+/// The notice for each mesh map `generator` reads from the active texture set that is not baked or out of date
+pub(super) fn bake_notes(app: &mut TextureCraftApp, ui: &mut Ui, generator: &Generator) {
     let texture_set = app.session.ts();
     for map in generator.baked_maps_read() {
         if generator.inputs.contains_key(map) {
@@ -34,50 +27,43 @@ pub(super) fn bake_notes(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_
             continue;
         }
 
-        // A full-width line inside the sheet's side padding
-        let (line, _) = sheet.ui.allocate_exact_size(vec2(sheet.ui.available_width(), NOTE_HEIGHT), egui::Sense::hover());
-        let builder = UiBuilder::new().id_salt(map).max_rect(line.shrink2(vec2(SIDE_PADDING_POINTS, 0.0))).layout(Layout::left_to_right(Align::Center));
-        sheet.ui.scope_builder(builder, |ui| note(app, ui, (texture_set, *map), &changes));
+        if note(app, ui, (texture_set, *map), &changes) {
+            bake_map(app, texture_set, *map);
+        }
     }
 }
 
-/// The line for `map` of `texture_set`: not baked when `changes` is empty, else out of date because of them
-fn note(app: &mut TextureCraftApp, ui: &mut Ui, (texture_set, map): (usize, BakedMap), changes: &[BakeChange]) {
-    let tokens = Tokens::get(ui.ctx());
+/// The notice for `map` of `texture_set`: not baked when `changes` is empty, else out of date because of them; whether its Bake was taken
+fn note(app: &TextureCraftApp, ui: &mut Ui, (texture_set, map): (usize, BakedMap), changes: &[BakeChange]) -> bool {
     let name = tr(baked_map_label(map));
-
-    let (glyph, text, title) = match changes.is_empty() {
-        true => (ic::WARNING, trf("{map} map not baked", &[("map", &name)]), tr("Not baked")),
-        false => (ic::CLOCK, trf("{map} map out of date", &[("map", &name)]), tr("Out of date")),
+    let (text, title) = match changes.is_empty() {
+        true => (trf("{map} map not baked", &[("map", &name)]), tr("Not baked")),
+        false => (trf("{map} map out of date", &[("map", &name)]), tr("Out of date")),
     };
     let checked = app.session.doc.project.texture_sets.get(texture_set).is_some_and(|set| set.bake.maps.is_enabled(map));
 
-    ui.label(RichText::new(glyph).color(tokens.warning));
-    let reasons = reasons(changes, checked);
-    let line = ui.add(egui::Label::new(&text).truncate());
-    ui.ctx().accesskit_node_builder(line.id, |node| node.set_description(reasons.join(" ")));
-    line.on_hover_ui(|ui| {
-        ui.label(RichText::new(title).font(semibold(TOOLTIP_TEXT_SIZE)).color(tokens.text));
-        for reason in reasons {
-            ui.label(RichText::new(reason).size(TOOLTIP_TEXT_SIZE).color(tokens.text_dim));
-        }
-    });
-
-    let bake = ui
-        .with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let button = egui::Button::new(tr("Bake")).stroke(Stroke::new(1.0, tokens.button_border)).min_size(vec2(0.0, BUTTON_HEIGHT));
-            ui.add_enabled(app.bake.is_none(), button)
-                .on_hover_text(tr("Bake this texture set's mesh maps in the background"))
-                .on_disabled_hover_text(tr("A bake is already running"))
-        })
-        .inner;
-
-    if bake.clicked() {
-        bake_map(app, texture_set, map);
+    // A bake already running leaves the action disabled, and says why
+    let mut bake = NoticeAction::new(tr("Bake")).tooltip(tr("Bake this texture set's mesh maps in the background"));
+    if app.bake.is_some() {
+        bake = bake.disabled_reason(tr("A bake is already running"));
     }
+
+    // One quiet line; the title and reasons are its tooltip and its description, so a screen reader reads them with the message
+    let reasons = reasons(changes, checked);
+    let mut tip = vec![title];
+    tip.extend(reasons.iter().copied());
+    // PLAN: assumed `Notice::tooltip(text)` (the common tooltip prop) (L-146 decision 8)
+    let shown = Notice::new(Tone::Warn, text)
+        .id_salt(("bake_note", map.id()))
+        .icon(NoticeIcon::Custom(IconSpec::svg(IconId::new(if changes.is_empty() { "warning" } else { "clock" }))))
+        .tooltip(tip.join("\n"))
+        .description(reasons.join(" "))
+        .action(bake)
+        .show(ui);
+    shown.action == Some(0)
 }
 
-/// Why the line shows: what changed since the bake, or what a missing map does to the generator
+/// Why the notice shows: what changed since the bake, or what a missing map does to the generator
 fn reasons(changes: &[BakeChange], checked: bool) -> Vec<&'static str> {
     if changes.is_empty() {
         let mut reasons = vec![tr("The generator reads a flat value until this map is baked.")];

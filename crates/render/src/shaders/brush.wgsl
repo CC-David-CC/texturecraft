@@ -400,6 +400,9 @@ fn world_opacity(dab: Dab, surface: TexelSurface, limit: f32, tested: ptr<functi
 fn uv_opacity(dab: Dab, pixel: vec2<u32>) -> f32 {
     let reach = dab.center.w * PLANAR_RADIUS_SCALE;
     let p = vec2<f32>(pixel);
+
+    // UV dabs store their half-open tile bounds in the normal's slots
+    if any(p < dab.normal.xy) || any(p >= dab.normal.zw) { return 0.0; }
     if any(p < floor(dab.center.xy - reach)) || any(p >= ceil(dab.center.xy + reach)) {
         return 0.0;
     }

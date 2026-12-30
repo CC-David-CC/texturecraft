@@ -61,15 +61,12 @@ pub(crate) fn poll(app: &mut TextureCraftApp) {
         }
 
         if let Some(old) = app.autosave_notice.shown.take() {
-            app.toasts.retain(|toast| toast.text != old);
+            app.withdraw(&old);
         }
 
         if let Some(message) = &message {
             app.session.log.error("Autosave", message.clone());
             app.toast_sticky(message.clone());
-
-            // The user's focus is elsewhere, so a screen reader hears the notice only as a live region
-            app.announce_latest_toast();
         }
 
         app.autosave_notice.shown = message;

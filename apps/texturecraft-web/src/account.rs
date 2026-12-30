@@ -329,7 +329,8 @@ fn new_project(settings: &Value) -> Result<Session, String> {
     if settings == &json!({"sample":true}) {
         return texturecraft_engine::sample_session(512, 128).map_err(|error| error.to_string());
     }
-    let mut session = Session::new_project("Untitled", texturecraft_engine::geom::primitives::material_ball(), "builtin:material_ball", None, 512)
+    let mesh = texturecraft_engine::geom::primitives::material_ball().map_err(|error| error.to_string())?;
+    let mut session = Session::new_project("Untitled", mesh, "builtin:material_ball", None, 512)
         .map_err(|error| error.to_string())?;
     let Some(fields) = settings.as_object() else { return Err("Invalid TextureCraft project settings.".into()) };
     if fields.is_empty() {

@@ -11,11 +11,11 @@ pub const MCRAFT_EXT: &str = "mcraft";
 /// Diagnose old versions before starting the CLI. The shared reader in MaterialCraft
 /// validates and extracts the full archive.
 pub fn validate_mcmat_version(bytes: &[u8], manifest_budget_bytes: u64) -> Result<()> {
-    let limits = craft_mcmat::Limits::default();
-    let mut archive = craft_zip::Archive::open(bytes, craft_zip::Limits { max_entries: limits.max_entries, max_total_bytes: manifest_budget_bytes })
+    let limits = craft::mcmat::Limits::default();
+    let mut archive = craft::zip::Archive::open(bytes, craft::zip::Limits { max_entries: limits.max_entries, max_total_bytes: manifest_budget_bytes })
         .map_err(mcmat_archive_error)?;
     let bytes = archive
-        .read(craft_mcmat::MANIFEST_ENTRY, limits.max_manifest_bytes.min(manifest_budget_bytes))
+        .read(craft::mcmat::MANIFEST_ENTRY, limits.max_manifest_bytes.min(manifest_budget_bytes))
         .map_err(mcmat_archive_error)?
         .ok_or_else(|| mcmat_invalid("missing material.json"))?;
 
@@ -25,8 +25,8 @@ pub fn validate_mcmat_version(bytes: &[u8], manifest_budget_bytes: u64) -> Resul
     }
 
     let marker: VersionMarker = serde_json::from_slice(&bytes).map_err(mcmat_invalid)?;
-    if marker.version != craft_mcmat::VERSION {
-        return Err(FormatError::Unsupported(craft_mcmat::Error::Version(marker.version).to_string()));
+    if marker.version != craft::mcmat::VERSION {
+        return Err(FormatError::Unsupported(craft::mcmat::Error::Version(marker.version).to_string()));
     }
 
     Ok(())
@@ -36,7 +36,7 @@ fn mcmat_invalid(error: impl std::fmt::Display) -> FormatError {
     FormatError::Malformed { kind: "MaterialCraft material", msg: error.to_string() }
 }
 
-fn mcmat_archive_error(error: craft_zip::Error) -> FormatError {
+fn mcmat_archive_error(error: craft::zip::Error) -> FormatError {
     if error.is_limit() {
         return FormatError::TooLarge(error.to_string());
     }
@@ -46,17 +46,17 @@ fn mcmat_archive_error(error: craft_zip::Error) -> FormatError {
 
 /// Whether `bytes` contain a portable material manifest within the ZIP entry limit.
 pub fn is_mcmat(bytes: &[u8]) -> bool {
-    craft_mcmat::is_material(bytes, craft_mcmat::Limits::default().max_entries)
+    craft::mcmat::is_material(bytes, craft::mcmat::Limits::default().max_entries)
 }
 
 pub fn is_mcraft(bytes: &[u8]) -> bool {
-    let limits = craft_zip::Limits { max_entries: craft_mcmat::Limits::default().max_entries, max_total_bytes: 0 };
-    let Ok(mut archive) = craft_zip::Archive::open(bytes, limits) else {
+    let limits = craft::zip::Limits { max_entries: craft::mcmat::Limits::default().max_entries, max_total_bytes: 0 };
+    let Ok(mut archive) = craft::zip::Archive::open(bytes, limits) else {
         return false;
     };
 
     // A portable material may contain source.sbs inside its envelope
-    if archive.has_duplicate_names() || archive.contains(craft_mcmat::MANIFEST_ENTRY) {
+    if archive.has_duplicate_names() || archive.contains(craft::mcmat::MANIFEST_ENTRY) {
         return false;
     }
 
@@ -102,8 +102,8 @@ pub fn mesh_map_png_working_bytes(width_px: u32, height_px: u32, components: usi
 pub fn write_mesh_map_png(output: impl Write, width_px: u32, components: usize, data: &[f32]) -> Result<()> {
     let invalid_size = || FormatError::Invalid(format!("mesh map of {} values, {width_px} wide, {components} components", data.len()));
     let layout = match components {
-        1 => craft_image_codecs::ChannelLayout::Gray,
-        3 => craft_image_codecs::ChannelLayout::Rgb,
+        1 => craft::image_codecs::ChannelLayout::Gray,
+        3 => craft::image_codecs::ChannelLayout::Rgb,
         _ => return Err(invalid_size()),
     };
     let samples_per_row = (width_px as usize).checked_mul(components).filter(|&count| count != 0).ok_or_else(invalid_size)?;
@@ -115,22 +115,22 @@ pub fn write_mesh_map_png(output: impl Write, width_px: u32, components: usize, 
     let mut scanline = Vec::new();
     scanline.try_reserve_exact(samples_per_row).map_err(|error| FormatError::TooLarge(error.to_string()))?;
 
-    let mut opts = craft_image_codecs::EncodeOptions::default();
-    opts.png_compression = craft_image_codecs::PngCompression::Fast;
+    let mut opts = craft::image_codecs::EncodeOptions::default();
+    opts.png_compression = craft::image_codecs::PngCompression::Fast;
     opts.embed_icc = false;
     opts.embed_metadata = false;
 
-    let codec_err = |error: craft_image_codecs::CodecError| FormatError::Invalid(error.to_string());
+    let codec_err = |error: craft::image_codecs::CodecError| FormatError::Invalid(error.to_string());
     let mut rows = data.chunks_exact(samples_per_row);
     let first_row = rows.next().ok_or_else(invalid_size)?;
     scanline.extend(first_row.iter().map(|value| (value.clamp(0.0, 1.0) * f32::from(u16::MAX)).round() as u16));
-    let first_band = craft_image_codecs::Image::from_u16(width_px, 1, layout, &scanline).map_err(codec_err)?;
-    let mut writer = craft_image_codecs::PngRows::new(output, &first_band, height_px, &opts).map_err(codec_err)?;
+    let first_band = craft::image_codecs::Image::from_u16(width_px, 1, layout, &scanline).map_err(codec_err)?;
+    let mut writer = craft::image_codecs::PngRows::new(output, &first_band, height_px, &opts).map_err(codec_err)?;
     writer.push(&first_band).map_err(codec_err)?;
     for row in rows {
         scanline.clear();
         scanline.extend(row.iter().map(|value| (value.clamp(0.0, 1.0) * f32::from(u16::MAX)).round() as u16));
-        let band = craft_image_codecs::Image::from_u16(width_px, 1, layout, &scanline).map_err(codec_err)?;
+        let band = craft::image_codecs::Image::from_u16(width_px, 1, layout, &scanline).map_err(codec_err)?;
         writer.push(&band).map_err(codec_err)?;
     }
     writer.finish().map_err(codec_err)
@@ -157,7 +157,7 @@ mod tests {
 
     #[test]
     fn recognizes_v3_and_directs_older_authors_to_republish() {
-        let source = craft_mcmat::write(b"<package/>", []).unwrap();
+        let source = craft::mcmat::write(b"<package/>", []).unwrap();
         assert!(is_mcmat(&source) && !is_mcraft(&source));
         validate_mcmat_version(&source, 1 << 20).unwrap();
         for version in [1, 2] {
@@ -173,7 +173,7 @@ mod tests {
     fn version_marker_requires_one_named_version() {
         for marker in [r#"{"version":2,"version":3}"#, "[3]"] {
             let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-            zip.start_file(craft_mcmat::MANIFEST_ENTRY, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.start_file(craft::mcmat::MANIFEST_ENTRY, zip::write::SimpleFileOptions::default()).unwrap();
             zip.write_all(marker.as_bytes()).unwrap();
             let bytes = zip.finish().unwrap().into_inner();
 

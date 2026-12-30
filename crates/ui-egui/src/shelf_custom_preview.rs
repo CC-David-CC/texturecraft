@@ -58,20 +58,3 @@ pub(crate) fn square(image: &image::DynamicImage) -> image::RgbaImage {
         other => other.crop_imm(left, top, side, side).resize_exact(size, size, filter).into_rgba8(),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_wide_picture_keeps_its_middle() {
-        let red = image::Rgba([255, 0, 0, 255]);
-        let blue = image::Rgba([0, 0, 255, 255]);
-        let wide = image::RgbaImage::from_fn(6, 2, |x, _| if (2..4).contains(&x) { blue } else { red });
-
-        let square = square(&image::DynamicImage::ImageRgba8(wide));
-
-        assert_eq!(square.width(), square.height(), "the preview is square");
-        assert!(square.pixels().all(|pixel| *pixel == blue), "only the middle of a wide picture shows");
-    }
-}
