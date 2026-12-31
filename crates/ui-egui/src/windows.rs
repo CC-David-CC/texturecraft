@@ -862,7 +862,7 @@ mod account_tests {
         let context = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(context.clone());
         let session =
-            texturecraft_engine::Session::new_project("Painted", texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+            texturecraft_engine::Session::new_project("Painted", texturecraft_engine::geom::primitives::cube(1.0).unwrap(), "builtin:cube", None, 128).unwrap();
         let project = session.project_id;
         let requests = Rc::new(RefCell::new(Vec::new()));
         let received = requests.clone();
