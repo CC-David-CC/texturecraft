@@ -16,6 +16,7 @@ use std::sync::Arc;
 use craft::host::target::ShellInfo;
 use craft::host::{AppIconSource, AppInfo, Host};
 use craft::ui::runtime::commands::CommandInput;
+use craft::ui::runtime::egui::style::EguiStyle;
 use craft::ui::runtime::env::{RootEnv, Scale};
 use craft::ui::runtime::frame::{FrameInput, FrameOutput};
 use craft::ui::runtime::keys::{Intent, with_window_intents};
@@ -143,6 +144,9 @@ impl TextureCraftApp {
         let (theme, mode) = self.ui.prefs.brightness.theme();
         let mut root = RootEnv::new().theme(theme).mode(mode).scale(Scale::new(scale)).accents(Some(self.ui.prefs.accent.seeds()));
 
+        // Native egui panel backgrounds must follow the same brightness as the labels on them
+        root.values.set(EguiStyle::Theme);
+
         // Enter commits a typed number and returns subsequent keys to the shortcuts
         root.values.set(NumberKeys::Bar);
 
@@ -222,6 +226,26 @@ mod tests {
 
     fn fired(command: EditCommands) -> Fired {
         Fired::new(command.into(), FireSource::Key, FirePhase::Press, 0.0)
+    }
+
+    #[test]
+    fn panel_backgrounds_follow_interface_brightness() {
+        use crate::theme::Brightness;
+
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let session = texturecraft_engine::sample_session(256, 64).unwrap();
+        let mut h =
+            Harness::builder().with_size(egui::vec2(1600.0, 960.0)).with_context_setup(install_headless).build_eframe(|cc| TextureCraftApp::new(cc, session));
+
+        for brightness in [Brightness::Light, Brightness::MediumDark, Brightness::MediumLight, Brightness::Dark] {
+            h.state_mut().ui.prefs.brightness = brightness;
+            h.run_steps(3);
+
+            let dark = matches!(brightness, Brightness::MediumDark | Brightness::Dark);
+            let style = h.ctx.global_style();
+            assert_eq!(style.visuals.dark_mode, dark, "{brightness:?}");
+            assert_eq!(style.visuals.panel_fill.r() < 128, dark, "{brightness:?}");
+        }
     }
 
     /// The runtime fires Copy and Paste from a floating panel as `edit.copy` and `edit.paste`; `frame_input` hands each
