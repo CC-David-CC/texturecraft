@@ -17,7 +17,6 @@ use craft::ui::sections::Panel;
 use craft::ui::text::TextField;
 use craft::ui::tile_grid::{CaptionPlace, TileZoom};
 use egui::Ui;
-use egui_phosphor::regular as ic;
 use serde_json::json;
 
 use crate::TextureCraftApp;
@@ -45,14 +44,14 @@ pub(crate) enum Tab {
 
 /// The shelf tabs: icon and (English, translated where shown) name
 pub(crate) const TABS: [(Tab, &str, &str); 8] = [
-    (Tab::Materials, ic::SPHERE, "Materials"),
-    (Tab::Smart, ic::STACK, "Smart materials"),
-    (Tab::Masks, ic::CIRCLE_HALF, "Smart masks"),
-    (Tab::Filters, ic::FUNNEL, "Filters"),
-    (Tab::Brushes, ic::PAINT_BRUSH_BROAD, "Brushes"),
-    (Tab::Alphas, ic::SHAPES, "Alphas"),
-    (Tab::Textures, ic::IMAGE, "Textures"),
-    (Tab::Environments, ic::SUN_HORIZON, "Environments"),
+    (Tab::Materials, "sphere", "Materials"),
+    (Tab::Smart, "layers", "Smart materials"),
+    (Tab::Masks, "layer_mask", "Smart masks"),
+    (Tab::Filters, "funnel", "Filters"),
+    (Tab::Brushes, "brush", "Brushes"),
+    (Tab::Alphas, "contrast", "Alphas"),
+    (Tab::Textures, "image", "Textures"),
+    (Tab::Environments, "sun", "Environments"),
 ];
 
 /// A shelf asset: built in (by id), a saved smart material (file path) or an image resource.
