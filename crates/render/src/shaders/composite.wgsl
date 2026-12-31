@@ -168,8 +168,11 @@ fn surface_at(pixel: vec2<u32>) -> Surface {
     let unit = select(normal / max(length(normal), 1e-6), vec3(0.0, 1.0, 0.0), dot(normal, normal) <= 1e-12);
     let ta = surface_tangent(hit.x * 3u);
     let tangent = ta.xyz * w + surface_tangent(hit.x * 3u + 1u).xyz * weight.x + surface_tangent(hit.x * 3u + 2u).xyz * weight.y;
-    let length_squared = dot(tangent, tangent);
-    let direction = select(any_orthonormal(unit), tangent * inverseSqrt(length_squared), length_squared > 0.0 && length_squared < 3.4e38);
+    // The CPU surface (craft-libs surface_at) returns the tangent perpendicular to the normal it
+    // returns, because the interpolated tangent and normal are not orthogonal between vertices.
+    let perpendicular = tangent - unit * dot(unit, tangent);
+    let length_squared = dot(perpendicular, perpendicular);
+    let direction = select(any_orthonormal(unit), perpendicular * inverseSqrt(length_squared), length_squared > 0.0 && length_squared < 3.4e38);
     return Surface(position, unit, true, vec4(direction, select(1.0, -1.0, ta.w < 0.0)));
 }
 
