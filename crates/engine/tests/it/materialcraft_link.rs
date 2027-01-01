@@ -390,9 +390,21 @@ fn cooks_through_materialcraft_cli_when_available() {
     let resize =
         std::process::Command::new(&cli).arg("run").arg(&pkg).args(["graph.size", r#"{"width":64,"height":32}"#, "-o"]).arg(&rectangular).status().unwrap();
     assert!(resize.success());
-    let ok = std::process::Command::new(&cli)
+
+    // Set a known roughness before exposing it. The PBR starter's defaults vary by release.
+    let seeded = dir.join("seeded.mcraft");
+    let seed = std::process::Command::new(&cli)
         .arg("run")
         .arg(&rectangular)
+        .args(["graph.node.param", r#"{"id":5,"param":"color","value":[0.5,0.5,0.5,1.0]}"#])
+        .arg("-o")
+        .arg(&seeded)
+        .output()
+        .unwrap();
+    assert!(seed.status.success(), "{}", String::from_utf8_lossy(&seed.stderr));
+    let ok = std::process::Command::new(&cli)
+        .arg("run")
+        .arg(&seeded)
         .arg("graph.exposed.add")
         .arg(r#"{"id":"wear","bind":{"node":5,"param":"color"}}"#)
         .arg("-o")
