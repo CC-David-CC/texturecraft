@@ -312,7 +312,9 @@ impl Bvh {
         let e2 = t[2] - t[0];
         let p = d.cross(e2);
         let det = e1.dot(p);
-        if det.abs() < MIN_INTERSECTION_DETERMINANT as f32 {
+        // A repeated first corner gives a zero edge. When the other two corners coincide,
+        // the identical nonzero edges can leave a spurious determinant through roundoff.
+        if det.abs() < MIN_INTERSECTION_DETERMINANT as f32 || t[1] == t[2] {
             return None;
         }
 
@@ -552,6 +554,27 @@ fn closest_on_triangle(p: Vec3, t: &[Vec3; 3]) -> (Vec3, f32, f32) {
 mod tests {
     use super::*;
     use crate::primitives;
+
+    #[test]
+    fn collapsed_pole_triangles_neither_block_a_ray_nor_hide_the_surface() {
+        // A transfer ray from the high-poly sphere bake. The last latitude also
+        // contains triangles with two copies of the pole at distinct indices.
+        let mut mesh = primitives::sphere(1.0, 128, 64);
+        for p in &mut mesh.positions {
+            *p *= 1.0 + 0.02 * (p.x * 9.0).sin() * (p.y * 7.0).cos();
+        }
+        let full = Bvh::new(&mesh);
+        let surface = Bvh::new_filtered(&mesh, |i| {
+            let [a, b, c] = mesh.tri(i).unwrap().map(|j| mesh.positions[j]);
+            a != b && b != c && a != c
+        });
+        let origin = Vec3::new(-0.021137733, -1.0363703, -0.031634845);
+        let direction = Vec3::new(0.020382198, 0.9993268, 0.030504106);
+        let reference = surface.closest(origin, direction, 0.08).unwrap();
+        assert!(!full.occluded(origin, direction, reference.t * 0.99));
+        let hit = full.closest(origin, direction, 0.08).unwrap();
+        assert!((hit.t - reference.t).abs() < 1e-6);
+    }
 
     #[test]
     fn a_thickness_ray_exits_the_closed_ball_at_a_shared_triangle_edge() {
