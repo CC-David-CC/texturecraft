@@ -381,7 +381,7 @@ pub fn mesh_map_settings_panel(app: &mut TextureCraftApp, ui: &mut Ui) {
             if let Some(crumb) = BreadcrumbBar::with_menus(tr("Mesh map"), &crumbs, &menus).show(ui).picked {
                 picked.set(Some(crumb));
             }
-            if has_parameters && IconButton::new(IconId::new("clock-counter-clockwise")).label(tr("Restore Defaults")).show(ui).response.clicked() {
+            if has_parameters && IconButton::new(IconId::new("reset")).label(tr("Restore Defaults")).show(ui).response.clicked() {
                 restore.set(true);
             }
         });

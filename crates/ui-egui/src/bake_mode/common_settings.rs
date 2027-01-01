@@ -42,7 +42,7 @@ const BRUSH_RADIUS: std::ops::RangeInclusive<f32> = 0.002..=0.2;
 const MAX_DILATION_WIDTH: u32 = 128;
 
 /// The icon of every section's reset button
-const RESET_ICON: &str = "clock-counter-clockwise";
+const RESET_ICON: &str = "reset";
 
 /// The settings this panel compares across selected texture sets
 pub(super) fn model(settings: &BakeSettings) -> Value {
@@ -326,7 +326,7 @@ fn cage_file(app: &mut TextureCraftApp, ui: &mut Ui, applies: bool) {
         tr("Cage Scene"),
         &rows,
         CAGE_LIST_MIN_ROWS,
-        crate::file_list::FileListAdd { icon: IconId::new("folder-open"), label: tr("Load Cage"), enabled: applies },
+        crate::file_list::FileListAdd { icon: IconId::new("folder_open"), label: tr("Load Cage"), enabled: applies },
         tr("Remove Cage"),
     );
     if answer.removed.is_some() {
