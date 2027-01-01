@@ -141,7 +141,8 @@ impl StackDialog for NewProjectDialog {
         let hosted = self.hosted;
         let can_create = hosted || value.file.is_some();
         let template_entries: Vec<Entry<String>> = templates.iter().map(|choice| Entry::new(choice.name.clone(), choice.label.clone())).collect();
-        let resolution_entries: Vec<Entry<u32>> = RESOLUTIONS.iter().filter(|&&size| !hosted || (512..=4096).contains(&size)).map(|&size| Entry::new(size, format!("{size} x {size}"))).collect();
+        let resolution_entries: Vec<Entry<u32>> =
+            RESOLUTIONS.iter().filter(|&&size| !hosted || (512..=4096).contains(&size)).map(|&size| Entry::new(size, format!("{size} x {size}"))).collect();
         let normal_entries: Vec<Entry<NormalFormat>> = NORMAL_FORMATS.iter().map(|&(format, _, label)| Entry::new(format, label)).collect();
 
         let shown = FormDialog::new(tr("New Project"), Bind::bound(value))
@@ -276,22 +277,20 @@ fn basic_settings(
     let mut pick_mesh = false;
     Section::fixed(tr("Basic settings").to_uppercase()).show(ui, |ui, _| {
         if hosted {
-            let choices: Vec<_> = texturecraft_engine::geom::primitives::BUILTINS.iter()
-                .map(|&(id, label)| Entry::new(id.to_owned(), tr(label))).collect();
+            let choices: Vec<_> = texturecraft_engine::geom::primitives::BUILTINS.iter().map(|&(id, label)| Entry::new(id.to_owned(), tr(label))).collect();
             Field::new(tr("3D mesh")).show(ui, |ui, _| {
                 Select::new(tr("3D mesh"), Bind::bound(&mut project.mesh), &choices).show(ui);
             });
         } else {
-        Field::new(tr("3D mesh")).help(Help::Text(tr("The mesh file to paint. Create is available once one is selected.").into())).show(ui, |ui, _| {
-            Row::new().show(ui, |ui, _| {
-                pick_mesh |= Button::new(tr("Select...")).show(ui).clicked();
-                match &project.file {
-                    Some(path) => Text::new(file_name(path)).elide(Elide::Path).tooltip(path.clone()).show(ui),
-                    None => Text::new(tr("No file selected")).italic().shade(Shade::Muted).show(ui),
-                };
+            Field::new(tr("3D mesh")).help(Help::Text(tr("The mesh file to paint. Create is available once one is selected.").into())).show(ui, |ui, _| {
+                Row::new().show(ui, |ui, _| {
+                    pick_mesh |= Button::new(tr("Select...")).show(ui).clicked();
+                    match &project.file {
+                        Some(path) => Text::new(file_name(path)).elide(Elide::Path).tooltip(path.clone()).show(ui),
+                        None => Text::new(tr("No file selected")).italic().shade(Shade::Muted).show(ui),
+                    };
+                });
             });
-        });
-
         }
         Field::new(tr("Project template"))
             .help(Help::Text(tr("Templates set the starting channels, resolution, normal map format and shader settings.").into()))
@@ -400,7 +399,9 @@ pub(crate) fn open(app: &mut TextureCraftApp) {
     // Opening replaces a New Project form that is open; its listed files go with it.
     let baked_maps = if app.framework_dialogs.is_open::<NewProjectDialog>() { Vec::new() } else { std::mem::take(&mut app.ui.new_project_maps) };
     let mut value = NewProject { baked_maps, ..NewProject::default() };
-    if app.account_project() { value.resolution = 2048; }
+    if app.account_project() {
+        value.resolution = 2048;
+    }
 
     // The list opens on the template the last project was created from
     if let Some(template) = app.session.template(&app.ui.last_template)
@@ -490,7 +491,9 @@ pub(crate) fn poll(app: &mut TextureCraftApp, ctx: &egui::Context) {
     if app.account_project() {
         if let Some(project) = create {
             app.ask_account_project(crate::AccountProjectRequest::New(Box::new(project)));
-            if let Some(dialog) = dialog_mut(app) { dialog.answer_ok(Ok(())); }
+            if let Some(dialog) = dialog_mut(app) {
+                dialog.answer_ok(Ok(()));
+            }
         }
         return;
     }

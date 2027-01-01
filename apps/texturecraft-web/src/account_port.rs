@@ -15,6 +15,7 @@ const MAX_BYTES: u32 = 128 << 20;
 const REQUEST_TIMEOUT_MS: i32 = 120_000;
 
 type Request = (String, String);
+type PendingReply = (JsFuture, i32, Closure<dyn FnMut()>);
 
 struct Transport {
     parent: Window,
@@ -127,7 +128,7 @@ impl AccountPort {
         std::mem::take(&mut *self.transport.inbox.borrow_mut())
     }
 
-    fn wait(&self, key: &Request) -> Result<(JsFuture, i32, Closure<dyn FnMut()>), String> {
+    fn wait(&self, key: &Request) -> Result<PendingReply, String> {
         let mut reject = None;
         let promise = Promise::new(&mut |resolve, failed| {
             self.transport.pending.borrow_mut().insert(key.clone(), resolve);

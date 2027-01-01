@@ -9,12 +9,10 @@ use crate::i18n::{n_, tr};
 use crate::project_form::NOT_AVAILABLE;
 use crate::shelf::{TABS, Tab};
 
-// PLAN: assumed `IconId::new(glyph)` names the phosphor glyphs `TABS` carries (the app's icon set registers them by glyph), and the module paths `craft::ui::choice` / `craft::ui::contract` as `automation/src/ui/agents/mod.rs` imports them.
-
 /// The icon of the button the row folds into
-const FILTER_ICON: &str = egui_phosphor::regular::FUNNEL_SIMPLE;
+const FILTER_ICON: &str = "funnel";
 /// The icon of the Fonts entry
-const FONTS_ICON: &str = egui_phosphor::regular::TEXT_AA;
+const FONTS_ICON: &str = "text";
 /// The entry after the types, greyed until fonts are assets
 const FONTS: &str = n_("Fonts");
 /// The value of the Fonts entry: past every type and past [`NO_TYPE`], so no pick can write it
@@ -53,4 +51,19 @@ pub(crate) fn row(ui: &mut Ui, tab: &mut usize, counts: &[usize]) {
 /// Whether `tab` (an index into [`TABS`], or [`NO_TYPE`]) shows assets of type `kind`
 pub(crate) fn shows(tab: usize, kind: Tab) -> bool {
     TABS.get(tab).is_none_or(|(shown, _, _)| *shown == kind)
+}
+
+#[cfg(test)]
+mod tests {
+    use craft::ui::primitives::has_icon;
+
+    use super::{FILTER_ICON, FONTS_ICON, IconId, TABS};
+
+    #[test]
+    fn the_catalog_draws_every_asset_filter() {
+        let tabs = TABS.iter().map(|(_, name, _)| *name);
+        for name in tabs.chain([FILTER_ICON, FONTS_ICON]) {
+            assert!(has_icon(&IconId::new(name)), "Missing asset filter icon {name:?}");
+        }
+    }
 }

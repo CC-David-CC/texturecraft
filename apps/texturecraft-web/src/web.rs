@@ -131,6 +131,17 @@ struct Editor {
 }
 
 impl eframe::App for Editor {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if self.account.as_ref().is_some_and(AccountView::suspended) {
+            raw.events.clear();
+            raw.dropped_files.clear();
+            return;
+        }
+
+        // The editor prepares the menu, shortcuts and theme before each egui pass
+        self.app.raw_input_hook(ctx, raw);
+    }
+
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if let Some(account) = &mut self.account {
             account.poll(&mut self.app);
