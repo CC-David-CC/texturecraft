@@ -3878,7 +3878,11 @@ pub(crate) mod tests {
             let out = crate::resize_on_gpu(task, &Progress::new(), &gpu.device, &gpu.queue).unwrap();
             session.apply_resize(out).unwrap();
             let resize = started.elapsed();
-            assert!(session.log.iter().any(|entry| entry.message.contains(&format!("to {size}:")) && entry.message.contains("GPU 1 images")));
+            let dimensions = format!("to {size} × {size}:");
+            assert!(
+                session.log.iter().any(|entry| entry.message.contains(&dimensions) && entry.message.contains("GPU 1 images")),
+                "expected one GPU-resampled image at {size} × {size}"
+            );
             let paint = session.doc.pixels.layer(layer, Channel::BaseColor).unwrap();
             assert!(paint.bytes() > 64 << 20);
             assert_eq!(paint.get(size / 2, size / 4), [65535, 0, 0, 65535]);
