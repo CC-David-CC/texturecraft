@@ -59,11 +59,14 @@ fn tri_p(i: u32, k: u32) -> vec3<f32> {
 fn hit_tri(i: u32, o: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
     let miss = vec3<f32>(-1.0);
     let p0 = tri_p(i, 0u);
-    let e1 = tri_p(i, 1u) - p0;
-    let e2 = tri_p(i, 2u) - p0;
+    let p1 = tri_p(i, 1u);
+    let p2 = tri_p(i, 2u);
+    let e1 = p1 - p0;
+    let e2 = p2 - p0;
     let p = cross(d, e2);
     let det = dot(e1, p);
-    if (abs(det) < 1e-12) {
+    // At a collapsed pole two identical nonzero edges can leave a spurious determinant.
+    if (abs(det) < 1e-12 || all(p1 == p2)) {
         return miss;
     }
     let inv = 1.0 / det;
