@@ -3866,11 +3866,29 @@ pub(crate) mod tests {
         let mut link = link();
         link.gpu_composite_enabled = true;
         link.material_start_preview = false;
+
+        // A large redraw submits one strip per viewport frame. Waiting on the queue
+        // alone finishes that strip but leaves the old display in place.
+        fn present(link: &mut GpuLink, session: &mut Session, gpu: &mut Headless, mut frame: SceneSync) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+            loop {
+                let (reset, errors, waiting) = frame.apply_display(&mut gpu.renderer, &gpu.device, &gpu.queue);
+                assert!(errors.is_empty(), "{errors:?}");
+                record_recreated_uploads(&mut link.recreated.lock().unwrap(), &reset, &frame);
+                gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).unwrap();
+                if !waiting {
+                    assert!(frame.composites.iter().all(CompositeSubmission::written));
+                    return;
+                }
+                assert!(std::time::Instant::now() < deadline, "material redraw did not finish");
+                frame = link.sync(session, None, None, 0, 0.0);
+                assert!(!frame.composites.is_empty(), "lost the pending GPU redraw");
+                assert!(frame.tiles.is_empty(), "redraw switched to CPU tiles");
+            }
+        }
+
         let initial = link.sync(&mut session, None, None, 0, 0.0);
-        let (reset, errors, _) = initial.apply_display(&mut gpu.renderer, &gpu.device, &gpu.queue);
-        assert!(errors.is_empty(), "{errors:?}");
-        record_recreated_uploads(&mut link.recreated.lock().unwrap(), &reset, &initial);
-        gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).unwrap();
+        present(&mut link, &mut session, &mut gpu, initial);
 
         for size in [4096, 8192] {
             let started = std::time::Instant::now();
@@ -3893,15 +3911,12 @@ pub(crate) mod tests {
             let update = link.sync(&mut session, None, None, 0, 0.0);
             assert_eq!(update.composites.iter().map(|submission| submission.ts).collect::<Vec<_>>(), [0], "{}", link.compositor_status().1);
             assert!(update.tiles.is_empty());
-            let (reset, errors, _) = update.apply_display(&mut gpu.renderer, &gpu.device, &gpu.queue);
-            assert!(errors.is_empty(), "{errors:?}");
-            record_recreated_uploads(&mut link.recreated.lock().unwrap(), &reset, &update);
-            gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).unwrap();
+            present(&mut link, &mut session, &mut gpu, update);
             let compose = started.elapsed();
             assert_eq!(link.compositor_status().0, "Layers: GPU");
             assert!(!link.display_pending(&session));
-            let (width, _, rgba) = Readback::blocking(&gpu.device, &gpu.queue, gpu.renderer.display_textures()[0][0]).unwrap();
-            assert_eq!(width, size);
+            let (width, height, rgba) = Readback::blocking(&gpu.device, &gpu.queue, gpu.renderer.display_textures()[0][0]).unwrap();
+            assert_eq!((width, height), (size, size));
             let cache = &session.caches[0];
             for (rows, color) in [(size / 5..size / 3, [255, 0, 0, 255]), (size * 2 / 3..size * 4 / 5, [0, 0, 255, 255])] {
                 let index =
