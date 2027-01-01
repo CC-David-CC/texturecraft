@@ -752,6 +752,14 @@ pub(crate) fn init(
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for GpuLink {
+    fn drop(&mut self) {
+        // A viewport can also close without the desktop exit callback
+        self.compiles.shutdown_workers();
+    }
+}
+
 impl GpuLink {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn supports_gpu_resize(&self) -> bool {

@@ -1538,8 +1538,8 @@ impl TextureCraftApp {
         }
     }
 
-    /// Stops the background work the app owns before the process ends: every engine `Progress` is cancelled first, then
-    /// the five queues shut down under one total deadline, so a render still inside a GPU driver is waited for briefly.
+    /// Cancel every engine `Progress`, then give the five job queues a shared two-second deadline.
+    /// Join the viewport shader workers before the driver unloads.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn end_jobs(&self) {
         const TOTAL: std::time::Duration = std::time::Duration::from_secs(2);
@@ -1557,6 +1557,11 @@ impl TextureCraftApp {
         self.resize_jobs.shutdown(left());
         self.save_jobs.shutdown(left());
         self.link_jobs.shutdown(left());
+
+        // A detached shader compiler can still be inside the driver during process teardown
+        if let Some(gpu) = &self.gpu {
+            gpu.compiles.shutdown_workers();
+        }
     }
 
     /// The browser runs its queues inline, so nothing runs in the background to end.

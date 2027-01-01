@@ -77,6 +77,13 @@ impl PipelineCompiles {
         crate::cached_pipelines::register(&self.device, cache)
     }
 
+    /// Called by the viewport owner at native shutdown, before saving the final cache.
+    /// Preview renderers share this device's workers and must leave them running.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn shutdown_workers(&self) {
+        self.device.queue.shutdown();
+    }
+
     /// Write the cache file now when pipelines compiled since it was last written (at exit; the
     /// compile queue saves in the background). A failed write is logged: the next start compiles
     /// as without it.
