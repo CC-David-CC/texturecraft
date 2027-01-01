@@ -290,6 +290,58 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn a_builtin_world_stroke_survives_a_different_platform_and_returns_to_the_writer() {
+        use crate::formats::StrokeReplayData;
+
+        let mesh = primitives::builtin("sphere").unwrap();
+        let mut session = Session::new_project("Portable paint", mesh, "builtin:sphere", None, 128).unwrap();
+        execute(&mut session, "layer.add.paint", &json!({})).unwrap();
+        let viewport = Vec2::splat(500.0);
+        session.stroke_points(&[viewport * 0.5], viewport).unwrap();
+        let bytes = session.project_file().stroke_replay.unwrap().bytes().unwrap().into_owned();
+        let mut record = super::replay_pack::unpack(&bytes).unwrap();
+
+        // Recorded by the 0.7.4 browser and desktop builds from this same built-in mesh
+        const WEB: u64 = 9_740_962_054_210_033_636;
+        const LINUX: u64 = 10_518_734_762_569_661_384;
+        const WINDOWS: u64 = 3_265_325_378_825_021_214;
+        let local = record.world_mesh.unwrap();
+        let foreign = if local == WEB { LINUX } else { WEB };
+        record.world_mesh = Some(foreign);
+        let data = |record: &super::ReplayArchive<super::RecordedPaint>| {
+            let encoded = serde_json::to_vec(record).unwrap();
+            StrokeReplayData::snapshot(move || Ok(encoded.clone()))
+        };
+        let load = |project: &_, mesh: &_, data: &_| super::StrokeReplays::load(data, project, &session.doc.pixels, mesh);
+        let saved = data(&record);
+
+        let (restored, ignored) = load(&session.doc.project, &session.mesh, &saved);
+        if [WEB, LINUX, WINDOWS].contains(&local) {
+            assert!(!ignored, "the platform change must preserve the recorded paint");
+            let exported = restored.archive(&session.doc.project, &session.doc.pixels, &session.mesh).unwrap();
+            let again = super::replay_pack::unpack(&exported.bytes().unwrap()).unwrap();
+            assert_eq!(again.world_mesh, Some(foreign), "an older reader on the original platform can still replay the stroke");
+            assert_close(&restored, &session.doc.stroke_replays);
+        } else {
+            assert!(ignored, "an unverified geometry variant still needs an exact match");
+        }
+
+        let mut imported = session.doc.project.clone();
+        imported.mesh = "sphere.obj".to_owned();
+        assert!(load(&imported, &session.mesh, &saved).1, "an imported mesh still needs an exact match");
+        let mut edited = (*session.mesh).clone();
+        edited.uvs[0].x += 0.01;
+        assert!(load(&session.doc.project, &edited.into(), &saved).1, "the current UV layout must match");
+        record.world_mesh = Some(foreign ^ 1);
+        assert!(load(&session.doc.project, &session.mesh, &data(&record)).1, "a different mesh with the same label cannot borrow the stroke");
+        record.world_mesh = Some(local);
+        assert!(!load(&session.doc.project, &session.mesh, &data(&record)).1);
+        record.targets[0].raster[0].1 ^= 1;
+        assert!(load(&session.doc.project, &session.mesh, &data(&record)).1, "subsequent paint wins");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn rebound_world_strokes_use_the_replacement_archive_fingerprint() {
         use std::sync::Arc;
 

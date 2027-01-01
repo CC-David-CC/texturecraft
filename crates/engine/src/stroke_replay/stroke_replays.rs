@@ -186,8 +186,7 @@ impl StrokeReplays {
             return (Self::default(), true);
         };
 
-        let state = RecordedMesh::new(mesh);
-        let matching_mesh = archive.world_mesh.is_some_and(|fingerprint| fingerprint == state.fingerprint(mesh));
+        let restored_mesh = archive.world_mesh.and_then(|saved| RecordedMesh::restore(mesh, &project.mesh, saved));
         let mut journal = Journal::default();
         let mut ignored = false;
         for record in archive.targets {
@@ -196,7 +195,7 @@ impl StrokeReplays {
             let acceptable = !record.operations.is_empty()
                 && record.operations.iter().all(RecordedPaint::valid)
                 && !journal.targets.contains_key(&target)
-                && (world_material.is_none() || matching_mesh)
+                && (world_material.is_none() || restored_mesh.is_some())
                 && ordinary_set(project, target)
                     .is_some_and(|(_, expected)| record.operations.iter().all(|op| op.placement.world_material().is_none_or(|material| material == expected)));
             if !acceptable || images(target, pixels).map(|(channel, image)| (channel, fingerprint(image))).ne(record.raster) {
@@ -204,8 +203,8 @@ impl StrokeReplays {
                 continue;
             }
 
-            if world_material.is_some() {
-                journal.world_mesh.get_or_insert_with(|| state.clone());
+            if world_material.is_some() && journal.world_mesh.is_none() {
+                journal.world_mesh.clone_from(&restored_mesh);
             }
             journal.targets.insert(
                 target,
