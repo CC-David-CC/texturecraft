@@ -12,14 +12,18 @@ pub use file_work_pool::FileWorkPool;
 /// Worker threads file work and background previews may use: the shared pool's threads less the
 /// cores kept for the UI, at least one
 pub fn file_work_threads() -> usize {
-    #[cfg(not(target_arch = "wasm32"))]
-    let reserved_cores = crate::project_file::reserved_cores();
+    threads_left(rayon::current_num_threads(), reserved_cores())
+}
 
-    // The browser works on one thread and has no UI cores to keep
-    #[cfg(target_arch = "wasm32")]
-    let reserved_cores = 0;
+#[cfg(not(target_arch = "wasm32"))]
+fn reserved_cores() -> usize {
+    crate::project_file::reserved_cores()
+}
 
-    threads_left(rayon::current_num_threads(), reserved_cores)
+// The browser works on one thread and has no UI cores to keep.
+#[cfg(target_arch = "wasm32")]
+fn reserved_cores() -> usize {
+    0
 }
 
 fn threads_left(pool_threads: usize, reserved_cores: usize) -> usize {
@@ -28,11 +32,17 @@ fn threads_left(pool_threads: usize, reserved_cores: usize) -> usize {
 
 /// Run `work` on the file-work pool; with no cores kept, or where no pool can start, on the caller's
 pub fn run_file_work<R: Send>(work: impl FnOnce() -> R + Send) -> R {
-    let threads = file_work_threads();
-    if threads >= rayon::current_num_threads() {
+    run_with_reservation(reserved_cores(), work)
+}
+
+fn run_with_reservation<R: Send>(reserved: usize, work: impl FnOnce() -> R + Send) -> R {
+    if reserved == 0 {
         return work();
     }
 
+    // A one-thread file pool still needs its own worker. Sharing the only
+    // worker with the UI can leave a frame waiting for an entire bake.
+    let threads = threads_left(rayon::current_num_threads(), reserved);
     match pool(threads) {
         Some(pool) => pool.install(work),
         None => work(),
@@ -60,6 +70,17 @@ mod tests {
         let threads = shared.install(|| pool(threads_left(rayon::current_num_threads(), 1)).unwrap().install(rayon::current_num_threads));
 
         assert_eq!(threads, 3);
+    }
+
+    #[test]
+    fn reserving_the_only_worker_keeps_it_available_for_the_ui() {
+        let ui = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        let worker = || std::thread::current().id();
+
+        let (caller, reserved, shared) = ui.install(|| (worker(), run_with_reservation(1, worker), run_with_reservation(0, worker)));
+
+        assert_ne!(reserved, caller, "a long bake must not block the only UI worker");
+        assert_eq!(shared, caller, "zero reserved cores keeps using the caller's pool");
     }
 
     #[test]
