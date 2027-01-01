@@ -11,6 +11,8 @@ pub(super) struct PendingCompiles {
     pub(super) interactive_worker: bool,
     pub(super) background_running: usize,
     pub(super) background_workers: usize,
+    pub(super) workers: Vec<std::thread::JoinHandle<()>>,
+    pub(super) closing: bool,
 }
 
 impl PendingCompiles {

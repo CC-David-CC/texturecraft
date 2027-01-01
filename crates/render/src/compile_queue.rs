@@ -47,6 +47,8 @@ impl CompileQueue {
             interactive_worker: false,
             background_running: 0,
             background_workers: workers.max(1),
+            workers: Vec::new(),
+            closing: false,
         }))
     }
 
@@ -153,9 +155,29 @@ impl CompileQueue {
         !pending.interactive.is_empty() || !pending.previews.is_empty() || !pending.background.is_empty()
     }
 
+    /// Finish work already accepted on both lanes before the driver is unloaded.
+    pub(crate) fn shutdown(&self) {
+        let workers = {
+            let mut pending = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            pending.closing = true;
+            std::mem::take(&mut pending.workers)
+        };
+
+        // Driver calls and cache writes can take the queue lock again
+        for worker in workers {
+            if worker.join().is_err() {
+                log::error!("A GPU pipeline worker panicked during shutdown");
+            }
+        }
+    }
+
     /// Make sure a worker will take the next job of `lane`. Interactive work beside a busy
     /// interactive worker also starts a free pool thread, so a burst gets the pool's cores.
     fn start_worker(self: &Arc<Self>, pending: &mut PendingCompiles, lane: Priority) -> std::io::Result<()> {
+        if pending.closing {
+            return Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "GPU pipeline queue closed"));
+        }
+
         let pool_free = pending.background_running < pending.background_workers;
         match lane {
             Priority::Interactive if !pending.interactive_worker => self.spawn(pending, Priority::Interactive),
@@ -177,7 +199,9 @@ impl CompileQueue {
             Priority::Background | Priority::Preview => "gpu-pipeline-background",
         };
         let queue = self.clone();
-        std::thread::Builder::new().name(name.into()).spawn(move || queue.run(lane))?;
+        let worker = std::thread::Builder::new().name(name.into()).spawn(move || queue.run(lane))?;
+        pending.workers.retain(|handle| !handle.is_finished());
+        pending.workers.push(worker);
         match lane {
             Priority::Interactive => pending.interactive_worker = true,
             Priority::Background | Priority::Preview => pending.background_running += 1,
@@ -217,6 +241,42 @@ impl CompileQueue {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn shutdown_joins_both_lanes_and_finishes_accepted_jobs_without_holding_the_lock() {
+        use std::time::{Duration, Instant};
+
+        let queue = Arc::new(CompileQueue::with_background_workers(1));
+        let releases = queue.occupy_workers();
+        let nested = queue.clone();
+        let (finished, result) = mpsc::channel();
+        queue
+            .submit(Priority::Preview, move || {
+                let rejected = nested.submit(Priority::Background, || {}).is_err();
+                finished.send(rejected).unwrap();
+            })
+            .unwrap();
+
+        std::thread::scope(|scope| {
+            let exit = scope.spawn(|| queue.shutdown());
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !queue.0.lock().unwrap().closing {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+
+            assert!(!exit.is_finished());
+            assert!(queue.submit(Priority::Interactive, || {}).is_err());
+            drop(releases);
+            exit.join().unwrap();
+        });
+
+        assert!(result.try_recv().unwrap());
+        let pending = queue.0.lock().unwrap();
+        assert!(pending.workers.is_empty() && !pending.interactive_worker && pending.background_running == 0);
+        drop(pending);
+        queue.shutdown();
+    }
 
     #[test]
     fn interactive_work_runs_beside_a_busy_background_pool_and_compiles_only_once() {
